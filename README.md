@@ -103,6 +103,9 @@ cd relay && uv run pytest -q
 
 Build `relay-rs` first: the Python test suite starts both relays and holds them to the same contract.
 
+Every step with the output to expect, from a fresh checkout to the load generator, is in
+[docs/2026-12-07/run_time_testing_instructions.html](docs/2026-12-07/run_time_testing_instructions.html).
+
 ```bash
 cd ios && xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
 ```

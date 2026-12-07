@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskRelay: run and test on a Mac</title>
+<style>
+:root {
+  /* Same palette and type as docs/PROPOSAL_REPORT.html: one reading column on a cool grey page, white cards for commands. */
+  color-scheme: light;
+  --page: #f5f7fa; --card: #ffffff; --ink: #16202e; --ink-2: #566275; --rule: #dde3ec; --soft: #edf1f6;
+  --accent: #1b64be; --series: #257de0; --good: #0aac23; --bad: #dc3c3d; --warn-bg: #fdf3f2;
+  --font-display: "Avenir Next", "Segoe UI Variable Display", "Helvetica Neue", system-ui, sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c1016; --card: #151a22; --ink: #e9eef5; --ink-2: #9aa6b8; --rule: #283241; --soft: #1c232e;
+    --accent: #6aabf1; --series: #338ced; --warn-bg: #241617;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c1016; --card: #151a22; --ink: #e9eef5; --ink-2: #9aa6b8; --rule: #283241; --soft: #1c232e;
+  --accent: #6aabf1; --series: #338ced; --warn-bg: #241617;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 12px; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 var(--font-body); }
+.wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 88px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible, button:focus-visible, pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4.6vw, 38px); line-height: 1.14; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 23px; line-height: 1.25; font-weight: 700; }
+h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
+p { margin: 0; max-width: 68ch; }
+code { font: 0.88em var(--font-mono); background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+.eyebrow { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 14px; }
+.lede { font-size: 18px; line-height: 1.55; margin-top: 16px; max-width: 62ch; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; padding: 0; list-style: none; }
+.meta li { font-size: 13px; color: var(--ink-2); border: 1px solid var(--rule); border-radius: 999px; padding: 3px 11px; background: var(--card); }
+.meta b { color: var(--ink); font-weight: 600; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 26px 0 0; padding: 14px 0 0; border-top: 1px solid var(--rule); font-size: 14px; list-style: none; }
+
+section { margin-top: 60px; }
+section > h2 + p, section > h2 + .stack { margin-top: 12px; }
+.stack { display: grid; gap: 14px; }
+.note { font-size: 14px; color: var(--ink-2); }
+.num { color: var(--ink-2); font-weight: 600; margin-right: 8px; font-variant-numeric: tabular-nums; }
+.bullets { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 68ch; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px 32px; margin-top: 26px; }
+.cols h3 { margin-bottom: 10px; }
+
+.callout { margin-top: 18px; padding: 12px 16px; border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--card); font-size: 15px; }
+.callout p { max-width: 72ch; }
+.callout p + p { margin-top: 8px; }
+.callout.warn { border-left-color: var(--bad); background: var(--warn-bg); }
+.callout b { font-weight: 650; }
+
+/* figure and diagram */
+figure { margin: 22px 0 0; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 20px 20px 16px; }
+figure > h3 { margin-bottom: 4px; }
+figcaption { font-size: 14px; color: var(--ink-2); margin-top: 14px; max-width: 72ch; }
+.scroll-x { overflow-x: auto; }
+.diagram { display: block; width: 100%; min-width: 640px; height: auto; color: var(--ink); }
+.d-box { fill: var(--card); stroke: currentColor; stroke-opacity: 0.45; stroke-width: 1.25; }
+.d-new { stroke: var(--series); stroke-opacity: 1; stroke-width: 2; }
+.d-dash { stroke-dasharray: 5 4; }
+.d-arrow { stroke: currentColor; stroke-width: 1.25; fill: none; }
+.d-t { font: 600 12.5px var(--font-body); fill: currentColor; text-anchor: middle; }
+.d-l { font: 11.5px var(--font-body); fill: var(--ink-2); text-anchor: middle; }
+
+/* tables */
+.table-wrap { overflow-x: auto; margin-top: 14px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+caption { text-align: left; font-weight: 650; padding-bottom: 6px; font-family: var(--font-display); font-size: 15.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); }
+th { font-size: 12.5px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
+td.k { font-weight: 600; min-width: 150px; }
+td small, li small { color: var(--ink-2); font-size: 12.5px; }
+td code { white-space: normal; }
+td.path code, td.k code { white-space: nowrap; }
+
+/* steps: the same two-column rhythm as the proposal report's phases */
+.phases { display: grid; gap: 0; margin-top: 22px; border-top: 1px solid var(--rule); }
+.phase { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 6px 26px; padding: 22px 0; border-bottom: 1px solid var(--rule); }
+.phase .when { font-size: 13px; color: var(--ink-2); }
+.phase .when b { display: block; font: 700 15px var(--font-display); color: var(--ink); letter-spacing: 0.02em; }
+.phase .what { display: grid; gap: 10px; min-width: 0; }
+.phase .what > p, .phase .what > ul { max-width: 66ch; }
+.phase ul { margin: 0; padding-left: 20px; display: grid; gap: 5px; }
+
+/* command and output blocks */
+.code { border: 1px solid var(--rule); border-radius: 8px; background: var(--card); min-width: 0; }
+.code-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 8px 5px 12px; border-bottom: 1px solid var(--rule); }
+.where { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-2); }
+.code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: 13px/1.55 var(--font-mono); tab-size: 2; }
+.code pre code { background: none; padding: 0; font: inherit; overflow-wrap: normal; white-space: pre; }
+.code.out { background: var(--soft); border-style: dashed; }
+.code.out .code-head { border-bottom-style: dashed; }
+.code.out pre { color: var(--ink-2); font-size: 12.5px; }
+.copy { font: 600 12.5px var(--font-body); color: var(--accent); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 2px 11px; cursor: pointer; }
+.copy:hover { background: var(--soft); }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink); border: 1px solid var(--rule); border-radius: 999px; padding: 0 8px 0 6px; line-height: 1.7; white-space: nowrap; }
+.chip svg { width: 11px; height: 11px; flex: none; }
+.chip.ok svg { color: var(--good); }
+.chip.over svg { color: var(--bad); }
+.chip.na svg { color: var(--ink-2); }
+
+footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-2); }
+@media (max-width: 620px) {
+  .phase { grid-template-columns: minmax(0, 1fr); }
+  .code pre { font-size: 12px; }
+}
+@media print {
+  body { background: #fff; }
+  .copy, .toc { display: none !important; }
+  .code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code pre code { white-space: pre-wrap; }
+  .phase, .code, figure { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">Run and test instructions · AskRelay · 7 December 2026</p>
+  <h1>Run and test AskRelay on a Mac</h1>
+  <p class="lede">Every program in this repository, in the order you start it: the command, what you should see, and what to do when you see something else. Everything runs with the built-in fake model, so nothing costs money until section 9.</p>
+  <ul class="meta">
+    <li><b>Platform</b> macOS, Apple silicon</li>
+    <li><b>Cost</b> $0 with the fake model</li>
+    <li><b>Checked</b> command-line steps run on 7 December 2026, on Linux</li>
+    <li><b>Not checked here</b> Xcode and Simulator steps</li>
+  </ul>
+  <ul class="toc">
+    <li><a href="#programs">1 The programs</a></li>
+    <li><a href="#install">2 Install once</a></li>
+    <li><a href="#setup">3 First-time setup</a></li>
+    <li><a href="#run">4 Start the service</a></li>
+    <li><a href="#hand">5 Check by hand</a></li>
+    <li><a href="#tests">6 Automated tests</a></li>
+    <li><a href="#timing">7 Timing tests</a></li>
+    <li><a href="#ios">8 The iOS app</a></li>
+    <li><a href="#real">9 A real model</a></li>
+    <li><a href="#maintain">10 Switches and upkeep</a></li>
+    <li><a href="#fail">11 When something fails</a></li>
+    <li><a href="#checked">12 What was checked</a></li>
+    <li><a href="#daily">13 Every day</a></li>
+  </ul>
+</header>
+
+<div class="callout">
+  <p><b>How to read this page.</b> Run every command from the repository root unless the label on the block says otherwise. A solid block is a command, with a Copy button. A dashed block is what the command printed when these steps were checked: names, ids and timings will differ on your Mac.</p>
+  <p>Sections 3 to 7 and 10 were run on 7 December 2026 in a Linux container, not on a Mac. Section 12 lists what that leaves unchecked.</p>
+</div>
+
+<section id="programs">
+  <h2><span class="num">1</span>The programs</h2>
+  <p>AskRelay is two services in Docker, two relays, three command-line tools, a web page and an iOS app.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Program</th><th>Where</th><th>What it does</th><th>Listens on</th></tr></thead>
+      <tbody>
+        <tr><td class="k">PostgreSQL 17 + pgvector</td><td class="path"><code>docker-compose.yml</code></td><td>Users, sessions, asks, questions and their embeddings.</td><td>127.0.0.1:5432</td></tr>
+        <tr><td class="k">RustFS, an S3 store</td><td class="path"><code>docker-compose.yml</code></td><td>The photos of the questions.</td><td>127.0.0.1:9000 <small>(console: 9001)</small></td></tr>
+        <tr><td class="k">Python relay</td><td class="path"><code>relay/</code></td><td>Creates the database tables when it starts. Serves the practice page, search and history, and embeds the stored questions. Start it first.</td><td>127.0.0.1:8001</td></tr>
+        <tr><td class="k">Rust relay</td><td class="path"><code>relay-rs/</code></td><td>The front door. Answers the questions (fake model or Claude) and passes every other request to the Python relay.</td><td>port 8000</td></tr>
+        <tr><td class="k">Practice page</td><td class="path"><code>relay/app/web/index.html</code></td><td>Train on past questions: multiple choice or fill in the blank, French or English.</td><td>served at <code>/</code> on port 8000</td></tr>
+        <tr><td class="k"><code>pair</code></td><td class="path"><code>relay/app/pair.py</code></td><td>Creates a user and prints the pairing QR code, the Simulator link and the practice page link.</td><td></td></tr>
+        <tr><td class="k"><code>purge</code></td><td class="path"><code>relay/app/purge.py</code></td><td>Deletes old sessions and their photos.</td><td></td></tr>
+        <tr><td class="k"><code>burst</code></td><td class="path"><code>relay-rs/src/bin/burst.rs</code></td><td>The load generator: 30 phones at the same instant, retries, and the database round trip on its own. It starts its own relay.</td><td>127.0.0.1:8790 <small>(its own relay)</small></td></tr>
+        <tr><td class="k">iOS app</td><td class="path"><code>ios/</code></td><td>The scanner on an iPhone. On an iPad the same app can be the relay.</td><td>port 8010 <small>(Relay mode only)</small></td></tr>
+      </tbody>
+    </table>
+  </div>
+  
+<figure>
+  <h3>Who talks to whom</h3>
+  <div class="scroll-x">
+  <svg class="diagram" viewBox="0 0 760 330" role="img" aria-label="The phone, the simulator, curl or a browser reach the Rust relay on port 8000. The Rust relay asks the model and passes every other request to the Python relay on port 8001. Both relays use PostgreSQL on port 5432 and the photo store on port 9000.">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <rect x="12" y="34" width="176" height="60" rx="6" class="d-box"/>
+    <text x="100" y="59" class="d-t">iPhone app, Simulator,</text><text x="100" y="76" class="d-t">curl, browser</text>
+    <line x1="188" y1="64" x2="282" y2="64" class="d-arrow" marker-end="url(#ah)"/>
+    <text x="235" y="55" class="d-l">every request</text>
+    <rect x="284" y="34" width="192" height="60" rx="6" class="d-box d-new"/>
+    <text x="380" y="59" class="d-t">Rust relay, the front door</text><text x="380" y="77" class="d-l">port 8000</text>
+    <line x1="476" y1="64" x2="570" y2="64" class="d-arrow" marker-end="url(#ah)"/>
+    <text x="523" y="55" class="d-l">the question</text>
+    <rect x="572" y="34" width="176" height="60" rx="6" class="d-box d-dash"/>
+    <text x="660" y="59" class="d-t">Model</text><text x="660" y="77" class="d-l">fake by default, or Claude</text>
+
+    <line x1="380" y1="94" x2="380" y2="150" class="d-arrow" marker-end="url(#ah)"/>
+    <text x="388" y="138" class="d-l" style="text-anchor:start">everything else</text>
+    <rect x="284" y="152" width="192" height="60" rx="6" class="d-box"/>
+    <text x="380" y="177" class="d-t">Python relay</text><text x="380" y="195" class="d-l">127.0.0.1:8001</text>
+
+    <path d="M300 94V112H236V258" class="d-arrow" marker-end="url(#ah)"/>
+    <path d="M460 94V112H524V258" class="d-arrow" marker-end="url(#ah)"/>
+    <line x1="330" y1="212" x2="330" y2="258" class="d-arrow" marker-end="url(#ah)"/>
+    <line x1="430" y1="212" x2="430" y2="258" class="d-arrow" marker-end="url(#ah)"/>
+    <rect x="160" y="260" width="204" height="60" rx="6" class="d-box"/>
+    <text x="262" y="285" class="d-t">PostgreSQL + pgvector</text><text x="262" y="303" class="d-l">127.0.0.1:5432, in Docker</text>
+    <rect x="396" y="260" width="204" height="60" rx="6" class="d-box"/>
+    <text x="498" y="285" class="d-t">Photo store (S3 API)</text><text x="498" y="303" class="d-l">127.0.0.1:9000, in Docker</text>
+  </svg>
+  </div>
+  <figcaption>Phones only ever reach port 8000. The Python relay stays behind it, reachable from this Mac only. The load generator of section 7 is separate: it starts its own relay on port 8790 against the test database.</figcaption>
+</figure>
+
+  <div class="callout">
+    <p><b>Two sets of data, never mixed.</b> The service you start in section 4 uses the database <code>askrelay</code> and the bucket <code>askrelay</code>. The automated tests and the load generator use <code>askrelay_test</code> and <code>askrelay-test</code>, with a test secret and the fake model. They cannot touch your real data or spend money, whatever is in <code>.env</code>.</p>
+  </div>
+</section>
+
+<section id="install">
+  <h2><span class="num">2</span>Install once</h2>
+  <p>Five tools. Everything else the steps use is already on a Mac: <code>curl</code>, <code>openssl</code>, <code>uuidgen</code>, <code>caffeinate</code>, <code>lsof</code>.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Tool</th><th>Needed for</th><th>How to get it</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Docker Desktop</td><td>The database and the photo store.</td><td><code>brew install --cask docker-desktop</code>, or the installer from docker.com. Open it once and wait until it says it is running.</td></tr>
+        <tr><td class="k">uv</td><td>The Python relay, its tests, <code>pair</code> and <code>purge</code>. It downloads Python 3.12 or later by itself.</td><td><code>brew install uv</code></td></tr>
+        <tr><td class="k">Rust, stable</td><td>The Rust relay and <code>burst</code>. <code>cargo</code> and <code>clippy</code> come with it.</td><td>The rustup command below.</td></tr>
+        <tr><td class="k">jq</td><td>Reading one value out of a reply in the curl check of section 5.</td><td><code>brew install jq</code></td></tr>
+        <tr><td class="k">Xcode 26 or later</td><td>The iOS app and its tests. Not needed for sections 3 to 7.</td><td>The App Store, then the three commands below.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="stack" style="margin-top:18px">
+    <div class="code"><div class="code-head"><span class="where">Terminal · Homebrew, Docker, Rust</span><button class="copy" type="button" data-for="c1">Copy</button></div><pre id="c1"><code>brew install uv jq
+brew install --cask docker-desktop      # on an older Homebrew the cask is called &quot;docker&quot;
+open -a Docker                           # start it once, wait until it is running
+
+curl --proto &#x27;=https&#x27; --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source &quot;$HOME/.cargo/env&quot;                # or open a new terminal</code></pre></div>
+    <div class="code"><div class="code-head"><span class="where">Terminal · after installing Xcode</span><button class="copy" type="button" data-for="c2">Copy</button></div><pre id="c2"><code>sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+sudo xcodebuild -license accept
+xcodebuild -downloadPlatform iOS         # the iOS Simulator</code></pre></div>
+    <div class="code"><div class="code-head"><span class="where">Check</span><button class="copy" type="button" data-for="c3">Copy</button></div><pre id="c3"><code>docker --version &amp;&amp; docker compose version &amp;&amp; uv --version &amp;&amp; cargo --version &amp;&amp; jq --version
+xcodebuild -version</code></pre></div>
+  </div>
+  <p class="note" style="margin-top:12px">Versions used when these steps were checked: Docker 29.9 with Compose 5.7, uv 0.11, Rust 1.97, Python 3.13. The install commands in this section were not run in that check.</p>
+  <p class="note" style="margin-top:6px">The first setup needs the internet: Docker images, Rust crates, Python packages, and one small language model that the Python relay downloads the first time it indexes a question.</p>
+</section>
+
+<section id="setup">
+  <h2><span class="num">3</span>First-time setup</h2>
+  <p>Four steps, once per checkout.</p>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 3.1</b>repository root</div><div class="what"><h3>Create <code>.env</code>, the settings both relays read</h3>
+<p>Skip this step if <code>.env</code> already exists: <code>ls .env</code>. The file is not in git, so a fresh clone has none.</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c4">Copy</button></div><pre id="c4"><code>cp .env.example .env
+sed -i &#x27;&#x27; -e &quot;s|^RELAY_SECRET=.*|RELAY_SECRET=$(openssl rand -hex 32)|&quot; \
+          -e &quot;s|^LLM_PROVIDER=.*|LLM_PROVIDER=fake|&quot; .env
+grep -E &#x27;^(RELAY_SECRET|LLM_PROVIDER)=&#x27; .env | sed -E &#x27;s/(RELAY_SECRET=).*/\1(64 characters)/&#x27; </code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>RELAY_SECRET=(64 characters)
+LLM_PROVIDER=fake</code></pre></div>
+<p><code>RELAY_SECRET</code> signs the users' tokens: both relays refuse to start without one of 32 characters or more. <code>LLM_PROVIDER=fake</code> returns a canned answer, free and offline. Every other setting is explained in <code>.env.example</code>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 3.2</b>repository root</div><div class="what"><h3>Start the database and the photo store</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c5">Copy</button></div><pre id="c5"><code>docker compose up -d
+docker compose ps</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>NAME                          IMAGE                    SERVICE   STATUS                    PORTS
+phonerealtimesolutions-db-1   pgvector/pgvector:pg17   db        Up 19 seconds (healthy)   127.0.0.1:5432-&gt;5432/tcp
+phonerealtimesolutions-s3-1   rustfs/rustfs:latest     s3        Up 19 seconds             127.0.0.1:9000-9001-&gt;9000-9001/tcp</code></pre></div>
+<p>Wait until the <code>db</code> line says <code>healthy</code>. The data lives in two Docker volumes and survives a restart of the Mac.</p>
+</div></div><div class="phase"><div class="when"><b>Step 3.3</b>repository root</div><div class="what"><h3>Install the Python packages</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>(cd relay &amp;&amp; uv sync)</code></pre></div>
+<p>It creates <code>relay/.venv</code>. The load generator of section 7 uses that folder too.</p>
+</div></div><div class="phase"><div class="when"><b>Step 3.4</b>repository root</div><div class="what"><h3>Build the Rust relay and the load generator</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c7">Copy</button></div><pre id="c7"><code>(cd relay-rs &amp;&amp; cargo build --release)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>   Compiling relay-rs v0.1.0 (…/relay-rs)
+    Finished `release` profile [optimized] target(s) in 57.82s</code></pre></div>
+<p>It produces <code>relay-rs/target/release/relay-rs</code> and <code>relay-rs/target/release/burst</code>. Build again after every change to the Rust code: the Python tests start this binary.</p>
+</div></div></div>
+</section>
+
+<section id="run">
+  <h2><span class="num">4</span>Start the service</h2>
+  <p>Two programs, each in its own terminal, in this order. Docker must be running (step 3.2).</p>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 4.1</b>Terminal 1</div><div class="what"><h3>The Python relay, first</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 1</span><button class="copy" type="button" data-for="c8">Copy</button></div><pre id="c8"><code>cd relay
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8001</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see, the first time</span></div><pre><code>INFO relay.store applied migration 001_init.sql
+INFO relay.store applied migration 002_pre_model.sql
+INFO relay.store created bucket askrelay
+INFO relay relay &#x27;your Mac&#x27; ready: provider=fake profiles={5: &#x27;fake&#x27;, 10: &#x27;fake&#x27;, 30: &#x27;fake&#x27;, 60: &#x27;fake&#x27;}
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)</code></pre></div>
+<p>The three <code>store</code> lines appear only on the first start: it creates the tables and the bucket. It must start first, because the Rust relay refuses to start on a database without those tables.</p>
+</div></div><div class="phase"><div class="when"><b>Step 4.2</b>Terminal 2</div><div class="what"><h3>The Rust relay, the front door</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 2</span><button class="copy" type="button" data-for="c9">Copy</button></div><pre id="c9"><code>cd relay-rs
+HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>relay-rs: single-writer lock held, 0 asks and 0 sessions loaded in 5 ms
+relay-rs &quot;your Mac&quot; ready on 0.0.0.0:8000: provider=fake profiles=[5s=fake, 10s=fake, 30s=fake, 60s=fake] asks=answered here python_relay=http://127.0.0.1:8001</code></pre></div>
+<ul>
+  <li><code>HOST=0.0.0.0</code> lets phones on the Wi-Fi reach it. Leave it out to stay on this Mac only.</li>
+  <li><code>caffeinate -i</code> keeps the Mac awake while the relay runs. A sleeping Mac ends every session.</li>
+  <li><code>asks=answered here</code> confirms that the Rust relay answers the questions itself.</li>
+</ul>
+</div></div><div class="phase"><div class="when"><b>Step 4.3</b>Terminal 3</div><div class="what"><h3>Confirm both answer</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 3</span><button class="copy" type="button" data-for="c10">Copy</button></div><pre id="c10"><code>curl -s http://127.0.0.1:8001/healthz; echo
+curl -s http://127.0.0.1:8000/healthz; echo</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}
+{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>To stop</b>any terminal</div><div class="what"><h3>Stop everything</h3>
+<p>Press Ctrl+C in terminals 1 and 2. The database and the photo store can keep running. To stop them too:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c11">Copy</button></div><pre id="c11"><code>docker compose stop</code></pre></div>
+<p>The Claude desktop app can start the two relays for you: <code>.claude/launch.json</code> defines them as <code>relay</code> (port 8000) and <code>relay-python</code> (port 8001).</p>
+</div></div></div>
+</section>
+
+<section id="hand">
+  <h2><span class="num">5</span>Check by hand</h2>
+  <p>With the service of section 4 running and the fake model. These six checks take a few minutes and cost nothing.</p>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 5.1</b>repository root</div><div class="what"><h3>Create a user</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c12">Copy</button></div><pre id="c12"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>(a QR code)
+User: me   Relay: your Mac (http://localhost:8000)
+Scan the QR code with the iPhone Camera app, then open it in AskRelay.
+
+Simulator:
+  xcrun simctl openurl booted &#x27;askrelay://pair?url=http%3A%2F%2Flocalhost%3A8000&amp;token=…&amp;name=…&amp;kind=mac&#x27;
+
+Practice page (keep this URL private, it contains the token):
+  http://localhost:8000/#t=…</code></pre></div>
+<p>Running it again for the same name shows the same user again. Section 8 uses the Simulator line.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.2</b>repository root</div><div class="what"><h3>Send one question with curl</h3>
+<p>This is what the phone does: open a session, then send a photo with a key that identifies this tap. <code>sample.jpg</code> is in the repository root.</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c13">Copy</button></div><pre id="c13"><code>export R=http://localhost:8000
+export T=$(cd relay &amp;&amp; uv run python -m app.pair --name me --print-token)
+SID=$(curl -s -X POST $R/v1/sessions -H &quot;Authorization: Bearer $T&quot; \
+      -H &#x27;Content-Type: application/json&#x27; -d &#x27;{&quot;device_label&quot;:&quot;curl&quot;}&#x27; | jq -r .session_id)
+KEY=$(uuidgen | tr &#x27;A-Z&#x27; &#x27;a-z&#x27;)
+curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
+     -H &quot;Idempotency-Key: $KEY&quot; -F deadline_s=10 -F images=@sample.jpg</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>event: accepted
+data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;deadline_s&quot;:10.0,&quot;model&quot;:&quot;fake&quot;}
+
+event: answer
+data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;B&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:61,&quot;late&quot;:false}
+
+event: review
+data: {&quot;questions&quot;:[{&quot;id&quot;:&quot;5af19870-…&quot;,&quot;index&quot;:1,&quot;kind&quot;:&quot;mcq&quot;,&quot;lang&quot;:&quot;fr&quot;,&quot;question_text&quot;:&quot;Quelle est la capitale de l&#x27;Australie ?&quot;, …
+
+event: done
+data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;status&quot;:&quot;answered&quot;,&quot;deadline_s&quot;:10.0,&quot;ttfa_ms&quot;:61,&quot;total_ms&quot;:123,&quot;overhead_ms&quot;:0,&quot;model&quot;:&quot;fake&quot;,&quot;issues&quot;:[]}</code></pre></div>
+<p>Four events, in this order: <code>accepted</code>, <code>answer</code>, <code>review</code>, <code>done</code>. The fake model always answers the same question about the capital of Australia, whatever the photo shows.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.3</b>same terminal</div><div class="what"><h3>Send it again: a retry must not ask the model twice</h3>
+<p>Run the last command again without changing <code>KEY</code>.</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c14">Copy</button></div><pre id="c14"><code>curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
+     -H &quot;Idempotency-Key: $KEY&quot; -F deadline_s=10 -F images=@sample.jpg</code></pre></div>
+<p>You get the same four events with the same <code>ask_id</code>. Then look at what was stored:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c15">Copy</button></div><pre id="c15"><code>docker compose exec db psql -U askrelay askrelay \
+  -c &quot;select status, pre_model_us, overhead_ms from asks order by created_at desc limit 3&quot; \
+  -c &quot;select count(*) as llm_calls from llm_calls&quot;</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>  status  | pre_model_us | overhead_ms
+----------+--------------+-------------
+ answered |          937 |           0
+(1 row)
+
+ llm_calls
+-----------
+         1</code></pre></div>
+<p>One ask and one model call for two requests. <code>pre_model_us</code> is the time from the request arriving to the model being asked, in microseconds: 937 is under one millisecond.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.4</b>browser</div><div class="what"><h3>Open the practice page</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c16">Copy</button></div><pre id="c16"><code>open &quot;http://localhost:8000/#t=$T&quot;</code></pre></div>
+<p>The page shows two tabs, Practice and History, three menus (language, kind of question, time limit) and a Start button. The question of step 5.2 is in History. The page is served by the Python relay through port 8000, so this also checks that the two relays work as one.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.5</b>same terminal</div><div class="what"><h3>Access is refused without a token</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c17">Copy</button></div><pre id="c17"><code>curl -s -o /dev/null -w &quot;%{http_code}\n&quot; $R/v1/questions</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>401</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>Step 5.6</b>terminals 2 and 3</div><div class="what"><h3>Crash test: kill the relay in the middle of an answer</h3>
+<p>Stop the Rust relay with Ctrl+C in terminal 2 and start it with a fake model that takes four seconds:</p>
+<div class="code"><div class="code-head"><span class="where">Terminal 2 · in relay-rs</span><button class="copy" type="button" data-for="c18">Copy</button></div><pre id="c18"><code>FAKE_TTFA_S=4 HOST=0.0.0.0 ./target/release/relay-rs</code></pre></div>
+<p>In terminal 3, send a question in the background and kill the relay 1.5 seconds later:</p>
+<div class="code"><div class="code-head"><span class="where">Terminal 3 · repository root</span><button class="copy" type="button" data-for="c19">Copy</button></div><pre id="c19"><code>KEY=$(uuidgen | tr &#x27;A-Z&#x27; &#x27;a-z&#x27;)
+curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
+     -H &quot;Idempotency-Key: $KEY&quot; -F deadline_s=10 -F images=@sample.jpg &amp;
+sleep 1.5; pkill -9 -x relay-rs</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see, then the connection drops</span></div><pre><code>event: accepted
+data: {&quot;ask_id&quot;:&quot;0d4e6fc4-…&quot;,&quot;deadline_s&quot;:10.0,&quot;model&quot;:&quot;fake&quot;}</code></pre></div>
+<p>Start the relay again in terminal 2 with the same command, then send the same request again in terminal 3:</p>
+<div class="code"><div class="code-head"><span class="where">Terminal 3 · repository root</span><button class="copy" type="button" data-for="c20">Copy</button></div><pre id="c20"><code>curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
+     -H &quot;Idempotency-Key: $KEY&quot; -F deadline_s=10 -F images=@sample.jpg
+docker compose exec db psql -U askrelay askrelay -c &quot;select a.status, count(l.id) as model_calls \
+  from asks a left join llm_calls l on l.ask_id = a.id where a.client_id = &#x27;$KEY&#x27; group by a.id, a.status&quot;</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>event: accepted
+data: {&quot;ask_id&quot;:&quot;0d4e6fc4-…&quot;,&quot;deadline_s&quot;:10.0,&quot;model&quot;:&quot;fake&quot;}
+…
+event: done
+data: {&quot;ask_id&quot;:&quot;0d4e6fc4-…&quot;,&quot;status&quot;:&quot;answered&quot;, …,&quot;ttfa_ms&quot;:4002, …}
+
+  status  | model_calls
+----------+-------------
+ answered |           1</code></pre></div>
+<p>The retry carries the <code>ask_id</code> the first attempt was given, and one answer is stored. When you are done, restart the relay as in step 4.2, without <code>FAKE_TTFA_S</code>.</p>
+</div></div></div>
+</section>
+
+<section id="tests">
+  <h2><span class="num">6</span>Automated tests</h2>
+  <p>Four suites. Docker must be running. The service of section 4 can stay up or be stopped: the tests start their own relays on free ports, on the test database.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Suite</th><th>What it covers</th><th>Result to expect</th><th class="n">Time in the check</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Rust unit tests</td><td>Splitting the upload, deadline profiles, the answer scanner, the request to Claude and the reading of its reply, the upload signature.</td><td>12 passed</td><td class="n">5 s</td></tr>
+        <tr><td class="k">Rust linter</td><td><code>clippy</code> with every warning treated as an error.</td><td>ends with <code>Finished</code>, no warning</td><td class="n">14 s</td></tr>
+        <tr><td class="k">Python suite</td><td>88 tests in four files, listed below. It starts both relays.</td><td>88 passed</td><td class="n">80 s</td></tr>
+        <tr><td class="k">iOS tests</td><td>The app's pure logic and Relay mode. See section 8.</td><td>10 passed <small>(recorded on the Mac, not run in this check)</small></td><td class="n"></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="stack" style="margin-top:18px">
+    <div class="code"><div class="code-head"><span class="where">Rust · build first, then test and lint</span><button class="copy" type="button" data-for="c21">Copy</button></div><pre id="c21"><code>cd relay-rs
+cargo build --release
+cargo test --release
+cargo clippy --release --all-targets -- -D warnings</code></pre></div>
+    <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+…
+    Finished `release` profile [optimized] target(s) in 13.81s</code></pre></div>
+    <div class="code"><div class="code-head"><span class="where">Python · after the Rust build</span><button class="copy" type="button" data-for="c22">Copy</button></div><pre id="c22"><code>cd relay
+uv run pytest -q</code></pre></div>
+    <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>........................................................................ [ 81%]
+................                                                         [100%]
+88 passed in 79.32s (0:01:19)</code></pre></div>
+  </div>
+  <div class="callout warn">
+    <p><b>Build <code>relay-rs</code> before running pytest.</b> Without the binary, every test that needs the Rust relay is skipped, not failed: the run looks green and proves less. Skipped tests show as <code>s</code> in the dots, and <code>uv run pytest -q -rs</code> prints why.</p>
+  </div>
+
+  <div class="table-wrap" style="margin-top:22px">
+    <table>
+      <caption>The four Python test files</caption>
+      <thead><tr><th>File</th><th class="n">Tests</th><th>What it proves</th></tr></thead>
+      <tbody>
+        <tr><td class="k"><code>tests/test_api.py</code></td><td class="n">22</td><td>The Python relay from the inside: access control, the answer stream, retries, deadlines, limits, the model layer, practice and search.</td></tr>
+        <tr><td class="k"><code>tests/test_contract.py</code></td><td class="n">30</td><td>The same 10 tests, through HTTP only, against three setups: the Python relay <code>[python]</code>, the Rust relay <code>[rust]</code>, and the Rust relay passing everything to Python <code>[proxy]</code>.</td></tr>
+        <tr><td class="k"><code>tests/test_relay_rs.py</code></td><td class="n">7</td><td>The Rust relay as a process: nothing before the model call, a second relay refused, killed in the middle of an answer, 100,000 stored asks loaded in under a second, the two relays as one.</td></tr>
+        <tr><td class="k"><code>tests/test_claude.py</code></td><td class="n">29</td><td>Both relays against a local stand-in for Claude's API: refusals, cut replies, errors, rate limits. No real call, nothing billed.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="stack" style="margin-top:18px">
+    <div class="code"><div class="code-head"><span class="where">Python · run a part of the suite</span><button class="copy" type="button" data-for="c23">Copy</button></div><pre id="c23"><code>cd relay
+uv run pytest -q tests/test_contract.py             # one file
+uv run pytest -q tests/test_contract.py -k rust     # one setup: python, rust or proxy  (10 tests, 15 s)
+uv run pytest -q tests/test_relay_rs.py -k killed   # tests whose name contains a word
+uv run pytest -q -x                                 # stop at the first failure
+uv run pytest -q -rs                                # say why a test was skipped</code></pre></div>
+  </div>
+
+  <div class="table-wrap" style="margin-top:22px">
+    <table>
+      <caption>What to run after a change</caption>
+      <thead><tr><th>You changed</th><th>Run</th></tr></thead>
+      <tbody>
+        <tr><td class="k">Python relay, <code>relay/</code></td><td><code>uv run pytest -q</code></td></tr>
+        <tr><td class="k">Rust relay, <code>relay-rs/</code></td><td><code>cargo build --release</code>, <code>cargo test --release</code>, clippy, then the whole pytest suite.</td></tr>
+        <tr><td class="k">The request to Claude, or how a reply is read</td><td>The same, and add the case to <code>tests/test_claude.py</code>.</td></tr>
+        <tr><td class="k">Anything on the path of a question</td><td>The same, then the timing tests of section 7: a slower path is a bug.</td></tr>
+        <tr><td class="k">The iOS app, <code>ios/</code></td><td><code>xcodebuild test</code>, section 8.</td></tr>
+        <tr><td class="k">The agreement between app and relay</td><td>All of the above: three programs implement it.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="timing">
+  <h2><span class="num">7</span>Timing tests with the load generator</h2>
+  <p><code>burst</code> measures the project's one speed rule: the time between a request arriving and the model being asked. It starts the relay it measures, on port 8790, with the test database and the fake model, and reads the times the relay stored.</p>
+  <div class="callout">
+    <p><b>Before the first run.</b> Sections 3.3 and 3.4 must be done, and the Python suite must have run once: it creates the test database. Do not run <code>burst</code> and pytest at the same time, because they share that database. Plug the Mac in and close what is heavy.</p>
+  </div>
+  <div class="stack" style="margin-top:18px">
+    <div class="code"><div class="code-head"><span class="where">Terminal · each line takes about one minute</span><button class="copy" type="button" data-for="c24">Copy</button></div><pre id="c24"><code>cd relay-rs
+caffeinate -is ./target/release/burst burst --relay rust --phones 30 --runs 3     # a full classroom
+caffeinate -is ./target/release/burst burst --relay rust --phones 1  --runs 3     # one phone, after a pause
+caffeinate -is ./target/release/burst burst --relay python --phones 30 --runs 3   # the Python relay, to compare
+caffeinate -is ./target/release/burst retry --relay rust --taps 1000              # every tap sent twice
+./target/release/burst dbhop                                                      # the database round trip alone</code></pre></div>
+    <div class="code out"><div class="code-head"><span class="where">You should see · burst, 30 phones</span></div><pre><code>burst: rust relay, 30 phone(s) at once x 12 rounds x 3 runs, 300 KB photo
+  run 1: request in -&gt; model call  p50   2.9  p95   4.8  p99   5.5 ms   (handler part: p50  0.0  p99  0.0)   asks 360  failures 0
+  run 2: request in -&gt; model call  p50   3.0  p95   5.3  p99   6.8 ms   (handler part: p50  0.0  p99  0.0)   asks 360  failures 0
+  run 3: request in -&gt; model call  p50   3.4  p95   6.6  p99   7.6 ms   (handler part: p50  0.0  p99  1.0)   asks 360  failures 0
+  median of runs: p50 3.0  p95 5.3  p99 6.8 ms   | range over runs: p50 2.9-3.4  p95 4.8-6.6  p99 5.5-7.6</code></pre></div>
+    <div class="code out"><div class="code-head"><span class="where">You should see · retry</span></div><pre><code>retry: rust relay, 1000 taps, each sent again after 300 ms while a 1000 ms model call was running
+  model calls stored: 1000 for 1000 taps   keys with two model calls: 0
+  taps whose two streams disagree on ask_id: 0   taps not answered on both streams: 0</code></pre></div>
+    <div class="code out"><div class="code-head"><span class="where">You should see · dbhop</span></div><pre><code>dbhop:  1 round trip(s) at once,    0 ms idle before each: p50 0.54  p95 0.94  p99 2.78 ms
+dbhop:  1 round trip(s) at once, 1000 ms idle before each: p50 1.40  p95 1.86  p99 1.99 ms
+dbhop: 30 round trip(s) at once,    0 ms idle before each: p50 0.85  p95 1.98  p99 3.45 ms
+dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p99 4.29 ms</code></pre></div>
+  </div>
+
+  <h3 style="margin-top:30px">How to read a result</h3>
+  <ul class="bullets" style="margin-top:10px">
+    <li><b>p50, p95, p99</b>: half of the requests, 19 out of 20, and 99 out of 100 were faster than this.</li>
+    <li><b>asks 360</b> is 30 phones times 12 rounds. <b>failures</b> must be 0.</li>
+    <li><b>handler part</b> is the relay's own code. The rest is the 30 photos arriving at once.</li>
+    <li><b>The targets</b>: with 30 phones, p50 at most 5 ms and p95 at most 10 ms. With one phone, p95 at most 2 ms and p99 at most 10 ms.</li>
+    <li><b>retry</b> passes when the model calls equal the taps and the three other counts are 0.</li>
+    <li>Compare the <b>median of runs</b>, and treat a difference smaller than the <b>range over runs</b> as no difference.</li>
+  </ul>
+
+  <div class="table-wrap" style="margin-top:22px">
+    <table>
+      <caption>Reference results, p50 / p95 / p99 in milliseconds</caption>
+      <thead><tr><th>Measured</th><th>This Mac, 7 December <small>(Apple M3, from docs/BUILD_PLAN_RUST.md)</small></th><th>Linux container, 7 December <small>(4 cores, this check)</small></th></tr></thead>
+      <tbody>
+        <tr><td class="k">Rust relay, 30 phones</td><td>2.5 / 8.6 / 10.4 <small>middle of nine runs; p95 ran from 4.3 to 15.3</small></td><td>3.0 / 5.3 / 6.8</td></tr>
+        <tr><td class="k">Rust relay, one phone</td><td>0.6 / 0.8 / 3.6</td><td>0.6 / 0.8 / 0.9</td></tr>
+        <tr><td class="k">Python relay, 30 phones</td><td>12.1 / 21.3 / 25.1</td><td>32.0 / 40.3 / 84.7</td></tr>
+        <tr><td class="k">Retry, 1,000 taps</td><td>1,000 model calls, none twice</td><td>1,000 model calls, none twice</td></tr>
+        <tr><td class="k">Database round trip, 30 at once after a pause</td><td>6.35 / 9.46 / 9.93</td><td>1.72 / 3.57 / 4.29</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:10px">The two columns are different machines: do not compare them with each other. On the Mac, three runs of nine put the Rust relay's p95 above 10 ms, so run it more than once before concluding.</p>
+
+  <div class="callout warn">
+    <p><b>Keep the Mac awake.</b> A run during which the Mac went to sleep took 17 minutes and showed 65 ms, with no error anywhere. <code>caffeinate -is</code> prevents it while the Mac is plugged in. A run that takes much more than a minute is a run to throw away.</p>
+  </div>
+
+  <div class="table-wrap" style="margin-top:22px">
+    <table>
+      <caption>Options of <code>burst</code></caption>
+      <thead><tr><th>Option</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td class="k"><code>burst</code> · <code>retry</code> · <code>dbhop</code></td><td></td><td>The mode, always the first word.</td></tr>
+        <tr><td class="k"><code>--relay</code></td><td><code>python</code></td><td><code>python</code> or <code>rust</code>: the relay it starts. <code>none</code>: measure one already running at <code>--base</code>.</td></tr>
+        <tr><td class="k"><code>--base</code></td><td><code>127.0.0.1:8790</code></td><td>Address of the relay under test.</td></tr>
+        <tr><td class="k"><code>--phones</code></td><td>30</td><td>Requests sent at the same instant.</td></tr>
+        <tr><td class="k"><code>--rounds</code>, <code>--runs</code></td><td>12, 3</td><td>Rounds in a run, and runs. One run of 30 phones is 360 asks.</td></tr>
+        <tr><td class="k"><code>--idle-ms</code></td><td>900</td><td>Pause before each round, so every round starts cold.</td></tr>
+        <tr><td class="k"><code>--size</code></td><td>300000</td><td>Size of the photo in bytes.</td></tr>
+        <tr><td class="k"><code>--taps</code>, <code>--gap-ms</code>,<br><code>--model-ms</code></td><td>200, 300, 1000</td><td><code>retry</code> only: taps, delay before the second send, and how long the fake model takes.</td></tr>
+        <tr><td class="k"><code>--threads</code></td><td></td><td>Threads of the generator. Doubling it must not move the numbers.</td></tr>
+        <tr><td class="k"><code>--env KEY=VALUE</code></td><td></td><td>One more setting for the relay under test. Can be repeated.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:10px">The relay under test writes its log to <code>relay-rs/target/burst-relay.log</code>: one line per ask with ids and timings, never the content.</p>
+</section>
+
+<section id="ios">
+  <h2><span class="num">8</span>The iOS app</h2>
+  <p>Needs Xcode 26 or later. The app targets iOS 18 and uses no outside package.</p>
+  <div class="callout warn">
+    <p><b>Not run in this check.</b> The check ran on Linux, which has no Xcode. These commands come from the project's own documents. Nothing has ever run on a physical iPhone or iPad.</p>
+  </div>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Terminal</div><div class="what"><h3>Run the app's tests</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c25">Copy</button></div><pre id="c25"><code>cd ios
+xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build</code></pre></div>
+<p>It ends with <code>** TEST SUCCEEDED **</code>. The project records 10 tests passing on 7 December. If the Simulator has no device called iPhone 17, list the names and use one of them:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c26">Copy</button></div><pre id="c26"><code>xcrun simctl list devices available | grep iPhone</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>Step 8.2</b>Xcode</div><div class="what"><h3>Run the app in the Simulator</h3>
+<p>Open <code>ios/AskRelay.xcodeproj</code> in Xcode, choose an iPhone simulator at the top, and press Run (⌘R). To only check that it compiles, from a terminal:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c27">Copy</button></div><pre id="c27"><code>cd ios
+xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build build</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>Step 8.3</b>Terminal</div><div class="what"><h3>Pair the simulated phone with the relay</h3>
+<p>With the service of section 4 running and the app open in the Simulator:</p>
+<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c28">Copy</button></div><pre id="c28"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
+<p>Copy the line that starts with <code>xcrun simctl openurl booted</code> from its output and run it. The app opens and adds the relay to its list.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.4</b>Simulator</div><div class="what"><h3>Ask a question</h3>
+<p>The Simulator has no camera, so the app shows a built-in demo question. Tap Ask. With the fake model the answer is B, followed by the review. Then repeat step 5.3's database query: one more ask, one more model call.</p>
+<p>To repeat the crash test of step 5.6 with the app, start the relay with <code>FAKE_TTFA_S=4</code>, tap Ask, kill the relay, and start it again within a few seconds. The app retries by itself and shows one answer.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.5</b>Simulator</div><div class="what"><h3>An iPad as the relay</h3>
+<p>Start an iPad simulator, run the app on it, choose "Use this device as a relay", and pick the provider "Demo answers (no model)" to stay free. A simulator build writes its pairing link to a file. Read it, then open it on the simulated iPhone:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c29">Copy</button></div><pre id="c29"><code>xcrun simctl list devices booted            # note the two device ids
+cat &quot;$(xcrun simctl get_app_container IPAD_ID dev.askrelay.AskRelay data)/Documents/pairing-link.txt&quot;
+xcrun simctl openurl IPHONE_ID &#x27;THE_LINK_FROM_THE_FILE&#x27;
+curl -s http://localhost:8010/healthz; echo</code></pre></div>
+<p>The iPad relay listens on port 8010 and only runs while its app is on screen. Search and the practice page need the Mac relay.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.6</b>Xcode, iPhone</div><div class="what"><h3>A real iPhone</h3>
+<ul>
+  <li>In Xcode, set your team under Signing &amp; Capabilities, then run on the phone.</li>
+  <li>Start the Rust relay with <code>HOST=0.0.0.0</code> (step 4.2) and create the QR code without <code>--url</code>: <code>(cd relay &amp;&amp; uv run python -m app.pair --name alice)</code>. Scan it with the Camera app.</li>
+  <li>The first request shows iOS's local-network prompt. If it is declined, every request fails until it is allowed again in Settings › Privacy › Local Network.</li>
+  <li>School, office and hotel Wi-Fi often keep devices apart. Then use Tailscale: <code>tailscale serve --bg 8000</code>, put the HTTPS address in <code>PUBLIC_URL</code> in <code>.env</code>, and pair again.</li>
+</ul>
+</div></div></div>
+</section>
+
+<section id="real">
+  <h2><span class="num">9</span>A real model</h2>
+  <div class="callout warn">
+    <p><b>This costs money, and it has never been done.</b> No relay in this project has called a real model yet: not the Python one, not the Rust one, not the iPad one. The first real question is the first true check of the request to Claude and of the time to answer. Do it deliberately, a few questions at a time.</p>
+    <p>The automated tests and <code>burst</code> never use the key: they blank it before they start a relay.</p>
+  </div>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 9.1</b>editor</div><div class="what"><h3>Put the provider and the key in <code>.env</code></h3>
+<div class="code"><div class="code-head"><span class="where">.env · change these two lines</span><button class="copy" type="button" data-for="c30">Copy</button></div><pre id="c30"><code>LLM_PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...</code></pre></div>
+<p>The key lives only in <code>.env</code>, which git ignores. Never paste it in a command, a test or a chat.</p>
+</div></div><div class="phase"><div class="when"><b>Step 9.2</b>terminals 1 and 2</div><div class="what"><h3>Restart both relays</h3>
+<p>Ctrl+C in both, then start them again as in section 4, the Python relay first. The Rust relay now prints the model of each deadline:</p>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>relay-rs &quot;your Mac&quot; ready on 0.0.0.0:8000: provider=anthropic profiles=[5s=claude-haiku-5-5@off, 10s=claude-opus-5-5@low, 30s=claude-opus-5-5@medium, 60s=claude-opus-5-5@high] asks=answered here …</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>Step 9.3</b>terminal 3</div><div class="what"><h3>One real question per deadline</h3>
+<p>Use a photo of a real quiz question. Repeat the request of step 5.2 once with each deadline, with a new key each time:</p>
+<div class="code"><div class="code-head"><span class="where">four billed requests</span><button class="copy" type="button" data-for="c31">Copy</button></div><pre id="c31"><code>for D in 5 10 30 60; do
+  curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
+       -H &quot;Idempotency-Key: $(uuidgen | tr &#x27;A-Z&#x27; &#x27;a-z&#x27;)&quot; -F deadline_s=$D -F images=@question.jpg
+done</code></pre></div>
+<p>Then read what each call took and cost:</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c32">Copy</button></div><pre id="c32"><code>docker compose exec db psql -U askrelay askrelay -c &quot;select created_at, model, effort, status, \
+  ttfa_ms, latency_ms, input_tokens, output_tokens, cost_usd from llm_calls order by created_at desc limit 5&quot;</code></pre></div>
+</div></div><div class="phase"><div class="when"><b>Step 9.4</b>terminal 2</div><div class="what"><h3>Once more through the Python relay</h3>
+<p>Set <code>ASKS_VIA=python</code> (section 10), restart the Rust relay, and send one question again. The answers should not differ. Then set it back to <code>rust</code>.</p>
+</div></div></div>
+  <p class="note" style="margin-top:12px">Other providers (<code>openai</code>, <code>openrouter</code>, <code>xai</code>, <code>agent</code>) need <code>LLM_API_KEY</code> and <code>LLM_MODEL</code>. Their questions are answered by the Python relay, still through port 8000. <code>LLM_WARM=schema</code> sends one small billed request at startup: the default, <code>connection</code>, is free.</p>
+</section>
+
+<section id="maintain">
+  <h2><span class="num">10</span>Switches and upkeep</h2>
+  <div class="phases">
+  <div class="phase"><div class="when"><b>The way back</b>.env, terminal 2</div><div class="what"><h3>Let the Python relay answer the questions</h3>
+<p>If the Rust relay misbehaves, set this line in <code>.env</code> and restart the Rust relay. It keeps port 8000 and passes every request on.</p>
+<div class="code"><div class="code-head"><span class="where">.env</span><button class="copy" type="button" data-for="c33">Copy</button></div><pre id="c33"><code>ASKS_VIA=python</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>relay-rs &quot;your Mac&quot; ready on 0.0.0.0:8000: provider=fake profiles=[…] asks=passed to the Python relay (ASKS_VIA=python) python_relay=http://127.0.0.1:8001</code></pre></div>
+<p>Never open a second door: questions enter through port 8000 only, never straight into port 8001 while the Rust relay runs.</p>
+</div></div>
+  <div class="phase"><div class="when"><b>Users</b>repository root</div><div class="what"><h3>Add a person, or cut a phone off</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c34">Copy</button></div><pre id="c34"><code>(cd relay &amp;&amp; uv run python -m app.pair --name alice)       # a new person: QR code and practice link
+(cd relay &amp;&amp; uv run python -m app.pair --revoke alice)     # her token stops working on every device</code></pre></div>
+</div></div>
+  <div class="phase"><div class="when"><b>Retention</b>repository root</div><div class="what"><h3>Delete old sessions and their photos</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c35">Copy</button></div><pre id="c35"><code>(cd relay &amp;&amp; uv run python -m app.purge)                    # older than RETENTION_DAYS (30)
+(cd relay &amp;&amp; uv run python -m app.purge --days 7)           # older than a week
+(cd relay &amp;&amp; uv run python -m app.purge --session SESSION_ID)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>deleted 0 session(s)</code></pre></div>
+<p>Deleting cannot be undone.</p>
+</div></div>
+  <div class="phase"><div class="when"><b>Database</b>repository root</div><div class="what"><h3>Look inside, and back up</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c36">Copy</button></div><pre id="c36"><code>docker compose exec db psql -U askrelay askrelay           # a console on the real data
+docker compose exec -T db pg_dump -U askrelay askrelay | gzip &gt; backup-$(date +%F).sql.gz</code></pre></div>
+<p>The photos are in the Docker volume <code>s3data</code>, which the backup above does not include.</p>
+</div></div>
+  <div class="phase"><div class="when"><b>Docker</b>repository root</div><div class="what"><h3>Stop, or start from nothing</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c37">Copy</button></div><pre id="c37"><code>docker compose stop          # stop both services, keep the data
+docker compose down          # remove the containers, keep the data
+docker compose down -v       # remove the data too: every user, question and photo</code></pre></div>
+<p>After <code>down -v</code>, start again at step 3.2, and pair every phone again.</p>
+</div></div>
+  </div>
+</section>
+
+<section id="fail">
+  <h2><span class="num">11</span>When something fails</h2>
+  <p>The relays stop with one line that says why. Most of these messages were provoked on purpose during the check.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>You see</th><th>Why</th><th>Do this</th></tr></thead>
+      <tbody>
+        <tr><td><code>Cannot connect to the Docker daemon</code></td><td>Docker Desktop is not running.</td><td><code>open -a Docker</code>, wait, then <code>docker compose up -d</code>.</td></tr>
+        <tr><td><code>RELAY_SECRET is missing or shorter than 32 characters</code></td><td>No <code>.env</code>, or an empty secret.</td><td>Step 3.1.</td></tr>
+        <tr><td><code>relay-rs cannot start: Postgres cannot be reached at DATABASE_URL</code></td><td>The database is not up.</td><td><code>docker compose up -d</code>, wait for <code>healthy</code>.</td></tr>
+        <tr><td><code>relay-rs cannot start: migration 002_pre_model.sql is not applied</code></td><td>The Python relay has never started on this database.</td><td>Start the Python relay once (step 4.1), then the Rust relay.</td></tr>
+        <tr><td><code>relay-rs cannot start: another relay is already writing asks to this database</code></td><td>A Rust relay is already running. This is the single-writer lock doing its job.</td><td><code>pgrep -fl relay-rs</code>, stop the other one.</td></tr>
+        <tr><td><code>relay-rs cannot start: 0.0.0.0:8000: Address already in use</code></td><td>Another program holds port 8000.</td><td><code>lsof -nP -iTCP:8000 -sTCP:LISTEN</code> names it.</td></tr>
+        <tr><td>The practice page, history or search answer 502</td><td>The Python relay is down. Questions are still answered.</td><td>Start it again (step 4.1).</td></tr>
+        <tr><td><code>{"detail":"Idempotency-Key must be a UUID"}</code></td><td><code>KEY</code> is empty or mistyped.</td><td><code>KEY=$(uuidgen | tr 'A-Z' 'a-z')</code></td></tr>
+        <tr><td>A request answers 401</td><td>The token no longer matches: <code>RELAY_SECRET</code> changed, the user was revoked, or <code>T</code> is empty.</td><td>Run <code>pair</code> again and pair the phone again.</td></tr>
+        <tr><td>pytest shows <code>s</code> or "skipped"</td><td><code>relay-rs</code> is not built.</td><td><code>(cd relay-rs &amp;&amp; cargo build --release)</code>, run again.</td></tr>
+        <tr><td>pytest cannot connect to 127.0.0.1:5432</td><td>Docker services are down.</td><td><code>docker compose up -d</code></td></tr>
+        <tr><td><code>burst</code>: <code>database "askrelay_test" does not exist</code></td><td>The Python suite has never run on this machine.</td><td><code>(cd relay &amp;&amp; uv run pytest -q)</code> once.</td></tr>
+        <tr><td><code>burst</code>: <code>cannot start the python relay</code>, or <code>did not answer /healthz</code></td><td><code>relay/.venv</code> or the Rust binary is missing, or the relay stopped at startup.</td><td>Steps 3.3 and 3.4. The reason is in <code>relay-rs/target/burst-relay.log</code>.</td></tr>
+        <tr><td>A <code>burst</code> run takes many minutes, or shows numbers far from the others</td><td>The Mac slept during the run.</td><td>Throw the run away. Use <code>caffeinate -is</code>, plugged in. <code>pmset -g log | grep -E 'Sleep|Wake' | tail</code> shows it.</td></tr>
+        <tr><td><code>xcodebuild</code>: unable to find a destination</td><td>No simulator has that name.</td><td><code>xcrun simctl list devices available</code>, change the name in the command.</td></tr>
+        <tr><td>The iPhone cannot reach the Mac</td><td>The relay was started without <code>HOST=0.0.0.0</code>, the local-network prompt was declined, or the Wi-Fi keeps devices apart.</td><td>Step 8.6.</td></tr>
+        <tr><td>Search finds nothing just after a question</td><td>Questions are indexed every 30 seconds, and the first time a small model is downloaded.</td><td>Wait a minute with the internet on.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="checked">
+  <h2><span class="num">12</span>What was checked, and what was not</h2>
+  <p>The check ran on 7 December 2026 in a Linux container with 4 cores, from a fresh checkout with a new <code>.env</code>. The outputs on this page are copied from it.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Step</th><th>In this check</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td>Database and photo store in Docker (3.2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Images <code>pgvector/pgvector:pg17</code> and <code>rustfs/rustfs:latest</code>.</td></tr>
+        <tr><td>Python packages and Rust build (3.3, 3.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Rust build 58 s on 4 cores.</td></tr>
+        <tr><td>Creating <code>.env</code> (3.1)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>Run with Linux's <code>sed -i</code>. The macOS form <code>sed -i ''</code> on this page was not run.</td></tr>
+        <tr><td>Both relays start and answer (4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Without <code>caffeinate</code>, which is macOS only.</td></tr>
+        <tr><td>curl question, retry, stored rows, 401 (5.1 to 5.5)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Copied from this page and run as written, with a stand-in for <code>uuidgen</code>.</td></tr>
+        <tr><td>Practice page through port 8000 (5.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Opened in a headless browser: it loads without error.</td></tr>
+        <tr><td>Crash test by hand (5.6)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Run as written: same <code>ask_id</code> after the kill, one model call.</td></tr>
+        <tr><td>Rust unit tests, linter, Python suite (6)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>12 passed, no warning, 88 passed.</td></tr>
+        <tr><td>Load generator, all five commands (7)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Results in section 7. Not Mac numbers.</td></tr>
+        <tr><td>The way back, <code>ASKS_VIA=python</code> (10)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>One question answered through the Python relay.</td></tr>
+        <tr><td>Users, purge and backup commands (10)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Run as written. Nothing was old enough to delete.</td></tr>
+        <tr><td>The loop over the four deadlines and the cost query (9.3)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>With the fake model and <code>sample.jpg</code>: four answers, nothing billed.</td></tr>
+        <tr><td>Startup line with the Claude provider (9.2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>With a placeholder key and the warm-up off: no call was made.</td></tr>
+        <tr><td>Install commands (2), <code>docker compose down</code> (10)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>Standard commands, not run in this check.</td></tr>
+        <tr><td>macOS tools: <code>caffeinate</code>, <code>uuidgen</code>, <code>open</code>, <code>lsof</code>, <code>pmset</code></td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>They do not exist on Linux.</td></tr>
+        <tr><td>Xcode build, iOS tests, Simulator, iPad relay (8)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>The project records 10 iOS tests passing on the Mac on 7 December.</td></tr>
+        <tr><td>A real model (9)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone, in Python, Rust or Swift.</td></tr>
+        <tr><td>A physical iPhone or iPad (8.6)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>Camera, speech and real Wi-Fi are unchecked.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="daily">
+  <h2><span class="num">13</span>Every day</h2>
+  <p>Once the setup of section 3 is done, this is all of it.</p>
+  <div class="stack" style="margin-top:14px">
+    <div class="code"><div class="code-head"><span class="where">Run · from the repository root</span><button class="copy" type="button" data-for="c38">Copy</button></div><pre id="c38"><code>docker compose up -d                                                  # database and photo store
+(cd relay &amp;&amp; uv run uvicorn app.main:app --host 127.0.0.1 --port 8001)   # terminal 1, first
+(cd relay-rs &amp;&amp; HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs)    # terminal 2, the front door
+curl -s http://127.0.0.1:8000/healthz; echo                              # terminal 3</code></pre></div>
+    <div class="code"><div class="code-head"><span class="where">Test · from the repository root</span><button class="copy" type="button" data-for="c39">Copy</button></div><pre id="c39"><code>(cd relay-rs &amp;&amp; cargo build --release &amp;&amp; cargo test --release &amp;&amp; cargo clippy --release --all-targets -- -D warnings)
+(cd relay &amp;&amp; uv run pytest -q)
+(cd ios &amp;&amp; {XB.replace(&quot;xcodebuild &quot;, &quot;xcodebuild test &quot;)})</code></pre></div>
+    <div class="code"><div class="code-head"><span class="where">Measure · after a change to the path of a question</span><button class="copy" type="button" data-for="c40">Copy</button></div><pre id="c40"><code>cd relay-rs
+caffeinate -is ./target/release/burst burst --relay rust --phones 30 --runs 3
+caffeinate -is ./target/release/burst retry --relay rust --taps 1000</code></pre></div>
+  </div>
+</section>
+
+<footer>
+  <p>AskRelay run and test instructions, 7 December 2026. The design, the agreement between app and relay and the status of every part are in <code>docs/BUILD_PLAN.md</code>. Why the front door is written in Rust, and every measurement, are in <code>docs/BUILD_PLAN_RUST.md</code>.</p>
+</footer>
+</div>
+<script>
+(function () {
+  function copy(value) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(value);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = value; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      var ok = document.execCommand("copy"); document.body.removeChild(area);
+      ok ? resolve() : reject(new Error("copy failed"));
+    });
+  }
+  document.querySelectorAll(".copy").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var text = document.getElementById(button.dataset.for).textContent;
+      copy(text).then(function () { button.textContent = "Copied"; }, function () { button.textContent = "Select the text"; });
+      setTimeout(function () { button.textContent = "Copy"; }, 1800);
+    });
+  });
+})();
+</script>
+</body>
+</html>
