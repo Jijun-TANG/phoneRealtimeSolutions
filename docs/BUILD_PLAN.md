@@ -334,7 +334,7 @@ asks too. §4.3 and §4.4 describe the ask path of both relays, and say where th
 
 | Item | Choice |
 |---|---|
-| Runtime | Python 3.12+, managed with `uv` |
+| Runtime | Python 3.12+, managed with `uv`. `relay/.python-version` pins 3.13: on 3.15 `uv sync` fails, because `onnxruntime` (under `fastembed`) has no wheel for it yet. |
 | Web | FastAPI + uvicorn (uvloop, httptools), **one worker** (in-flight asks live in memory), fully async |
 | DB driver | psycopg 3 (async) + `psycopg_pool`, raw SQL, no ORM. `pgvector` adapter. |
 | Object store | `boto3` against RustFS (any S3-compatible server), called through `asyncio.to_thread` |

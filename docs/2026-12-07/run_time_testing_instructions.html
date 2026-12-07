@@ -229,7 +229,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
       <thead><tr><th>Tool</th><th>Needed for</th><th>How to get it</th></tr></thead>
       <tbody>
         <tr><td class="k">Docker Desktop</td><td>The database and the photo store.</td><td><code>brew install --cask docker-desktop</code>, or the installer from docker.com. Open it once and wait until it says it is running.</td></tr>
-        <tr><td class="k">uv</td><td>The Python relay, its tests, <code>pair</code> and <code>purge</code>. It downloads Python 3.12 or later by itself.</td><td><code>brew install uv</code></td></tr>
+        <tr><td class="k">uv</td><td>The Python relay, its tests, <code>pair</code> and <code>purge</code>. It downloads the Python version the project pins, 3.13, by itself.</td><td><code>brew install uv</code></td></tr>
         <tr><td class="k">Rust, stable</td><td>The Rust relay and <code>burst</code>. <code>cargo</code> and <code>clippy</code> come with it.</td><td>The rustup command below.</td></tr>
         <tr><td class="k">jq</td><td>Reading one value out of a reply in the curl check of section 5.</td><td><code>brew install jq</code></td></tr>
         <tr><td class="k">Xcode 26 or later</td><td>The iOS app and its tests. Not needed for sections 3 to 7.</td><td>The App Store, then the three commands below.</td></tr>
@@ -274,7 +274,8 @@ phonerealtimesolutions-s3-1   rustfs/rustfs:latest     s3        Up 19 seconds  
 <p>Wait until the <code>db</code> line says <code>healthy</code>. The data lives in two Docker volumes and survives a restart of the Mac.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.3</b>repository root</div><div class="what"><h3>Install the Python packages</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>(cd relay &amp;&amp; uv sync)</code></pre></div>
-<p>It creates <code>relay/.venv</code>. The load generator of section 7 uses that folder too.</p>
+<p>It creates <code>relay/.venv</code> on Python 3.13, the version pinned in <code>relay/.python-version</code>. The load generator of section 7 uses that folder too.</p>
+<p>Do not create or activate a virtual environment yourself. <code>uv run</code> uses this one for every command on this page, and rebuilds it when it is missing or was made with another Python.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.4</b>repository root</div><div class="what"><h3>Build the Rust relay and the load generator</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c7">Copy</button></div><pre id="c7"><code>(cd relay-rs &amp;&amp; cargo build --release)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>   Compiling relay-rs v0.1.0 (…/relay-rs)
@@ -294,6 +295,7 @@ INFO relay.store applied migration 002_pre_model.sql
 INFO relay.store created bucket askrelay
 INFO relay relay &#x27;your Mac&#x27; ready: provider=fake profiles={5: &#x27;fake&#x27;, 10: &#x27;fake&#x27;, 30: &#x27;fake&#x27;, 60: &#x27;fake&#x27;}
 INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)</code></pre></div>
+<p>There is no virtual environment to activate. If one is active in this terminal, uv prints a warning that starts with <code>warning: `VIRTUAL_ENV=…` does not match the project environment path</code> and carries on with <code>relay/.venv</code>. Type <code>deactivate</code> to get rid of the warning.</p>
 <p>The three <code>store</code> lines appear only on the first start: it creates the tables and the bucket. It must start first, because the Rust relay refuses to start on a database without those tables.</p>
 </div></div><div class="phase"><div class="when"><b>Step 4.2</b>Terminal 2</div><div class="what"><h3>The Rust relay, the front door</h3>
 <div class="code"><div class="code-head"><span class="where">Terminal 2</span><button class="copy" type="button" data-for="c9">Copy</button></div><pre id="c9"><code>cd relay-rs
@@ -654,13 +656,18 @@ docker compose down -v       # remove the data too: every user, question and pho
 
 <section id="fail">
   <h2><span class="num">11</span>When something fails</h2>
-  <p>The relays stop with one line that says why. Most of these messages were provoked on purpose during the check.</p>
+  <p>The Rust relay stops with one line that says why. The Python relay prints a longer trace: the reason is in its last lines. Most of these messages were provoked on purpose during the check.</p>
   <div class="table-wrap">
     <table>
       <thead><tr><th>You see</th><th>Why</th><th>Do this</th></tr></thead>
       <tbody>
         <tr><td><code>Cannot connect to the Docker daemon</code></td><td>Docker Desktop is not running.</td><td><code>open -a Docker</code>, wait, then <code>docker compose up -d</code>.</td></tr>
         <tr><td><code>RELAY_SECRET is missing or shorter than 32 characters</code></td><td>No <code>.env</code>, or an empty secret.</td><td>Step 3.1.</td></tr>
+        <tr><td>Python relay: <code>error: Distribution `onnxruntime==…` can't be installed because it doesn't have a source distribution or wheel for the current platform</code></td><td><code>relay/.venv</code> was made with Python 3.15, for instance by running <code>uv venv</code> yourself. One package has no build for 3.15 yet.</td><td>Make sure <code>relay/.python-version</code> exists and says <code>3.13</code>, then <code>(cd relay &amp;&amp; uv sync)</code>. uv rebuilds the environment.</td></tr>
+        <tr><td>Python relay: <code>ModuleNotFoundError: No module named 'fastapi'</code>, or <code>No module named uvicorn</code></td><td><code>uvicorn</code> was started without <code>uv run</code>, from an environment that does not have the packages.</td><td>Use the command of step 4.1 as written, from <code>relay/</code>.</td></tr>
+        <tr><td>Python relay: <code>warning: `VIRTUAL_ENV=…` does not match the project environment path `.venv` and will be ignored</code></td><td>Another virtual environment is active in this terminal. Harmless: uv uses <code>relay/.venv</code>.</td><td><code>deactivate</code>, or ignore it.</td></tr>
+        <tr><td>Python relay: <code>[Errno 48] error while attempting to bind on address ('127.0.0.1', 8001): address already in use</code></td><td>A Python relay is already running, perhaps started by the Claude desktop app as <code>relay-python</code>.</td><td><code>lsof -nP -iTCP:8001 -sTCP:LISTEN</code> names it. Use that one, or stop it.</td></tr>
+        <tr><td>Python relay: <code>psycopg.OperationalError: connection failed: … port 5432 failed: Connection refused</code>, then <code>Application startup failed</code></td><td>The database is not up.</td><td><code>docker compose up -d</code>, wait for <code>healthy</code>.</td></tr>
         <tr><td><code>relay-rs cannot start: Postgres cannot be reached at DATABASE_URL</code></td><td>The database is not up.</td><td><code>docker compose up -d</code>, wait for <code>healthy</code>.</td></tr>
         <tr><td><code>relay-rs cannot start: migration 002_pre_model.sql is not applied</code></td><td>The Python relay has never started on this database.</td><td>Start the Python relay once (step 4.1), then the Rust relay.</td></tr>
         <tr><td><code>relay-rs cannot start: another relay is already writing asks to this database</code></td><td>A Rust relay is already running. This is the single-writer lock doing its job.</td><td><code>pgrep -fl relay-rs</code>, stop the other one.</td></tr>
@@ -692,6 +699,8 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td>Python packages and Rust build (3.3, 3.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Rust build 58 s on 4 cores.</td></tr>
         <tr><td>Creating <code>.env</code> (3.1)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>Run with Linux's <code>sed -i</code>. The macOS form <code>sed -i ''</code> on this page was not run.</td></tr>
         <tr><td>Both relays start and answer (4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Without <code>caffeinate</code>, which is macOS only.</td></tr>
+        <tr><td>The start command with another virtual environment active (4.1)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>It starts, after the warning quoted in step 4.1.</td></tr>
+        <tr><td>The Python packages on Python 3.15 (11)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>They fail to install, as section 11 says. With the pin to 3.13, uv rebuilds the environment and it works.</td></tr>
         <tr><td>curl question, retry, stored rows, 401 (5.1 to 5.5)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Copied from this page and run as written, with a stand-in for <code>uuidgen</code>.</td></tr>
         <tr><td>Practice page through port 8000 (5.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Opened in a headless browser: it loads without error.</td></tr>
         <tr><td>Crash test by hand (5.6)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Run as written: same <code>ask_id</code> after the kill, one model call.</td></tr>
