@@ -1,0 +1,16 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+.DS_Store
+data/
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+
+# Rust build output
+target/
+# local Claude settings are personal
+.claude/settings.local.json

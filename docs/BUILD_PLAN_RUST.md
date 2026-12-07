@@ -460,7 +460,8 @@ command.
 Written in the first person, in plain professional language, for a reader who is not an engineer.
 They describe the recording, Phases 1 to 3, and name only what it shows (§6). The same text, with
 the charts and the step list, is in [PROPOSAL_REPORT.html](PROPOSAL_REPORT.html). The technical wording of
-every commitment is in §3 to §5 of this plan.
+every commitment is in §3 to §5 of this plan. The report also carries the results of 2026-12-07 from
+§5, in its own section and tables, next to the probe results of §1: the form answers still quote §1.
 
 The sentences about experience come from the first draft of the form (five years across big data
 engineering, machine learning and software engineering): change them to what is true. The numbers

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "relay",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["HOST=0.0.0.0", "relay-rs/target/release/relay-rs"],
+      "port": 8000
+    },
+    {
+      "name": "relay-python",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "--directory", "relay", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8001"],
+      "port": 8001
+    }
+  ]
+}

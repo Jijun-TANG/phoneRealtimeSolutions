@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AskRelay proposal report</title>
+<meta name="claude:search" content="A proposal report on making AskRelay, a service that passes photographed quiz questions to an AI model, keep its own delay under 10 milliseconds for a classroom of 30 users. It has a bar chart of measured versions, the results of a rehearsal, plain-language form answers with copy buttons, the planned steps, decision rules and evidence tables. One scrolling page with light and dark modes.">
 <style>
 :root {
   /* Layout: one reading column on a cool grey page; white cards only for figures and answers. */
@@ -223,14 +224,15 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
   <h1>Keeping a class of 30 inside a 10-millisecond budget</h1>
   <p class="lede">AskRelay answers a photographed quiz question inside a deadline. Its own share of the wait should be one hundredth of a second. That holds for one user and fails for a full classroom. This report says why, what I propose, and how I would explain it in an interview.</p>
   <ul class="meta">
-    <li><b>Status</b> plan, nothing built yet</li>
-    <li><b>Measured</b> 6 December 2026</li>
+    <li><b>Status</b> proposal, rehearsed once in full</li>
+    <li><b>Measured</b> 6 and 7 December 2026</li>
     <li><b>Recorded work</b> about 5 h 25 min</li>
     <li><b>Cost of testing</b> $0</li>
   </ul>
   <ul class="toc">
     <li><a href="#short">The short version</a></li>
     <li><a href="#why">Why the obvious fix fails</a></li>
+    <li><a href="#rehearsal">Checked by a rehearsal</a></li>
     <li><a href="#answers">What I would say</a></li>
     <li><a href="#steps">The work, step by step</a></li>
     <li><a href="#decisions">How decisions are made</a></li>
@@ -243,7 +245,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
   <h2>The short version</h2>
   <div class="stack">
     <p>When one person uses the service, it adds about 5 milliseconds before the question reaches the AI. When 30 people tap at the same moment, a typical request waits 20 to 26 milliseconds and the slower ones 41 to 95, up to nine times the limit the project set for itself.</p>
-    <p>I tested the obvious cure, a rewrite in a faster programming language, before proposing it. Alone it changed almost nothing. Two other causes had to go as well. With all three changes, a prototype stays under the limit.</p>
+    <p>I tested the obvious cure, a rewrite in a faster programming language, before proposing it. Alone it changed almost nothing. Two other causes had to go as well. With all three changes, a prototype stays under the limit. A full rehearsal on 7 December, with the finished code, confirmed it in 14 test runs out of 18.</p>
   </div>
   <div class="tiles">
     <div class="tile"><span class="k">Today, 30 users at once</span><span class="v">41–95 ms</span><span class="s">for 19 requests out of 20</span></div>
@@ -271,7 +273,8 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
       <h3>What this does not claim</h3>
       <ul class="bullets">
         <li>One user would not notice the difference: the AI takes seconds, this saves hundredths.</li>
-        <li>The numbers come from a prototype and a stand-in for the AI. The recorded work measures everything again.</li>
+        <li>The first numbers come from a prototype and a stand-in for the AI. The rehearsal measured them again with the finished code, and the recorded work measures them once more.</li>
+        <li>The limit is not met in every run: 4 rehearsal runs out of 18 ended between 10 and 15.3 ms.</li>
       </ul>
     </div>
   </div>
@@ -339,7 +342,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
         </table>
       </div>
     </details>
-    <figcaption>Each version was run two to four times, 360 requests per run. The first part of a bar is the fastest run, the second part reaches the slowest run. Three changes are needed together: every version with only one or two of them is still over the limit.</figcaption>
+    <figcaption>Each version was run two to four times, 360 requests per run. The first part of a bar is the fastest run, the second part reaches the slowest run. Three changes are needed together: every version with only one or two of them is still over the limit. These are the first measurements, of 6 December. The rehearsal of 7 December has its own section below.</figcaption>
   </figure>
 
   <h3 style="margin-top:34px">The hidden cause: the database is slow after a pause</h3>
@@ -398,6 +401,46 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
     </div>
     <figcaption>Red outlines mark the two steps that delay a classroom today. Blue outlines mark what replaces them. The memory check is only safe because a lock guarantees a single service is in charge, and because that service reloads the list of handled questions when it starts.</figcaption>
   </figure>
+</section>
+
+<section id="rehearsal">
+  <h2>Checked by a full rehearsal</h2>
+  <div class="stack">
+    <p>The numbers above come from a first test with a prototype. On 7 December the whole plan was carried out once from start to finish, on the same Mac, with finished code and the same stand-in for the AI. The findings came out in the same order. The margin is thinner than the prototype suggested.</p>
+  </div>
+  <div class="tiles">
+    <div class="tile"><span class="k">Today's service, measured again</span><span class="v">29–33 ms</span><span class="s">for 19 requests out of 20, three runs</span></div>
+    <div class="tile"><span class="k">The finished Rust service</span><span class="v">about 8 ms</span><span class="s">in a typical run, same 19 out of 20</span></div>
+    <div class="tile"><span class="k">Runs inside the 10 ms limit</span><span class="v">14 of 18</span><span class="s">the four others: 10 to 15.3 ms</span></div>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>What held</h3>
+      <ul class="bullets">
+        <li>No Python version met the limit. The closest measured 11.1 ms, and it had neither the safety check nor photo saving.</li>
+        <li>Rust with today's design was no faster than Python: 41 ms against 32.</li>
+        <li>All three changes are needed. Rust with only one of the two others measured 13.6 or 15.3 ms.</li>
+        <li>The crash tests passed. Of 1,000 requests sent twice, none was answered twice.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What moved</h3>
+      <ul class="bullets">
+        <li>Today's service is about three times over the limit, not up to nine: 29 to 33 ms, where the first test gave 41 to 95.</li>
+        <li>Saving the photo after the answer helped Python more than expected: 21 ms instead of 32. That change is kept.</li>
+        <li>The database exchange, 30 at once after a pause, took 9.5 ms and not 22. Alone after a pause it is still fifteen times slower than in a speed test.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What it did not settle</h3>
+      <ul class="bullets">
+        <li>The limit holds in most runs, not in all. What remains is 30 photos arriving at the same instant on 8 processor cores.</li>
+        <li>The stricter goal, 99 requests out of 100 under 10 ms, was missed by half a millisecond in a typical run.</li>
+        <li>Still no real AI model, and no physical phone.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="note" style="margin-top:18px">All times are for 19 requests out of 20 with 30 users at once, unless said otherwise. The full rehearsal tables are in <a href="#evidence">the evidence</a>.</p>
 </section>
 
 <section id="answers">
@@ -629,8 +672,10 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
 
 <section id="evidence">
   <h2>The evidence in full</h2>
-  <p>Test setup: one Mac (Apple M3, 8 cores), database and photo storage in Docker, a stand-in for the AI that answers in 60 ms, one 300 KB photo per request. Times run from the request arriving to the AI being asked. p50 is the typical case, p95 is 19 out of 20, p99 is 99 out of 100.</p>
+  <p>Two rounds of measurement: a first test on 6 December with a prototype, and a full rehearsal on 7 December with finished code. Test setup: one Mac (Apple M3, 8 cores), database and photo storage in Docker, a stand-in for the AI that answers in 60 ms, one 300 KB photo per request. Times run from the request arriving to the AI being asked. p50 is the typical case, p95 is 19 out of 20, p99 is 99 out of 100.</p>
 
+  <h3 style="margin-top:30px">First test, 6 December: a prototype</h3>
+  <p class="note" style="margin-top:6px">Each cell is the range between the fastest and the slowest run.</p>
   <div class="table-wrap">
     <table>
       <caption>30 users at once, milliseconds</caption>
@@ -672,9 +717,61 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
     </table>
   </div>
 
+  <h3 style="margin-top:38px">Rehearsal, 7 December: finished code</h3>
+  <p class="note" style="margin-top:6px">Each cell is the middle one of three runs of 360 requests, unless the row says nine runs.</p>
+  <div class="table-wrap">
+    <table>
+      <caption>30 users at once, milliseconds</caption>
+      <thead><tr><th>Version</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th></tr></thead>
+      <tbody>
+        <tr><td>Python as it is</td><td class="n">19.5</td><td class="n">32.1</td><td class="n">74.3</td></tr>
+        <tr><td>Python, photo saved after the answer</td><td class="n">12.1</td><td class="n">21.3</td><td class="n">25.1</td></tr>
+        <tr><td>Python stripped down, no photo saving, database check kept</td><td class="n">10.4</td><td class="n">16.1</td><td class="n">19.1</td></tr>
+        <tr><td>Python stripped down, no photo saving, no database check</td><td class="n">5.8</td><td class="n">11.1</td><td class="n">13.0</td></tr>
+        <tr><td>Rust, same design as Python, photo saved while asking the AI</td><td class="n">20.1</td><td class="n">41.3</td><td class="n">44.2</td></tr>
+        <tr><td>Rust, same design, photo saved after the answer</td><td class="n">8.1</td><td class="n">15.3</td><td class="n">21.4</td></tr>
+        <tr><td>Rust, check in memory, photo saved while asking the AI</td><td class="n">3.4</td><td class="n">13.6</td><td class="n">20.6</td></tr>
+        <tr class="pick"><td>Rust, check in memory, photo saved after the answer</td><td class="n">2.4</td><td class="n">8.4</td><td class="n">11.8</td></tr>
+        <tr class="pick"><td>The same, nine runs at the end of phase 3 <small>(range, middle run in brackets)</small></td><td class="n">2.0–2.7 (2.3)</td><td class="n">4.8–14.4 (7.9)</td><td class="n">7.9–19.0 (10.5)</td></tr>
+        <tr class="pick"><td>The same, nine runs after phases 4 and 5 <small>(range, middle run in brackets)</small></td><td class="n">2.2–3.2 (2.5)</td><td class="n">4.3–15.3 (8.6)</td><td class="n">5.2–18.4 (10.4)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <caption>One user after a pause, and the database exchange on its own, milliseconds</caption>
+      <thead><tr><th>Measured</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th></tr></thead>
+      <tbody>
+        <tr><td>One user, Python as it is</td><td class="n">5.4</td><td class="n">16.8</td><td class="n">19.6</td></tr>
+        <tr><td>One user, Rust, same design</td><td class="n">3.5</td><td class="n">5.5</td><td class="n">9.9</td></tr>
+        <tr class="pick"><td>One user, Rust, check in memory</td><td class="n">0.7</td><td class="n">0.8</td><td class="n">4.1</td></tr>
+        <tr><td>Database exchange, back to back</td><td class="n">0.33</td><td class="n">0.49</td><td class="n">2.08</td></tr>
+        <tr><td>Database exchange, after one second of idle</td><td class="n">4.98</td><td class="n">8.30</td><td class="n">9.82</td></tr>
+        <tr><td>Database exchange, 30 at once, after one second of idle</td><td class="n">6.35</td><td class="n">9.46</td><td class="n">9.93</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <caption>The targets, against the rehearsal</caption>
+      <thead><tr><th>Target</th><th>Result</th><th>Met</th></tr></thead>
+      <tbody>
+        <tr><td>Speed, full classroom</td><td>Typical request: 2.3 ms. 19 out of 20: 7.9 ms in the middle run, under 10 ms in 8 runs of 9 at the end of phase 3 and in 6 of 9 after phases 4 and 5. 99 out of 100: 10.5 ms.</td><td>Yes in a typical run, not in every run. The stricter goal: no, by half a millisecond.</td></tr>
+        <tr><td>Speed, one user</td><td>0.8 ms for 19 out of 20, 4.1 ms for 99 out of 100.</td><td>Yes</td></tr>
+        <tr><td>Never answered twice</td><td>1,000 requests each sent again while the answer was in progress: 1,000 calls to the AI, none twice. A crash in the middle of an answer, then a retry: one stored answer. A second copy of the service stops at once.</td><td>Yes</td></tr>
+        <tr><td>Nothing in the way</td><td>No exchange with the database before the AI is asked, counted by the service and checked by a test.</td><td>Yes</td></tr>
+        <tr><td>Same behaviour</td><td>The shared checks pass on both versions.</td><td>Yes</td></tr>
+        <tr><td>Quick to start</td><td>110,261 past questions and 786 sessions reloaded in 70 ms.</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:12px">One rehearsal measurement was thrown away. A run took 17 minutes instead of one and showed 65 ms: the Mac had gone to sleep in the middle of it, and nothing reported an error. The tests now keep the computer awake.</p>
+
   <div class="cols">
     <div>
-      <h3>Also checked</h3>
+      <h3>Also checked in the first test</h3>
       <ul class="bullets">
         <li>The lock works as intended: a second service is refused, and takes over the moment the first one is gone.</li>
         <li>Reloading 10,668 past questions at startup took 17.5 ms.</li>
@@ -687,8 +784,8 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
       <ul class="bullets">
         <li>No real AI model was called, in any version. All timings use the stand-in.</li>
         <li>Nothing ran on a physical phone.</li>
-        <li>A database running outside Docker, the second option of decision 2, is not measured.</li>
-        <li>The Rust numbers come from a prototype of about 600 lines, not from finished code.</li>
+        <li>A database running outside Docker, the second option of decision 2, is not measured, in the first test or in the rehearsal.</li>
+        <li>Everything ran on one Mac. No number here has been reproduced on another machine, and the recording itself is still to be made.</li>
       </ul>
     </div>
   </div>
@@ -706,12 +803,13 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
     <div><dt>Stand-in for the AI</dt><dd>A fake model that returns a canned answer after a fixed delay. It makes testing free and repeatable.</dd></div>
     <div><dt>Classroom simulator</dt><dd>A test program that plays many phones at once. Engineers call it a load generator.</dd></div>
     <div><dt>Shared checks</dt><dd>Automated tests written from the phone's point of view. Both versions of the service must pass the same ones.</dd></div>
+    <div><dt>Rehearsal</dt><dd>The whole plan carried out once before the recording, to check that it holds with finished code.</dd></div>
     <div><dt>Python and Rust</dt><dd>Two programming languages. Python is quick to write. Rust is faster and can use every processor core at once.</dd></div>
   </dl>
 </section>
 
 <footer>
-  <p>AskRelay proposal report, 6 December 2026. The full engineering plan, with every step and command, is in <code>docs/BUILD_PLAN_RUST.md</code>. All numbers are test results on one machine and are measured again during the recorded work.</p>
+  <p>AskRelay proposal report, 6 December 2026, updated on 7 December with the rehearsal. The full engineering plan, with every step and command, is in <code>docs/BUILD_PLAN_RUST.md</code>. All numbers are test results on one machine and are measured again during the recorded work.</p>
 </footer>
 </div>
 
