@@ -1,0 +1,25 @@
+[project]
+name = "askrelay"
+version = "2.0.0"
+description = "AskRelay relay: photo of a quiz question in, answer inside a deadline out"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "python-dotenv",
+    "psycopg[binary,pool]",
+    "pgvector",
+    "boto3",
+    "anthropic",
+    "openai",
+    "fastembed",
+    "qrcode",
+]
+
+[dependency-groups]
+dev = ["pytest", "httpx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

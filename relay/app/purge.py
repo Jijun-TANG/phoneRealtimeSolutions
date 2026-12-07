@@ -1,0 +1,31 @@
+"""Retention: delete old sessions (rows cascade) and their photos in S3.
+
+  uv run python -m app.purge                  sessions older than RETENTION_DAYS
+  uv run python -m app.purge --session <uuid> one session, now
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from uuid import UUID
+
+from . import config, store
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--session", type=UUID, help="delete this session now")
+    parser.add_argument("--days", type=int, default=config.RETENTION_DAYS)
+    args = parser.parse_args()
+    await store.start()
+    try:
+        targets = [args.session] if args.session else await store.sessions_older_than(args.days)
+        for session_id in targets:
+            await store.delete_session(session_id)
+        print(f"deleted {len(targets)} session(s)")
+    finally:
+        await store.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

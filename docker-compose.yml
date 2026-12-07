@@ -1,0 +1,25 @@
+# Local services for the AskRelay Mac relay. Both bind to 127.0.0.1 only.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: askrelay
+      POSTGRES_PASSWORD: askrelay          # local only
+      POSTGRES_DB: askrelay
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U askrelay"]
+      interval: 5s
+
+  s3:                                      # S3-compatible object store for question photos
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: askrelay
+      RUSTFS_SECRET_KEY: askrelay-secret   # local only
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]   # 9000 = S3 API, 9001 = console
+    volumes: [s3data:/data]
+
+volumes:
+  pgdata: {}
+  s3data: {}

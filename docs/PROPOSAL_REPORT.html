@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskRelay proposal report</title>
+<style>
+:root {
+  /* Layout: one reading column on a cool grey page; white cards only for figures and answers. */
+  color-scheme: light;
+  --page: #f5f7fa;
+  --card: #ffffff;
+  --ink: #16202e;
+  --ink-2: #566275;
+  --rule: #dde3ec;
+  --soft: #edf1f6;
+  --accent: #1b64be;
+  --series: #257de0;
+  --series-tint: #84b9f3;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --good: #0aac23;
+  --bad: #dc3c3d;
+  --font-display: "Avenir Next", "Segoe UI Variable Display", "Helvetica Neue", system-ui, sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c1016;
+    --card: #151a22;
+    --ink: #e9eef5;
+    --ink-2: #9aa6b8;
+    --rule: #283241;
+    --soft: #1c232e;
+    --accent: #6aabf1;
+    --series: #338ced;
+    --series-tint: #1757ac;
+    --grid: #263040;
+    --axis: #47505c;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c1016;
+  --card: #151a22;
+  --ink: #e9eef5;
+  --ink-2: #9aa6b8;
+  --rule: #283241;
+  --soft: #1c232e;
+  --accent: #6aabf1;
+  --series: #338ced;
+  --series-tint: #1757ac;
+  --grid: #263040;
+  --axis: #47505c;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.6 var(--font-body);
+}
+.wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 88px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible, button:focus-visible, summary:focus-visible, .row:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px;
+}
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4.6vw, 38px); line-height: 1.14; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 23px; line-height: 1.25; font-weight: 700; }
+h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
+p { margin: 0; max-width: 68ch; }
+code { font: 0.88em var(--font-mono); background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+
+/* ---------- header ---------- */
+.eyebrow { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 14px; }
+.lede { font-size: 18px; line-height: 1.55; margin-top: 16px; max-width: 62ch; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; padding: 0; list-style: none; }
+.meta li { font-size: 13px; color: var(--ink-2); border: 1px solid var(--rule); border-radius: 999px; padding: 3px 11px; background: var(--card); }
+.meta b { color: var(--ink); font-weight: 600; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 26px 0 0; padding: 14px 0 0; border-top: 1px solid var(--rule); font-size: 14px; list-style: none; }
+
+section { margin-top: 60px; }
+section > h2 + p, section > h2 + .stack { margin-top: 12px; }
+.stack { display: grid; gap: 14px; }
+.note { font-size: 14px; color: var(--ink-2); }
+.num-tag { display: inline-block; min-width: 1.6em; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.decisions td:first-child { min-width: 190px; }
+
+/* ---------- stat tiles ---------- */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-top: 22px; }
+.tile { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; display: grid; gap: 4px; align-content: start; }
+.tile .k { font-size: 13px; color: var(--ink-2); }
+.tile .v { font-size: 30px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; }
+.tile .s { font-size: 13px; color: var(--ink-2); }
+
+.bullets { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 68ch; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px 32px; margin-top: 26px; }
+.cols h3 { margin-bottom: 10px; }
+
+/* ---------- figures ---------- */
+figure { margin: 22px 0 0; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 20px 20px 16px; }
+figure > h3 { margin-bottom: 4px; }
+figure > .sub { font-size: 14px; color: var(--ink-2); max-width: none; }
+figcaption { font-size: 14px; color: var(--ink-2); margin-top: 14px; max-width: 72ch; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-2); margin: 14px 0 6px; padding: 0; list-style: none; }
+.legend li { display: inline-flex; align-items: center; gap: 7px; }
+.sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; background: var(--series); }
+.sw.tint { background: var(--series-tint); }
+.sw.line { width: 2px; height: 14px; border-radius: 0; background: var(--ink); }
+
+/* bar chart: every track is the same 0-100 ms scale; the last 104px hold the value label */
+.chart { --label-room: 104px; margin-top: 4px; }
+.track { position: relative; padding-right: var(--label-room); }
+.scale { position: relative; width: calc(100% - var(--label-room)); height: 100%; }
+.scale-head { height: 20px; }
+.scale-head span { position: absolute; left: 10%; bottom: 2px; padding-left: 7px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.row { padding: 7px 0 9px; border-radius: 6px; }
+.row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 5px; font-size: 14.5px; }
+.row-name { font-weight: 600; }
+.row-what { color: var(--ink-2); font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink); border: 1px solid var(--rule); border-radius: 999px; padding: 0 8px 0 6px; line-height: 1.7; white-space: nowrap; }
+.chip svg { width: 11px; height: 11px; flex: none; }
+.chip.over svg { color: var(--bad); }
+.chip.ok svg { color: var(--good); }
+.track { display: flex; align-items: center; height: 26px; }
+.track::before { /* gridlines every 20 ms, baseline at 0 */
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: calc(100% - var(--label-room));
+  background-image: repeating-linear-gradient(to right, var(--grid) 0, var(--grid) 1px, transparent 1px, transparent 20%);
+  border-left: 1px solid var(--axis); border-right: 1px solid var(--grid);
+}
+.track::after { /* the 10 ms target */
+  content: ""; position: absolute; top: -5px; bottom: -5px; left: calc((100% - var(--label-room)) * 0.10); width: 2px; background: var(--ink); z-index: 2;
+}
+.bar { position: relative; z-index: 1; height: 16px; flex: none; background: var(--series); }
+.bar.tint { background: var(--series-tint); margin-left: 2px; border-radius: 0 4px 4px 0; }
+.val { position: relative; z-index: 3; flex: none; margin-left: 6px; padding: 0 4px; background: var(--card); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.row:hover .bar, .row:focus-visible .bar { filter: brightness(1.1); }
+.axis { height: 22px; margin-top: 2px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.axis span { position: absolute; top: 3px; transform: translateX(-50%); white-space: nowrap; }
+.axis span:first-child { transform: none; }
+#tip { position: fixed; z-index: 20; max-width: 300px; pointer-events: none; background: var(--card); color: var(--ink); border: 1px solid var(--rule); border-radius: 8px; padding: 9px 12px; font-size: 13px; line-height: 1.45; box-shadow: 0 6px 22px rgba(10, 20, 40, 0.16); }
+#tip .t-name { color: var(--ink-2); margin-bottom: 4px; }
+#tip .t-row { display: flex; justify-content: space-between; gap: 16px; }
+#tip .t-row b { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+details { margin-top: 12px; font-size: 14px; }
+summary { cursor: pointer; color: var(--accent); width: fit-content; }
+
+/* diagram */
+.scroll-x { overflow-x: auto; }
+.diagram { display: block; width: 100%; min-width: 660px; height: auto; color: var(--ink); }
+.d-box { fill: var(--card); stroke: currentColor; stroke-opacity: 0.45; stroke-width: 1.25; }
+.d-hot { stroke: var(--bad); stroke-opacity: 1; stroke-width: 2; }
+.d-new { stroke: var(--series); stroke-opacity: 1; stroke-width: 2; }
+.d-arrow { stroke: currentColor; stroke-width: 1.25; }
+.d-t { font: 12px var(--font-body); fill: currentColor; text-anchor: middle; }
+.d-l, .d-n { font: 11px var(--font-body); fill: var(--ink-2); text-anchor: middle; }
+.d-row { font: 600 12px var(--font-body); fill: currentColor; letter-spacing: 0.06em; }
+
+/* ---------- tables ---------- */
+.table-wrap { overflow-x: auto; margin-top: 14px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+caption { text-align: left; font-weight: 650; padding-bottom: 6px; font-family: var(--font-display); font-size: 15.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); }
+th { font-size: 12.5px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
+tr.pick td { font-weight: 600; }
+td small, li small { color: var(--ink-2); font-size: 12.5px; }
+
+/* ---------- answers ---------- */
+.answers { display: grid; gap: 16px; margin-top: 22px; }
+.answer { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 20px 22px 22px; }
+.answer-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
+.answer .q { font-size: 13.5px; color: var(--ink-2); margin: 4px 0 14px; max-width: 72ch; }
+.answer .body { display: grid; gap: 12px; }
+.answer .body .sub { font-weight: 650; margin-top: 8px; }
+.answer .body ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; max-width: 68ch; }
+.copy { font: 600 12.5px var(--font-body); color: var(--accent); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 3px 12px; cursor: pointer; }
+.copy:hover { background: var(--soft); }
+
+/* ---------- phases ---------- */
+.phases { display: grid; gap: 0; margin-top: 22px; border-top: 1px solid var(--rule); }
+.phase { display: grid; grid-template-columns: 148px 1fr; gap: 6px 26px; padding: 22px 0; border-bottom: 1px solid var(--rule); }
+.phase .when { font-size: 13px; color: var(--ink-2); }
+.phase .when b { display: block; font: 700 15px var(--font-display); color: var(--ink); letter-spacing: 0.02em; }
+.phase .what { display: grid; gap: 10px; }
+.phase ol { margin: 0; padding-left: 22px; display: grid; gap: 5px; max-width: 66ch; }
+.phase .io { font-size: 14px; color: var(--ink-2); max-width: 66ch; }
+.phase .io b { color: var(--ink); font-weight: 600; }
+.phase.later { opacity: 0.86; }
+.divider { margin-top: 30px; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); }
+
+/* glossary */
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px 32px; margin: 18px 0 0; }
+dt { font-weight: 650; }
+dd { margin: 2px 0 0; color: var(--ink-2); font-size: 14.5px; }
+footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-2); }
+
+@media (max-width: 620px) {
+  .phase { grid-template-columns: 1fr; }
+  .chart { --label-room: 84px; }
+  .answer { padding: 16px 16px 18px; }
+}
+@media print {
+  body { background: #fff; }
+  .copy, #tip, .toc { display: none !important; }
+  details > *:not(summary) { display: block; }
+  section { break-inside: auto; }
+  figure, .answer, .phase, .tile { break-inside: avoid; }
+}
+@media (prefers-reduced-motion: no-preference) { .bar { transition: filter 120ms; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">Backend engineering proposal · AskRelay</p>
+  <h1>Keeping a class of 30 inside a 10-millisecond budget</h1>
+  <p class="lede">AskRelay answers a photographed quiz question inside a deadline. Its own share of the wait should be one hundredth of a second. That holds for one user and fails for a full classroom. This report says why, what I propose, and how I would explain it in an interview.</p>
+  <ul class="meta">
+    <li><b>Status</b> plan, nothing built yet</li>
+    <li><b>Measured</b> 6 December 2026</li>
+    <li><b>Recorded work</b> about 5 h 25 min</li>
+    <li><b>Cost of testing</b> $0</li>
+  </ul>
+  <ul class="toc">
+    <li><a href="#short">The short version</a></li>
+    <li><a href="#why">Why the obvious fix fails</a></li>
+    <li><a href="#answers">What I would say</a></li>
+    <li><a href="#steps">The work, step by step</a></li>
+    <li><a href="#decisions">How decisions are made</a></li>
+    <li><a href="#evidence">The evidence in full</a></li>
+    <li><a href="#words">Words used</a></li>
+  </ul>
+</header>
+
+<section id="short">
+  <h2>The short version</h2>
+  <div class="stack">
+    <p>When one person uses the service, it adds about 5 milliseconds before the question reaches the AI. When 30 people tap at the same moment, a typical request waits 20 to 26 milliseconds and the slower ones 41 to 95, up to nine times the limit the project set for itself.</p>
+    <p>I tested the obvious cure, a rewrite in a faster programming language, before proposing it. Alone it changed almost nothing. Two other causes had to go as well. With all three changes, a prototype stays under the limit.</p>
+  </div>
+  <div class="tiles">
+    <div class="tile"><span class="k">Today, 30 users at once</span><span class="v">41–95 ms</span><span class="s">for 19 requests out of 20</span></div>
+    <div class="tile"><span class="k">The limit the project set</span><span class="v">10 ms</span><span class="s">one hundredth of a second</span></div>
+    <div class="tile"><span class="k">Prototype of the proposal</span><span class="v">5–8 ms</span><span class="s">same test, same 19 out of 20</span></div>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>What I found</h3>
+      <ul class="bullets">
+        <li>The current language handles the 30 uploads one after another. Even stripped to its best, it cannot meet the limit.</li>
+        <li>A faster language alone lands in the same place, because one exchange with the database is slow after every pause.</li>
+        <li>Saving the photo while asking the AI slows the other 29 users, in either language.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What I propose</h3>
+      <ul class="bullets">
+        <li>Rebuild only the path that answers questions, in Rust.</li>
+        <li>Let the service check its own memory, protected by a lock so that only one service is ever in charge.</li>
+        <li>Save the photo just after the answer has been sent.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What this does not claim</h3>
+      <ul class="bullets">
+        <li>One user would not notice the difference: the AI takes seconds, this saves hundredths.</li>
+        <li>The numbers come from a prototype and a stand-in for the AI. The recorded work measures everything again.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="why">
+  <h2>Why the obvious fix fails</h2>
+  <p>Each bar is one version of the service under the same test: 30 phones sending a photo at the same instant. The bar shows the wait that 19 requests out of 20 stayed under, before their question reached the AI. Only the last version stays left of the line.</p>
+
+  <figure>
+    <h3>Wait before the AI is asked, 30 users at once</h3>
+    <p class="sub">Milliseconds, for 19 requests out of 20. Lower is better.</p>
+    <ul class="legend">
+      <li><span class="sw"></span>fastest test run</li>
+      <li><span class="sw tint"></span>up to the slowest test run</li>
+      <li><span class="sw line"></span>the 10 ms limit</li>
+    </ul>
+    <div class="chart" id="chart">
+      <div class="scale-head" aria-hidden="true"><div class="scale"><span>Limit: 10 ms</span></div></div>
+
+      <div class="row" tabindex="0" data-name="Today's service" data-p95="41–95 ms" data-p50="20–26 ms" data-p99="50–100 ms" data-runs="4 test runs">
+        <div class="row-head"><span class="row-name">Today's service</span><span class="row-what">Python, as it runs now</span>
+          <span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>over the limit</span></div>
+        <div class="track"><span class="bar" style="width:41%"></span><span class="bar tint" style="width:calc(54% - 2px)"></span><span class="val">41–95 ms</span></div>
+      </div>
+
+      <div class="row" tabindex="0" data-name="The best the current language can do" data-p95="11–14 ms" data-p50="7–8 ms" data-p99="13–16 ms" data-runs="4 test runs">
+        <div class="row-head"><span class="row-name">The best the current language can do</span><span class="row-what">Python stripped down, safety check and photo saving removed</span>
+          <span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>over the limit</span></div>
+        <div class="track"><span class="bar" style="width:11%"></span><span class="bar tint" style="width:calc(3% - 2px)"></span><span class="val">11–14 ms</span></div>
+      </div>
+
+      <div class="row" tabindex="0" data-name="Rewritten in a faster language" data-p95="20–23 ms" data-p50="8–12 ms" data-p99="24–35 ms" data-runs="4 test runs">
+        <div class="row-head"><span class="row-name">Rewritten in a faster language</span><span class="row-what">Rust, same design as today</span>
+          <span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>over the limit</span></div>
+        <div class="track"><span class="bar" style="width:20%"></span><span class="bar tint" style="width:calc(3% - 2px)"></span><span class="val">20–23 ms</span></div>
+      </div>
+
+      <div class="row" tabindex="0" data-name="Faster language, checks its own memory" data-p95="37–41 ms" data-p50="11–15 ms" data-p99="48–66 ms" data-runs="2 test runs">
+        <div class="row-head"><span class="row-name">Faster language, checks its own memory</span><span class="row-what">photo still saved while asking the AI</span>
+          <span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>over the limit</span></div>
+        <div class="track"><span class="bar" style="width:37%"></span><span class="bar tint" style="width:calc(4% - 2px)"></span><span class="val">37–41 ms</span></div>
+      </div>
+
+      <div class="row" tabindex="0" data-name="The proposal" data-p95="5–8 ms" data-p50="2–3 ms" data-p99="6–12 ms" data-runs="4 test runs">
+        <div class="row-head"><span class="row-name">The proposal</span><span class="row-what">faster language, own memory, photo saved after the answer</span>
+          <span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>inside the limit</span></div>
+        <div class="track"><span class="bar" style="width:5%"></span><span class="bar tint" style="width:calc(3% - 2px)"></span><span class="val" style="margin-left:calc(2% + 10px)">5–8 ms</span></div>
+      </div>
+
+      <div class="axis" aria-hidden="true"><div class="scale"><span style="left:0%">0</span><span style="left:20%">20</span><span style="left:40%">40</span><span style="left:60%">60</span><span style="left:80%">80</span><span style="left:100%">100 ms</span></div></div>
+    </div>
+    <details>
+      <summary>Show these numbers as a table</summary>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Version</th><th class="n">Typical case</th><th class="n">19 out of 20</th><th class="n">99 out of 100</th><th class="n">Test runs</th></tr></thead>
+          <tbody>
+            <tr><td>Today's service (Python)</td><td class="n">20–26 ms</td><td class="n">41–95 ms</td><td class="n">50–100 ms</td><td class="n">4</td></tr>
+            <tr><td>The best the current language can do</td><td class="n">7–8 ms</td><td class="n">11–14 ms</td><td class="n">13–16 ms</td><td class="n">4</td></tr>
+            <tr><td>Rewritten in a faster language, same design</td><td class="n">8–12 ms</td><td class="n">20–23 ms</td><td class="n">24–35 ms</td><td class="n">4</td></tr>
+            <tr><td>Faster language, own memory, photo saved while asking the AI</td><td class="n">11–15 ms</td><td class="n">37–41 ms</td><td class="n">48–66 ms</td><td class="n">2</td></tr>
+            <tr class="pick"><td>The proposal</td><td class="n">2–3 ms</td><td class="n">5–8 ms</td><td class="n">6–12 ms</td><td class="n">4</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+    <figcaption>Each version was run two to four times, 360 requests per run. The first part of a bar is the fastest run, the second part reaches the slowest run. Three changes are needed together: every version with only one or two of them is still over the limit.</figcaption>
+  </figure>
+
+  <h3 style="margin-top:34px">The hidden cause: the database is slow after a pause</h3>
+  <p style="margin-top:8px">Before asking the AI, the service asks the database one question: has this already been answered? In a speed test that exchange looks instant. Between two quiz questions the connection has been idle, and the same exchange takes twelve times longer.</p>
+  <div class="tiles">
+    <div class="tile"><span class="k">In a speed test, requests back to back</span><span class="v">0.4 ms</span><span class="s">what a normal benchmark reports</span></div>
+    <div class="tile"><span class="k">After a one-second pause</span><span class="v">4.4 ms</span><span class="s">twelve times slower, for the same question</span></div>
+    <div class="tile"><span class="k">30 at once, after a pause</span><span class="v">22 ms</span><span class="s">for 19 out of 20; 6.8 ms in a typical case</span></div>
+  </div>
+
+  <figure>
+    <h3>What changes between the tap and the AI</h3>
+    <div class="scroll-x">
+      <svg class="diagram" viewBox="0 0 880 300" role="img" aria-label="Today the service asks the database before the AI and saves the photo at the same moment. In the proposal it checks its own memory, and saves the photo and the records after the answer.">
+        <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+
+        <text x="12" y="24" class="d-row">TODAY</text>
+        <rect x="12" y="40" width="96" height="52" rx="6" class="d-box"/>
+        <text x="60" y="70" class="d-t">30 phones</text>
+        <line x1="108" y1="66" x2="150" y2="66" class="d-arrow" marker-end="url(#ah)"/>
+        <text x="129" y="58" class="d-l">photo</text>
+        <rect x="152" y="40" width="124" height="52" rx="6" class="d-box"/>
+        <text x="214" y="62" class="d-t">Service receives</text><text x="214" y="78" class="d-t">the photo</text>
+        <line x1="276" y1="66" x2="318" y2="66" class="d-arrow" marker-end="url(#ah)"/>
+        <rect x="320" y="40" width="150" height="52" rx="6" class="d-box d-hot"/>
+        <text x="395" y="62" class="d-t">Asks the database:</text><text x="395" y="78" class="d-t">already answered?</text>
+        <line x1="470" y1="66" x2="512" y2="66" class="d-arrow" marker-end="url(#ah)"/>
+        <text x="491" y="58" class="d-l">then</text>
+        <rect x="514" y="40" width="104" height="52" rx="6" class="d-box"/>
+        <text x="566" y="70" class="d-t">AI model</text>
+        <text x="395" y="110" class="d-n">fast when busy, slow after a pause</text>
+        <line x1="214" y1="92" x2="214" y2="126" class="d-arrow" marker-end="url(#ah)"/>
+        <rect x="134" y="128" width="160" height="46" rx="6" class="d-box d-hot"/>
+        <text x="214" y="147" class="d-t">Saves the photo</text><text x="214" y="163" class="d-t">at the same moment</text>
+
+        <text x="12" y="204" class="d-row">PROPOSED</text>
+        <rect x="12" y="220" width="96" height="52" rx="6" class="d-box"/>
+        <text x="60" y="250" class="d-t">30 phones</text>
+        <line x1="108" y1="246" x2="150" y2="246" class="d-arrow" marker-end="url(#ah)"/>
+        <text x="129" y="238" class="d-l">photo</text>
+        <rect x="152" y="220" width="124" height="52" rx="6" class="d-box"/>
+        <text x="214" y="242" class="d-t">Service receives</text><text x="214" y="258" class="d-t">the photo</text>
+        <line x1="276" y1="246" x2="318" y2="246" class="d-arrow" marker-end="url(#ah)"/>
+        <rect x="320" y="220" width="150" height="52" rx="6" class="d-box d-new"/>
+        <text x="395" y="242" class="d-t">Checks its own</text><text x="395" y="258" class="d-t">memory</text>
+        <line x1="470" y1="246" x2="512" y2="246" class="d-arrow" marker-end="url(#ah)"/>
+        <text x="491" y="238" class="d-l">then</text>
+        <rect x="514" y="220" width="104" height="52" rx="6" class="d-box"/>
+        <text x="566" y="250" class="d-t">AI model</text>
+        <line x1="618" y1="246" x2="716" y2="246" class="d-arrow" marker-end="url(#ah)"/>
+        <text x="667" y="238" class="d-l">after the answer</text>
+        <rect x="718" y="220" width="150" height="52" rx="6" class="d-box d-new"/>
+        <text x="793" y="242" class="d-t">Saves the photo,</text><text x="793" y="258" class="d-t">writes the records</text>
+        <text x="395" y="290" class="d-n">no trip to the database</text>
+      </svg>
+    </div>
+    <figcaption>Red outlines mark the two steps that delay a classroom today. Blue outlines mark what replaces them. The memory check is only safe because a lock guarantees a single service is in charge, and because that service reloads the list of handled questions when it starts.</figcaption>
+  </figure>
+</section>
+
+<section id="answers">
+  <h2>What I would say</h2>
+  <p>These are my answers to the form, written for an interviewer who is not an engineer. Each one names only what the recorded work shows. Use the button to copy an answer as plain text.</p>
+  <div class="answers">
+    <article class="answer" id="a-what">
+      <div class="answer-head"><h3>Expertise 1 of 3: What</h3><button class="copy" type="button" id="copy-what" data-id="what">Copy answer</button></div>
+      <p class="q">Which actions, techniques in your software, or decisions need multiple years of experience within your domain?</p>
+      <div class="body">
+        <p>I build and run backend services, and the work I would show is on one of my own: AskRelay. It sits between an iPhone and an AI model. You photograph a quiz question, and the answer has to come back within a deadline of 5 to 60 seconds.</p>
+        <p>The service has one rule written into its design: its own share of the wait must stay under 10 milliseconds, a hundredth of a second. Everything else should be the AI thinking. Today that rule holds for one user and breaks when a class of 30 taps at the same moment.</p>
+        <p>On camera I do four things that, in my experience, take years to learn to do well.</p>
+        <p>1. I measure before I change anything. I write a small test program that plays 30 phones sending a photo at exactly the same instant, and I add a stopwatch that covers the whole wait, not only the convenient part. Then I time four versions side by side: today's Python code, two improved Python versions, and a version written in Rust, a language built for speed.</p>
+        <p>2. I rebuild the critical part in Rust without breaking anything. I move only the one path that is too slow, and I write one set of automated checks, from the phone's point of view, that the old and the new version must both pass.</p>
+        <p>3. I find out why the faster language alone is not enough. I measure the database on its own and show that it answers in under half a millisecond when it is busy, and more than ten times slower after a pause, which is the normal situation between two quiz questions. I also show that saving the photo at the wrong moment slows down everyone else.</p>
+        <p>4. I remove those delays without giving up safety. A retry must never be answered twice, because every answer is paid for. I redesign the service so that it checks its own memory instead of asking the database, and I prove this is safe by crashing it on purpose in the middle of an answer, by retrying after the answer has arrived, and by trying to start a second copy.</p>
+        <p>Tools on screen: a JetBrains development environment to run and test the Rust and Python code, its built-in terminal, and its database console.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-why">
+      <div class="answer-head"><h3>Expertise 2 of 3: Why</h3><button class="copy" type="button" id="copy-why" data-id="why">Copy answer</button></div>
+      <p class="q">Why do they take years of experience, not just that they do?</p>
+      <div class="body">
+        <p>Because the obvious answer is wrong here, and it takes experience to check instead of assume.</p>
+        <p>The obvious answer to "the service is too slow" is "rewrite it in a faster language". I tested exactly that before proposing anything. The same design rewritten in Rust was no faster where it mattered. The real cause was a step nobody suspects: one exchange with the database, which takes under half a millisecond in a speed test and 4 to 22 milliseconds in real life. Speed tests fire requests one after another. Real users pause between questions, and the first request after a pause is slow. You learn to test "after a pause" by having once trusted a test that did not.</p>
+        <p>The same is true of the measuring tool itself. My first test program made the problem look half as bad as it is, because it sent the 30 requests one after another instead of truly together. Knowing that your instrument can mislead you, and checking it, is a habit that takes years to form.</p>
+        <p>Finally, the fix is a real trade-off. Letting the service trust its own memory makes it fast. It is only safe if the service is guaranteed to be the only one in charge and remembers everything it handled before a crash. Accepting that trade-off, and then proving it holds by breaking the service on purpose, is a matter of judgment more than technique. So is the decision to rebuild only the slow part and keep the proven version in service until the new one has passed the same checks.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-novice">
+      <div class="answer-head"><h3>Expertise 3 of 3: Novice</h3><button class="copy" type="button" id="copy-novice" data-id="novice">Copy answer</button></div>
+      <p class="q">How would someone without that experience fail, and why wouldn't you?</p>
+      <div class="body">
+        <p>A less experienced engineer would most likely fail in one of three ways.</p>
+        <p>They would rewrite everything in the faster language, test it with requests fired one after another, see an excellent number, and ship it. In real use the first question after a pause would be as slow as before, a full classroom would still miss the target, and there would be no easy way back.</p>
+        <p>Or they would make the number look good by dropping the safety check. The first time the service restarted, some users would be answered twice, and the owner billed twice.</p>
+        <p>Or they would keep saving the photo at the same moment as asking the AI, as today's code does. In my tests that one choice made the new, faster version about five times slower for a full classroom.</p>
+        <p>I avoid these because I measure first and decide second. Before writing this plan I timed the service with 30 simultaneous requests, against a target of 10 milliseconds:</p>
+        <ul><li>Today's version: 20 to 26 milliseconds in a typical case, up to 100 in the worst cases.</li><li>The best Python version I could build: 7 to 8 typically, 13 to 16 in the worst cases. Still over.</li><li>The same design rewritten in Rust: 8 to 12 typically, 24 to 35 in the worst cases. No better.</li><li>Rust with the two real causes removed: 2 to 3 typically, and 5 to 8 for 19 requests out of 20.</li></ul>
+        <p>Five years across data engineering, machine learning and backend work taught me that order: write down the target, build the measuring tool, try the cheap fixes honestly, and only then pay for the expensive one.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-calls">
+      <div class="answer-head"><h3>Anticipated judgment calls</h3><button class="copy" type="button" id="copy-calls" data-id="calls">Copy answer</button></div>
+      <p class="q">List at least 3 judgment calls you expect to make: what you will need to decide, which options or trade-offs you will weigh, and why making the call takes years of experience.</p>
+      <div class="body">
+        <p>I expect five decisions. For each one I write the rule down before I measure, so the numbers decide and not my preference.</p>
+        <p class="sub">1. Do we need a new language at all?</p>
+        <p>What I decide: whether to keep improving the existing Python code or to rebuild the critical path in Rust.</p>
+        <p>What I weigh: a rebuild is the most expensive option and adds a second technology to maintain, so the existing code gets its best chance first. I build and time four versions with the same test: today's code, a version that saves the photo later, a version stripped to the minimum, and Rust.</p>
+        <p>My rule: if any Python version keeps 19 requests out of 20 under 10 milliseconds with 30 users at once, we stay with Python. A difference smaller than the variation between two identical test runs does not count.</p>
+        <p>Why it takes experience: it is tempting to assume "Python is slow" and jump to the rewrite. Experience says to build the alternatives and let them compete.</p>
+        <p class="sub">2. Where should the safety check live? (Depends on decision 1: it only arises once the Rust version exists.)</p>
+        <p>What I decide: before asking the AI, the service checks that this question has not been answered already. Today it asks the database. That is simple and safe, and it is also the slowest step.</p>
+        <p>Options: keep asking the database as today; keep asking it, but run the database in a faster setup; or let the service check its own memory.</p>
+        <p>What I weigh: the first two keep the service simple, and any copy of it could do the job. The third is much faster, but it makes one service the single keeper of that knowledge.</p>
+        <p>My rule: the faster database setup wins only if it brings 19 requests out of 20 under 5 milliseconds, half the budget, because a database hosted elsewhere will always be slower than a local one. Otherwise the service checks its own memory.</p>
+        <p>Why it takes experience: you have to recognise a delay that only appears after a pause, which a standard speed test never shows.</p>
+        <p class="sub">3. How do we stay safe once the check is in memory? (Depends on decision 2.)</p>
+        <p>What I decide: how to guarantee that no question is ever answered twice, even after a crash.</p>
+        <p>Options: a lock that guarantees a single service is in charge, plus reloading the list of handled questions at startup; a reservation written to the database before each answer, which is safe but brings a delay back; or a change to the phone app, which is safe but alters the agreement between app and service.</p>
+        <p>How I decide: by breaking it on purpose. I crash the service in the middle of an answer and retry, I retry after the answer has arrived, and I try to start a second copy.</p>
+        <p>Why it takes experience: the risk sits in what survives a crash, and ordinary tests never go there.</p>
+        <p class="sub">4. When should the photo be saved? (Depends on the measurements of phases 1 and 3.)</p>
+        <p>Options: at the same moment as asking the AI, which is today's rule, or just after the answer has been sent.</p>
+        <p>How I decide: by its measured effect on the other 29 users in the class.</p>
+        <p class="sub">5. How much do we rebuild? (Depends on decision 1.)</p>
+        <p>What I weigh: rebuilding everything leaves one technology to maintain, but spends weeks on parts that are already fast enough. Rebuilding only the slow path means two technologies must behave identically, which I control with one shared set of checks.</p>
+        <p>My choice, if the numbers confirm it: only the path that answers questions moves. The practice page, the search and the rest stay as they are, and the current version stays in service until the new one is complete. That last step comes after this recording.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-phases">
+      <div class="answer-head"><h3>Workflow 1 of 4: Phases</h3><button class="copy" type="button" id="copy-phases" data-id="phases">Copy answer</button></div>
+      <p class="q">What are the main phases of your task, and how does each later phase build on what an earlier one produced or found?</p>
+      <div class="body">
+        <p>The work has three phases, and each one hands something to the next.</p>
+        <p>Phase 1. Measure, and give the current code a fair chance. I build the test program that simulates a classroom, add an honest stopwatch to the service, record where we stand today, and try two cheaper improvements in Python. Result: a table that says whether a rebuild is needed, and the test tools that every later phase reuses.</p>
+        <p>Phase 2. Rebuild the critical path in Rust, with the same design. I first write the shared checks and confirm that the current version passes them. Then I build the Rust version until it passes the same checks. Measured with the tools from phase 1, it shows that a faster language alone is not enough. That finding is the question phase 3 answers.</p>
+        <p>Phase 3. Remove what still stands in the way. With the Rust version from phase 2 and the tools from phase 1, I measure the database on its own, compare three places for the safety check, and compare two moments for saving the photo. I then build the chosen design, delete the alternatives, crash the service on purpose to prove it is safe, and check the result against the targets I wrote down before phase 1.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-complexity">
+      <div class="answer-head"><h3>Workflow 2 of 4: Rising complexity</h3><button class="copy" type="button" id="copy-complexity" data-id="complexity">Copy answer</button></div>
+      <p class="q">How does the work get more complex as you move through the phases?</p>
+      <div class="body">
+        <p>Each phase adds a difficulty the previous one did not have.</p>
+        <p>Phase 1 is observation: one program, one kind of load, nothing at risk.</p>
+        <p>Phase 2 adds a second version of the same service in another language. From then on every behaviour has to hold twice, and one set of checks has to prove it.</p>
+        <p>Phase 3 changes the design itself. Speed now depends on the service remembering things, so correctness depends on what happens when it starts, when it crashes and when a second copy appears. It has to hold with 30 users at once and when I pull the plug in the middle of an answer.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-constraints">
+      <div class="answer-head"><h3>Workflow 3 of 4: Constraints and decisions</h3><button class="copy" type="button" id="copy-constraints" data-id="constraints">Copy answer</button></div>
+      <p class="q">Which real constraints shape your decisions, and which key decisions do you expect them to affect?</p>
+      <div class="body">
+        <p>All of these were written down in the project before this work began.</p>
+        <p>Speed. The service's own delay must stay under 10 milliseconds, inside user deadlines of 5 to 60 seconds. This drives the three main decisions: the language, where the safety check lives, and when the photo is saved.</p>
+        <p>Cost. Every answer from the AI model is paid for, so answering the same question twice is a billing defect and not only a bug. Cost also shapes how I test: every measurement uses a stand-in for the AI, so the whole recording costs nothing.</p>
+        <p>Safety rules. A retry never produces a second answer. Only the data that is needed is stored. Photos, questions, answers and access keys are never written to logs. Access is refused whenever anything is in doubt.</p>
+        <p>Compatibility. The iPhone app, and a second version of the service that runs on an iPad, follow the same agreement. The new version has to follow it to the letter, so the app is not touched. One shared set of checks enforces this.</p>
+        <p>Simplicity. No new outside component when one already in the project does the job.</p>
+        <p>Reliability. The service runs on a single Mac and must recover by itself after a crash or after the computer sleeps, with nobody stepping in. This decides how it starts, and why it stops instead of guessing when something looks wrong.</p>
+      </div>
+    </article>
+    <article class="answer" id="a-files">
+      <div class="answer-head"><h3>Workflow 4 of 4: Changes to your files</h3><button class="copy" type="button" id="copy-files" data-id="files">Copy answer</button></div>
+      <p class="q">How will your work materially change your input files?</p>
+      <div class="body">
+        <p>I start from the project as it is today: a working Python service of about 1,500 lines with 19 automated tests, an iPhone app, and no Rust code.</p>
+        <p>At the end of the recording:</p>
+        <ul><li>A new Rust service exists next to the Python one, with its own tests. It handles the path that answers questions, passes the same checks as the Python version, and meets the speed target in tests. It is not yet switched on for real users.</li><li>A test program that simulates a classroom is part of the project, so the speed target can be checked again at any time.</li><li>The Python service is improved: it measures the whole wait, and it saves the photo after the answer instead of during it.</li><li>The database gains one new measurement, added through a versioned change.</li><li>One shared set of checks covers both versions.</li><li>The documentation is updated with the measured results, the new rules, and a plain statement of what is verified and what is not yet.</li><li>The iPhone app is not touched.</li></ul>
+        <p>The trial versions that exist only to compare options are deleted before the end.</p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section id="steps">
+  <h2>The work, step by step</h2>
+  <p>Three recorded phases, about 5 h 25 min in all. Each phase ends with every automated check passing, and each one hands its results to the next.</p>
+  <div class="phases">
+    <div class="phase">
+      <div class="when"><b>PREPARATION</b>10 min</div>
+      <div class="what">
+        <h3>Start from a known state</h3>
+        <ol>
+          <li>Open the project and start the database and the photo storage.</li>
+          <li>Save a starting point, so every later change is visible.</li>
+          <li>Confirm the 19 existing automated tests pass.</li>
+        </ol>
+      </div>
+    </div>
+    <div class="phase">
+      <div class="when"><b>PHASE 1</b>85 min</div>
+      <div class="what">
+        <h3>Measure, and give the current code a fair chance</h3>
+        <ol>
+          <li>Build the classroom simulator: a test program that plays 30 phones sending a photo at the same instant.</li>
+          <li>Add an honest stopwatch to the service, from the request arriving to the AI being asked.</li>
+          <li>Record where the service stands today, with 1 user and with 30, three runs each.</li>
+          <li>Try the cheap fix: save the photo after the answer. Keep it.</li>
+          <li>Try the best case: strip the Python code to its minimum, measure it, then remove it.</li>
+          <li>Apply the rule written in advance: stay with Python, or rebuild.</li>
+        </ol>
+        <p class="io"><b>Produces:</b> the table that decides whether a rebuild is needed, and the simulator and stopwatch that every later phase uses.</p>
+      </div>
+    </div>
+    <div class="phase">
+      <div class="when"><b>PHASE 2</b>145 min</div>
+      <div class="what">
+        <h3>Rebuild the critical path in Rust, with the same design</h3>
+        <ol>
+          <li>Write one set of checks from the phone's point of view, and confirm today's service passes them.</li>
+          <li>Build the Rust service piece by piece: settings, access control, receiving the photo, deadlines, the answer stream, storage, saving the photo.</li>
+          <li>Run the same checks against the Rust service until all pass.</li>
+          <li>Measure it with the simulator. Expected: no better than tuned Python.</li>
+        </ol>
+        <p class="io"><b>Uses:</b> the simulator and the stopwatch from phase 1. <b>Produces:</b> a second version proven to behave like the first, and the question phase 3 answers.</p>
+      </div>
+    </div>
+    <div class="phase">
+      <div class="when"><b>PHASE 3</b>85 min</div>
+      <div class="what">
+        <h3>Remove what still stands in the way</h3>
+        <ol>
+          <li>Measure the database on its own: when busy, after a pause, and with 30 requests together.</li>
+          <li>Compare three places for the safety check, and two moments for saving the photo.</li>
+          <li>Build the chosen design: a lock so one service is in charge, the list of handled questions reloaded at startup, the check answered from memory.</li>
+          <li>Break it on purpose: crash it in the middle of an answer and retry, retry after the answer, start a second copy.</li>
+          <li>Delete the alternatives that lost.</li>
+          <li>Measure against the targets written before phase 1, and update the documentation with what is and is not verified.</li>
+        </ol>
+        <p class="io"><b>Uses:</b> the Rust service from phase 2 and the tools from phase 1. <b>Produces:</b> the target met in tests, with the current service still the one in use.</p>
+      </div>
+    </div>
+  </div>
+  <p class="divider">After the recording, about 2 h 20 min</p>
+  <div class="phases">
+    <div class="phase later">
+      <div class="when"><b>PHASE 4</b>95 min</div>
+      <div class="what">
+        <h3>Connect the real AI</h3>
+        <p class="io">Teach the Rust service to talk to the real AI model, with tests that pin the request and the reply. Put it in front of the current service, with one switch to go back.</p>
+      </div>
+    </div>
+    <div class="phase later">
+      <div class="when"><b>PHASE 5</b>45 min</div>
+      <div class="what">
+        <h3>Switch over and prove it</h3>
+        <p class="io">Make the Rust service the one users reach, run every check again, and confirm with the unchanged iPhone app.</p>
+      </div>
+    </div>
+  </div>
+
+  <h3 style="margin-top:38px">Targets written before any measurement</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Target</th><th>In plain words</th><th>How it is checked</th></tr></thead>
+      <tbody>
+        <tr><td>Speed, full classroom</td><td>30 users at once: a typical request under 5 ms, and 19 out of 20 under 10 ms. Goal: 99 out of 100 under 10 ms.</td><td>the simulator</td></tr>
+        <tr><td>Speed, one user</td><td>After a pause: 19 out of 20 under 2 ms, 99 out of 100 under 10 ms.</td><td>the simulator</td></tr>
+        <tr><td>Never answered twice</td><td>A retry joins the answer in progress or gets the stored one. 1,000 retried requests, no duplicate. A second copy of the service refuses to start.</td><td>shared checks, crash tests</td></tr>
+        <tr><td>Nothing in the way</td><td>No exchange with the database between the request arriving and the AI being asked.</td><td>counted in a test</td></tr>
+        <tr><td>Same behaviour</td><td>One set of checks passes on both versions.</td><td>automated checks</td></tr>
+        <tr><td>Quick to start</td><td>Reloading 100,000 past questions takes under one second.</td><td>automated test</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="decisions">
+  <h2>How decisions are made</h2>
+  <p>Five decisions, each with a rule fixed before measuring. If a later one depends on an earlier one, the last column says so.</p>
+  <div class="table-wrap">
+    <table class="decisions">
+      <thead><tr><th>Decision</th><th>Options built and compared</th><th>Rule fixed in advance</th><th>Depends on</th></tr></thead>
+      <tbody>
+        <tr><td><span class="num-tag">1</span>New language or not</td><td>Today's Python · photo saved later · Python stripped to its best · Rust</td><td>Stay with Python if any Python version keeps 19 out of 20 under 10 ms at 30 users.</td><td>nothing</td></tr>
+        <tr><td><span class="num-tag">2</span>Where the safety check lives</td><td>Ask the database as today · ask a faster local database · check the service's own memory</td><td>The faster database wins only under 5 ms for 19 out of 20. Otherwise memory.</td><td>decision 1</td></tr>
+        <tr><td><span class="num-tag">3</span>Staying safe with the check in memory</td><td>A lock plus reloading at startup · a reservation in the database · a change to the phone app</td><td>Decided by crash tests. The app changes only if the first two both fail.</td><td>decision 2</td></tr>
+        <tr><td><span class="num-tag">4</span>When the photo is saved</td><td>While asking the AI · after the answer</td><td>After the answer, if saving during costs the others more than the normal variation between runs.</td><td>phases 1 and 3</td></tr>
+        <tr><td><span class="num-tag">5</span>How much to rebuild</td><td>Only the path that answers questions · every request · the whole service</td><td>Only what decision 1 shows to be too slow.</td><td>decision 1</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:12px">A difference smaller than the variation between two identical runs counts as no difference. One early result, a "fix" that looked 2.5 times faster, disappeared when the test was repeated.</p>
+</section>
+
+<section id="evidence">
+  <h2>The evidence in full</h2>
+  <p>Test setup: one Mac (Apple M3, 8 cores), database and photo storage in Docker, a stand-in for the AI that answers in 60 ms, one 300 KB photo per request. Times run from the request arriving to the AI being asked. p50 is the typical case, p95 is 19 out of 20, p99 is 99 out of 100.</p>
+
+  <div class="table-wrap">
+    <table>
+      <caption>30 users at once, milliseconds</caption>
+      <thead><tr><th>Version</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th><th class="n">Runs</th></tr></thead>
+      <tbody>
+        <tr><td>Python as it is</td><td class="n">20–26</td><td class="n">41–95</td><td class="n">50–100</td><td class="n">4</td></tr>
+        <tr><td>Python, photo saved after the answer</td><td class="n">17–18</td><td class="n">37–65</td><td class="n">67–88</td><td class="n">2</td></tr>
+        <tr><td>Python stripped down, no photo saving, database check kept</td><td class="n">10–12</td><td class="n">18–19</td><td class="n">22–26</td><td class="n">2</td></tr>
+        <tr><td>Python stripped down, no photo saving, no database check</td><td class="n">7–8</td><td class="n">11–14</td><td class="n">13–16</td><td class="n">4</td></tr>
+        <tr><td>Four copies of that Python version <small>(cannot share one memory, so not a usable design)</small></td><td class="n">2–4</td><td class="n">7–12</td><td class="n">11–31</td><td class="n">2</td></tr>
+        <tr><td>Rust, same design as Python</td><td class="n">8–12</td><td class="n">20–23</td><td class="n">24–35</td><td class="n">4</td></tr>
+        <tr><td>Rust, check in memory, photo saved while asking the AI</td><td class="n">11–15</td><td class="n">37–41</td><td class="n">48–66</td><td class="n">2</td></tr>
+        <tr class="pick"><td>Rust, check in memory, photo saved after the answer</td><td class="n">2–3</td><td class="n">5–8</td><td class="n">6–12</td><td class="n">4</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <caption>One user at a time, after a pause, milliseconds</caption>
+      <thead><tr><th>Version</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th></tr></thead>
+      <tbody>
+        <tr><td>Python as it is</td><td class="n">5.3</td><td class="n">9.1</td><td class="n">16.9</td></tr>
+        <tr><td>Rust, same design</td><td class="n">4.0</td><td class="n">9.1</td><td class="n">18.2</td></tr>
+        <tr class="pick"><td>Rust, check in memory</td><td class="n">0.4</td><td class="n">1.0</td><td class="n">2.9</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <caption>The database exchange on its own, milliseconds</caption>
+      <thead><tr><th>Condition</th><th class="n">p50</th><th class="n">p95</th><th class="n">p99</th></tr></thead>
+      <tbody>
+        <tr><td>Back to back, as a speed test runs it</td><td class="n">0.36</td><td class="n">0.67</td><td class="n">2.5</td></tr>
+        <tr><td>After one second of idle</td><td class="n">4.4</td><td class="n">6.9</td><td class="n">13.8</td></tr>
+        <tr><td>30 at once, after one second of idle</td><td class="n">6.8</td><td class="n">22</td><td class="n">131</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="cols">
+    <div>
+      <h3>Also checked</h3>
+      <ul class="bullets">
+        <li>The lock works as intended: a second service is refused, and takes over the moment the first one is gone.</li>
+        <li>Reloading 10,668 past questions at startup took 17.5 ms.</li>
+        <li>Photos saved by the Rust prototype were read back intact.</li>
+        <li>The project's 19 automated tests pass before and after all measurements.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Not verified yet</h3>
+      <ul class="bullets">
+        <li>No real AI model was called, in any version. All timings use the stand-in.</li>
+        <li>Nothing ran on a physical phone.</li>
+        <li>A database running outside Docker, the second option of decision 2, is not measured.</li>
+        <li>The Rust numbers come from a prototype of about 600 lines, not from finished code.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="words">
+  <h2>Words used</h2>
+  <dl>
+    <div><dt>Millisecond (ms)</dt><dd>One thousandth of a second. A blink lasts about 100 to 150.</dd></div>
+    <div><dt>Typical case (p50)</dt><dd>Half of the requests are faster than this.</dd></div>
+    <div><dt>19 out of 20 (p95)</dt><dd>Only one request in twenty is slower. The number to watch when many people wait at once.</dd></div>
+    <div><dt>The service, or relay</dt><dd>The program between the phone and the AI model. It receives the photo and passes the question on.</dd></div>
+    <div><dt>Safety check</dt><dd>Before asking the AI, the service makes sure this exact request has not been answered already, so a retry never costs twice.</dd></div>
+    <div><dt>After a pause</dt><dd>The first request after a quiet moment is slower than requests in a row. Engineers say cold and warm.</dd></div>
+    <div><dt>Stand-in for the AI</dt><dd>A fake model that returns a canned answer after a fixed delay. It makes testing free and repeatable.</dd></div>
+    <div><dt>Classroom simulator</dt><dd>A test program that plays many phones at once. Engineers call it a load generator.</dd></div>
+    <div><dt>Shared checks</dt><dd>Automated tests written from the phone's point of view. Both versions of the service must pass the same ones.</dd></div>
+    <div><dt>Python and Rust</dt><dd>Two programming languages. Python is quick to write. Rust is faster and can use every processor core at once.</dd></div>
+  </dl>
+</section>
+
+<footer>
+  <p>AskRelay proposal report, 6 December 2026. The full engineering plan, with every step and command, is in <code>docs/BUILD_PLAN_RUST.md</code>. All numbers are test results on one machine and are measured again during the recorded work.</p>
+</footer>
+</div>
+
+<div id="tip" hidden></div>
+<script type="application/json" id="answer-text">{"what": "I build and run backend services, and the work I would show is on one of my own: AskRelay. It sits between an iPhone and an AI model. You photograph a quiz question, and the answer has to come back within a deadline of 5 to 60 seconds.\n\nThe service has one rule written into its design: its own share of the wait must stay under 10 milliseconds, a hundredth of a second. Everything else should be the AI thinking. Today that rule holds for one user and breaks when a class of 30 taps at the same moment.\n\nOn camera I do four things that, in my experience, take years to learn to do well.\n\n1. I measure before I change anything. I write a small test program that plays 30 phones sending a photo at exactly the same instant, and I add a stopwatch that covers the whole wait, not only the convenient part. Then I time four versions side by side: today's Python code, two improved Python versions, and a version written in Rust, a language built for speed.\n\n2. I rebuild the critical part in Rust without breaking anything. I move only the one path that is too slow, and I write one set of automated checks, from the phone's point of view, that the old and the new version must both pass.\n\n3. I find out why the faster language alone is not enough. I measure the database on its own and show that it answers in under half a millisecond when it is busy, and more than ten times slower after a pause, which is the normal situation between two quiz questions. I also show that saving the photo at the wrong moment slows down everyone else.\n\n4. I remove those delays without giving up safety. A retry must never be answered twice, because every answer is paid for. I redesign the service so that it checks its own memory instead of asking the database, and I prove this is safe by crashing it on purpose in the middle of an answer, by retrying after the answer has arrived, and by trying to start a second copy.\n\nTools on screen: a JetBrains development environment to run and test the Rust and Python code, its built-in terminal, and its database console.", "why": "Because the obvious answer is wrong here, and it takes experience to check instead of assume.\n\nThe obvious answer to \"the service is too slow\" is \"rewrite it in a faster language\". I tested exactly that before proposing anything. The same design rewritten in Rust was no faster where it mattered. The real cause was a step nobody suspects: one exchange with the database, which takes under half a millisecond in a speed test and 4 to 22 milliseconds in real life. Speed tests fire requests one after another. Real users pause between questions, and the first request after a pause is slow. You learn to test \"after a pause\" by having once trusted a test that did not.\n\nThe same is true of the measuring tool itself. My first test program made the problem look half as bad as it is, because it sent the 30 requests one after another instead of truly together. Knowing that your instrument can mislead you, and checking it, is a habit that takes years to form.\n\nFinally, the fix is a real trade-off. Letting the service trust its own memory makes it fast. It is only safe if the service is guaranteed to be the only one in charge and remembers everything it handled before a crash. Accepting that trade-off, and then proving it holds by breaking the service on purpose, is a matter of judgment more than technique. So is the decision to rebuild only the slow part and keep the proven version in service until the new one has passed the same checks.", "novice": "A less experienced engineer would most likely fail in one of three ways.\n\nThey would rewrite everything in the faster language, test it with requests fired one after another, see an excellent number, and ship it. In real use the first question after a pause would be as slow as before, a full classroom would still miss the target, and there would be no easy way back.\n\nOr they would make the number look good by dropping the safety check. The first time the service restarted, some users would be answered twice, and the owner billed twice.\n\nOr they would keep saving the photo at the same moment as asking the AI, as today's code does. In my tests that one choice made the new, faster version about five times slower for a full classroom.\n\nI avoid these because I measure first and decide second. Before writing this plan I timed the service with 30 simultaneous requests, against a target of 10 milliseconds:\n\n- Today's version: 20 to 26 milliseconds in a typical case, up to 100 in the worst cases.\n- The best Python version I could build: 7 to 8 typically, 13 to 16 in the worst cases. Still over.\n- The same design rewritten in Rust: 8 to 12 typically, 24 to 35 in the worst cases. No better.\n- Rust with the two real causes removed: 2 to 3 typically, and 5 to 8 for 19 requests out of 20.\n\nFive years across data engineering, machine learning and backend work taught me that order: write down the target, build the measuring tool, try the cheap fixes honestly, and only then pay for the expensive one.", "calls": "I expect five decisions. For each one I write the rule down before I measure, so the numbers decide and not my preference.\n\n1. Do we need a new language at all?\n\nWhat I decide: whether to keep improving the existing Python code or to rebuild the critical path in Rust.\n\nWhat I weigh: a rebuild is the most expensive option and adds a second technology to maintain, so the existing code gets its best chance first. I build and time four versions with the same test: today's code, a version that saves the photo later, a version stripped to the minimum, and Rust.\n\nMy rule: if any Python version keeps 19 requests out of 20 under 10 milliseconds with 30 users at once, we stay with Python. A difference smaller than the variation between two identical test runs does not count.\n\nWhy it takes experience: it is tempting to assume \"Python is slow\" and jump to the rewrite. Experience says to build the alternatives and let them compete.\n\n2. Where should the safety check live? (Depends on decision 1: it only arises once the Rust version exists.)\n\nWhat I decide: before asking the AI, the service checks that this question has not been answered already. Today it asks the database. That is simple and safe, and it is also the slowest step.\n\nOptions: keep asking the database as today; keep asking it, but run the database in a faster setup; or let the service check its own memory.\n\nWhat I weigh: the first two keep the service simple, and any copy of it could do the job. The third is much faster, but it makes one service the single keeper of that knowledge.\n\nMy rule: the faster database setup wins only if it brings 19 requests out of 20 under 5 milliseconds, half the budget, because a database hosted elsewhere will always be slower than a local one. Otherwise the service checks its own memory.\n\nWhy it takes experience: you have to recognise a delay that only appears after a pause, which a standard speed test never shows.\n\n3. How do we stay safe once the check is in memory? (Depends on decision 2.)\n\nWhat I decide: how to guarantee that no question is ever answered twice, even after a crash.\n\nOptions: a lock that guarantees a single service is in charge, plus reloading the list of handled questions at startup; a reservation written to the database before each answer, which is safe but brings a delay back; or a change to the phone app, which is safe but alters the agreement between app and service.\n\nHow I decide: by breaking it on purpose. I crash the service in the middle of an answer and retry, I retry after the answer has arrived, and I try to start a second copy.\n\nWhy it takes experience: the risk sits in what survives a crash, and ordinary tests never go there.\n\n4. When should the photo be saved? (Depends on the measurements of phases 1 and 3.)\n\nOptions: at the same moment as asking the AI, which is today's rule, or just after the answer has been sent.\n\nHow I decide: by its measured effect on the other 29 users in the class.\n\n5. How much do we rebuild? (Depends on decision 1.)\n\nWhat I weigh: rebuilding everything leaves one technology to maintain, but spends weeks on parts that are already fast enough. Rebuilding only the slow path means two technologies must behave identically, which I control with one shared set of checks.\n\nMy choice, if the numbers confirm it: only the path that answers questions moves. The practice page, the search and the rest stay as they are, and the current version stays in service until the new one is complete. That last step comes after this recording.", "phases": "The work has three phases, and each one hands something to the next.\n\nPhase 1. Measure, and give the current code a fair chance. I build the test program that simulates a classroom, add an honest stopwatch to the service, record where we stand today, and try two cheaper improvements in Python. Result: a table that says whether a rebuild is needed, and the test tools that every later phase reuses.\n\nPhase 2. Rebuild the critical path in Rust, with the same design. I first write the shared checks and confirm that the current version passes them. Then I build the Rust version until it passes the same checks. Measured with the tools from phase 1, it shows that a faster language alone is not enough. That finding is the question phase 3 answers.\n\nPhase 3. Remove what still stands in the way. With the Rust version from phase 2 and the tools from phase 1, I measure the database on its own, compare three places for the safety check, and compare two moments for saving the photo. I then build the chosen design, delete the alternatives, crash the service on purpose to prove it is safe, and check the result against the targets I wrote down before phase 1.", "complexity": "Each phase adds a difficulty the previous one did not have.\n\nPhase 1 is observation: one program, one kind of load, nothing at risk.\n\nPhase 2 adds a second version of the same service in another language. From then on every behaviour has to hold twice, and one set of checks has to prove it.\n\nPhase 3 changes the design itself. Speed now depends on the service remembering things, so correctness depends on what happens when it starts, when it crashes and when a second copy appears. It has to hold with 30 users at once and when I pull the plug in the middle of an answer.", "constraints": "All of these were written down in the project before this work began.\n\nSpeed. The service's own delay must stay under 10 milliseconds, inside user deadlines of 5 to 60 seconds. This drives the three main decisions: the language, where the safety check lives, and when the photo is saved.\n\nCost. Every answer from the AI model is paid for, so answering the same question twice is a billing defect and not only a bug. Cost also shapes how I test: every measurement uses a stand-in for the AI, so the whole recording costs nothing.\n\nSafety rules. A retry never produces a second answer. Only the data that is needed is stored. Photos, questions, answers and access keys are never written to logs. Access is refused whenever anything is in doubt.\n\nCompatibility. The iPhone app, and a second version of the service that runs on an iPad, follow the same agreement. The new version has to follow it to the letter, so the app is not touched. One shared set of checks enforces this.\n\nSimplicity. No new outside component when one already in the project does the job.\n\nReliability. The service runs on a single Mac and must recover by itself after a crash or after the computer sleeps, with nobody stepping in. This decides how it starts, and why it stops instead of guessing when something looks wrong.", "files": "I start from the project as it is today: a working Python service of about 1,500 lines with 19 automated tests, an iPhone app, and no Rust code.\n\nAt the end of the recording:\n\n- A new Rust service exists next to the Python one, with its own tests. It handles the path that answers questions, passes the same checks as the Python version, and meets the speed target in tests. It is not yet switched on for real users.\n- A test program that simulates a classroom is part of the project, so the speed target can be checked again at any time.\n- The Python service is improved: it measures the whole wait, and it saves the photo after the answer instead of during it.\n- The database gains one new measurement, added through a versioned change.\n- One shared set of checks covers both versions.\n- The documentation is updated with the measured results, the new rules, and a plain statement of what is verified and what is not yet.\n- The iPhone app is not touched.\n\nThe trial versions that exist only to compare options are deleted before the end."}</script>
+<script>
+(function () {
+  // Hover and keyboard focus show the same details; every value is also in the table below the chart.
+  var tip = document.getElementById("tip");
+  function line(label, value) {
+    var row = document.createElement("div"); row.className = "t-row";
+    var l = document.createElement("span"); l.textContent = label;
+    var v = document.createElement("b"); v.textContent = value;
+    row.appendChild(l); row.appendChild(v); return row;
+  }
+  function show(row, x, y) {
+    tip.textContent = "";
+    var name = document.createElement("div"); name.className = "t-name"; name.textContent = row.dataset.name + " · " + row.dataset.runs;
+    tip.appendChild(name);
+    tip.appendChild(line("19 out of 20", row.dataset.p95));
+    tip.appendChild(line("Typical case", row.dataset.p50));
+    tip.appendChild(line("99 out of 100", row.dataset.p99));
+    tip.hidden = false;
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(x + 14, window.innerWidth - w - 8)) + "px";
+    tip.style.top = Math.max(8, Math.min(y + 16, window.innerHeight - h - 8)) + "px";
+  }
+  function hide() { tip.hidden = true; }
+  document.querySelectorAll("#chart .row").forEach(function (row) {
+    row.addEventListener("pointermove", function (e) { show(row, e.clientX, e.clientY); });
+    row.addEventListener("pointerleave", hide);
+    row.addEventListener("focus", function () { var r = row.getBoundingClientRect(); show(row, r.left + 24, r.bottom - 12); });
+    row.addEventListener("blur", hide);
+  });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
+  window.addEventListener("scroll", hide, { passive: true });
+
+  var text = JSON.parse(document.getElementById("answer-text").textContent);
+  function copy(value) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(value);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = value; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      var ok = document.execCommand("copy"); document.body.removeChild(area);
+      ok ? resolve() : reject(new Error("copy failed"));
+    });
+  }
+  document.querySelectorAll(".copy").forEach(function (button) {
+    button.addEventListener("click", function () {
+      copy(text[button.dataset.id]).then(function () { button.textContent = "Copied"; }, function () { button.textContent = "Select the text to copy"; });
+      setTimeout(function () { button.textContent = "Copy answer"; }, 1800);
+    });
+  });
+})();
+</script>
+</body>
+</html>

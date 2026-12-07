@@ -1,0 +1,33 @@
+[package]
+name = "relay-rs"
+version = "0.1.0"
+edition = "2021"
+description = "AskRelay: the ask path in Rust, and the load generator that measures it"
+autobins = false
+
+[[bin]]
+name = "relay-rs"
+path = "src/main.rs"
+
+[[bin]]
+name = "burst"
+path = "src/bin/burst.rs"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process", "io-util"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+serde_json = { version = "1", features = ["preserve_order"] } # the answer schema keeps its key order: answers first
+futures-util = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+memchr = "2"
+base64 = "0.22"
+dotenvy = "0.15"
+
+[profile.release]
+opt-level = 3

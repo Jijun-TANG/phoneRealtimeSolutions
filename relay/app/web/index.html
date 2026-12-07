@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskRelay Practice</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --card: #ffffff; --ink: #1c1b19; --muted: #6b6860; --line: #dedbd2;
+    --accent: #2a5bd7; --good: #1f8a4c; --bad: #c2362b; --warn: #b7791f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161614; --card: #21211e; --ink: #f1efe9; --muted: #a09c92; --line: #38372f;
+            --accent: #7ea2ff; --good: #4ecb85; --bad: #ff7b6e; --warn: #e6b450; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 12px 16px;
+           border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 0 auto 0 0; letter-spacing: -0.01em; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  button, select, input { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 9px 14px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.tab[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  select, input[type=text], input[type=search] { border: 1px solid var(--line); background: var(--card);
+           border-radius: 10px; padding: 9px 12px; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 14px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .question { font-size: 22px; font-weight: 600; line-height: 1.3; margin: 6px 0 16px; text-wrap: balance; }
+  .choices { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .choice { text-align: left; padding: 14px; font-size: 18px; display: flex; gap: 12px; align-items: baseline; }
+  .choice b { color: var(--accent); min-width: 1.2em; }
+  .choice.correct { border-color: var(--good); background: color-mix(in srgb, var(--good) 14%, var(--card)); }
+  .choice.wrong { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--card)); }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-bottom: 12px; }
+  .bar i { display: block; height: 100%; width: 100%; background: var(--accent); transform-origin: left; }
+  .bar.low i { background: var(--bad); }
+  .verdict { font-size: 20px; font-weight: 700; margin: 0 0 6px; }
+  .verdict.good { color: var(--good); } .verdict.bad { color: var(--bad); }
+  .tag { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 13px; color: var(--muted); }
+  .item { border-top: 1px solid var(--line); padding: 12px 0; }
+  .item:first-child { border-top: 0; }
+  .item img { max-width: 100%; border-radius: 10px; margin-top: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AskRelay</h1>
+  <div class="row" role="tablist">
+    <button class="tab" id="tab-practice" role="tab" aria-selected="true" data-i18n="practice"></button>
+    <button class="tab" id="tab-history" role="tab" aria-selected="false" data-i18n="history"></button>
+  </div>
+  <button id="lang-toggle" aria-label="Language"></button>
+</header>
+
+<main>
+  <section id="login" class="card" hidden>
+    <p data-i18n="login_help"></p>
+    <div class="row">
+      <input type="text" id="token-input" autocomplete="off" spellcheck="false" style="flex:1" aria-label="Token">
+      <button class="primary" id="token-save" data-i18n="connect"></button>
+    </div>
+    <p class="muted" id="login-error"></p>
+  </section>
+
+  <section id="practice" hidden>
+    <div class="row">
+      <select id="f-lang" aria-label="Language of the questions">
+        <option value="any" data-i18n="lang_any"></option><option value="fr">Français</option><option value="en">English</option>
+      </select>
+      <select id="f-kind" aria-label="Kind of question">
+        <option value="any" data-i18n="kind_any"></option><option value="mcq" data-i18n="kind_mcq"></option>
+        <option value="blank" data-i18n="kind_blank"></option>
+      </select>
+      <select id="f-deadline" aria-label="Seconds per question">
+        <option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option>
+      </select>
+      <button class="primary" id="next" data-i18n="start"></button>
+      <span class="muted" id="stats" style="margin-left:auto"></span>
+    </div>
+
+    <div class="card" id="quiz" hidden>
+      <div class="bar" id="bar"><i id="bar-fill"></i></div>
+      <div class="row"><span class="tag" id="q-kind"></span><span class="tag" id="q-lang"></span>
+        <span class="muted" id="q-clock" style="margin-left:auto" aria-live="off"></span></div>
+      <p class="question" id="q-text"></p>
+      <div class="choices" id="q-choices"></div>
+      <form class="row" id="q-blank" hidden>
+        <input type="text" id="q-input" autocomplete="off" autocapitalize="off" spellcheck="false" style="flex:1" aria-label="Your answer">
+        <button class="primary" data-i18n="answer"></button>
+      </form>
+      <div id="feedback" aria-live="polite" hidden style="margin-top:16px">
+        <p class="verdict" id="fb-verdict"></p>
+        <p id="fb-answer"></p>
+        <p id="fb-error" style="color:var(--warn)"></p>
+        <p class="muted" id="fb-explanation"></p>
+      </div>
+    </div>
+    <p class="muted" id="empty" hidden data-i18n="empty"></p>
+  </section>
+
+  <section id="history" hidden>
+    <form class="row" id="search-form">
+      <input type="search" id="search" style="flex:1" data-i18n-placeholder="search_ph" aria-label="Search">
+      <button data-i18n="search"></button>
+    </form>
+    <div class="card" id="list"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const T = {
+  en: { practice: "Practice", history: "History", start: "Start", next: "Next question", answer: "Answer",
+        lang_any: "French + English", kind_any: "All kinds", kind_mcq: "Multiple choice", kind_blank: "Fill in the blank",
+        empty: "No question matches yet. Photograph some with the app first.", correct: "Correct", wrong: "Wrong",
+        timeup: "Time's up", right_answer: "Answer: ", stats: (a, p) => `${a} answered · ${p}% correct`,
+        login_help: "Paste your AskRelay token (shown by “app.pair”), or open the practice link it prints.",
+        connect: "Connect", bad_token: "This token was not accepted.", search: "Search", search_ph: "Search past questions…",
+        nothing: "Nothing yet.", photo: "Photo", mcq: "QCM", blank: "Blank", seconds: s => `${s} s` },
+  fr: { practice: "Entraînement", history: "Historique", start: "Commencer", next: "Question suivante", answer: "Répondre",
+        lang_any: "Français + anglais", kind_any: "Tous les types", kind_mcq: "QCM", kind_blank: "Texte à trou",
+        empty: "Aucune question pour l'instant. Photographiez-en d'abord avec l'application.", correct: "Bonne réponse",
+        wrong: "Mauvaise réponse", timeup: "Temps écoulé", right_answer: "Réponse : ",
+        stats: (a, p) => `${a} réponses · ${p} % de réussite`,
+        login_help: "Collez votre jeton AskRelay (affiché par « app.pair »), ou ouvrez le lien d'entraînement qu'il imprime.",
+        connect: "Connexion", bad_token: "Ce jeton n'a pas été accepté.", search: "Chercher", search_ph: "Chercher dans les questions passées…",
+        nothing: "Rien pour l'instant.", photo: "Photo", mcq: "QCM", blank: "Texte à trou", seconds: s => `${s} s` },
+};
+const $ = id => document.getElementById(id);
+let ui = localStorage.getItem("askrelay.ui") || (navigator.language.startsWith("fr") ? "fr" : "en");
+let token = localStorage.getItem("askrelay.token") || "";
+let current = null, startedAt = 0, timer = 0, answered = false;
+
+function t(key, ...args) { const v = T[ui][key]; return typeof v === "function" ? v(...args) : v; }
+function applyLanguage() {
+  document.documentElement.lang = ui;
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  $("lang-toggle").textContent = ui === "fr" ? "EN" : "FR";
+  if (current && answered) $("next").textContent = t("next");
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { ...options, headers: { Authorization: "Bearer " + token,
+    ...(options.body ? { "Content-Type": "application/json" } : {}) } });
+  if (response.status === 401) { showLogin(t("bad_token")); throw new Error("unauthorized"); }
+  if (!response.ok) throw new Error(`${response.status}`);
+  return response;
+}
+
+function showLogin(message = "") {
+  token = ""; localStorage.removeItem("askrelay.token");
+  $("login").hidden = false; $("practice").hidden = true; $("history").hidden = true;
+  $("login-error").textContent = message;
+}
+function showTab(name) {
+  $("login").hidden = true;
+  $("practice").hidden = name !== "practice"; $("history").hidden = name !== "history";
+  $("tab-practice").setAttribute("aria-selected", name === "practice");
+  $("tab-history").setAttribute("aria-selected", name === "history");
+  if (name === "history") loadHistory();
+}
+function showStats(stats) {
+  $("stats").textContent = stats && stats.attempts ? t("stats", stats.attempts, Math.round(stats.accuracy * 100)) : "";
+}
+
+// ---------------------------------------------------------------- practice
+async function nextQuestion() {
+  stopTimer();
+  const query = new URLSearchParams({ lang: $("f-lang").value, kind: $("f-kind").value });
+  const data = await (await api("/v1/practice/next?" + query)).json();
+  showStats(data.stats);
+  current = data.question; answered = false;
+  $("quiz").hidden = !current; $("empty").hidden = !!current; $("feedback").hidden = true;
+  $("next").textContent = t("next"); $("next").disabled = !!current;
+  if (!current) return;
+  $("q-kind").textContent = t(current.kind); $("q-lang").textContent = current.lang.toUpperCase();
+  $("q-text").textContent = current.question_text;
+  const box = $("q-choices"); box.replaceChildren();
+  for (const choice of current.choices) {
+    const button = document.createElement("button");
+    button.className = "choice"; button.dataset.label = choice.label;
+    const label = document.createElement("b"); label.textContent = choice.label;
+    const text = document.createElement("span"); text.textContent = choice.text;
+    button.append(label, text);
+    button.addEventListener("click", () => submit(choice.label));
+    box.append(button);
+  }
+  const isBlank = current.kind === "blank";
+  box.hidden = isBlank; $("q-blank").hidden = !isBlank;
+  $("q-input").value = ""; $("q-input").disabled = false;
+  if (isBlank) $("q-input").focus();
+  startTimer(Number($("f-deadline").value));
+}
+
+function startTimer(seconds) {
+  startedAt = performance.now();
+  const fill = $("bar-fill");
+  const tick = () => {
+    const left = Math.max(0, seconds - (performance.now() - startedAt) / 1000);
+    fill.style.transform = `scaleX(${left / seconds})`;
+    $("bar").classList.toggle("low", left <= seconds * 0.25);
+    $("q-clock").textContent = t("seconds", Math.ceil(left));
+    if (left <= 0) { submit("", true); return; }
+    timer = requestAnimationFrame(tick);
+  };
+  tick();
+}
+function stopTimer() { cancelAnimationFrame(timer); }
+
+async function submit(given, timedOut = false) {
+  if (!current || answered) return;
+  answered = true; stopTimer();
+  const elapsed = Math.round(performance.now() - startedAt);
+  document.querySelectorAll(".choice").forEach(b => { b.disabled = true; });
+  $("q-input").disabled = true;
+  const result = await (await api("/v1/practice/attempts", { method: "POST", body: JSON.stringify({
+    question_id: current.id, given, elapsed_ms: elapsed, deadline_s: Number($("f-deadline").value) }) })).json();
+  document.querySelectorAll(".choice").forEach(b => {
+    if (b.dataset.label === result.answer) b.classList.add("correct");
+    else if (b.dataset.label === given) b.classList.add("wrong");
+  });
+  const verdict = $("fb-verdict");
+  verdict.textContent = result.correct ? t("correct") : (timedOut ? t("timeup") : t("wrong"));
+  verdict.className = "verdict " + (result.correct ? "good" : "bad");
+  const shown = result.answer_text && result.answer_text !== result.answer
+    ? `${result.answer} — ${result.answer_text}` : (result.answer_text || result.answer);
+  $("fb-answer").textContent = t("right_answer") + shown;
+  $("fb-error").textContent = result.key_error;          // after a wrong choice: just the key error
+  $("fb-explanation").textContent = result.explanation;
+  $("feedback").hidden = false;
+  showStats(result.stats);
+  $("next").disabled = false; $("next").focus();
+}
+
+// ----------------------------------------------------------------- history
+function renderList(items) {
+  const list = $("list"); list.replaceChildren();
+  if (!items.length) { const p = document.createElement("p"); p.className = "muted"; p.textContent = t("nothing"); list.append(p); return; }
+  for (const q of items) {
+    const item = document.createElement("div"); item.className = "item";
+    const text = document.createElement("div"); text.style.fontWeight = "600"; text.textContent = q.question_text;
+    const answer = document.createElement("div");
+    answer.textContent = t("right_answer") + (q.answer_text && q.answer_text !== q.answer ? `${q.answer} — ${q.answer_text}` : q.answer);
+    const more = document.createElement("div"); more.className = "muted"; more.textContent = q.explanation || "";
+    const photo = document.createElement("button"); photo.textContent = t("photo"); photo.style.marginTop = "8px";
+    photo.addEventListener("click", async () => {
+      photo.disabled = true;
+      try {
+        const blob = await (await api(`/v1/questions/${q.id}/image`)).blob();
+        const img = document.createElement("img"); img.alt = q.question_text; img.src = URL.createObjectURL(blob);
+        photo.replaceWith(img);
+      } catch { photo.textContent = "—"; }
+    });
+    item.append(text, answer, more, photo); list.append(item);
+  }
+}
+async function loadHistory() { renderList(await (await api("/v1/questions")).json()); }
+
+// -------------------------------------------------------------------- wiring
+$("tab-practice").addEventListener("click", () => showTab("practice"));
+$("tab-history").addEventListener("click", () => showTab("history"));
+$("lang-toggle").addEventListener("click", () => { ui = ui === "fr" ? "en" : "fr"; localStorage.setItem("askrelay.ui", ui); applyLanguage(); });
+$("next").addEventListener("click", () => nextQuestion().catch(() => {}));
+$("q-blank").addEventListener("submit", event => { event.preventDefault(); submit($("q-input").value); });
+$("search-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const q = $("search").value.trim();
+  if (!q) return loadHistory();
+  renderList(await (await api("/v1/search?" + new URLSearchParams({ q, k: 20 }))).json());
+});
+$("token-save").addEventListener("click", () => connect($("token-input").value.trim()));
+
+async function connect(candidate) {
+  token = candidate; localStorage.setItem("askrelay.token", token);
+  try { showStats((await (await api("/v1/practice/next?lang=any&kind=any")).json()).stats); showTab("practice"); }
+  catch { /* showLogin already ran on 401 */ }
+}
+
+function boot() {
+  const fragment = new URLSearchParams(location.hash.slice(1)).get("t");
+  if (fragment) history.replaceState(null, "", location.pathname);   // don't leave the token in the address bar
+  if (fragment || token) connect(fragment || token); else showLogin();
+}
+applyLanguage();
+window.addEventListener("hashchange", boot);   // the practice link opened in a tab that already shows the page
+boot();
+</script>
+</body>
+</html>

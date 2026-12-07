@@ -1,0 +1,50 @@
+[
+  {"name": "nothing yet", "text": "", "answers": null},
+  {"name": "the key, not its array", "text": "{\"answers\"", "answers": null},
+  {"name": "the array is still open", "text": "{\"answers\": [{\"answer\": \"B\", \"confidence\": 0.9}", "answers": null},
+  {"name": "the array has just closed", "text": "{\"answers\": [{\"answer\": \"B\", \"confidence\": 0.9}]", "answers": [{"answer": "B", "confidence": 0.9}]},
+  {
+    "name": "two answers, the reviews still being written",
+    "text": "{\"answers\": [{\"answer\": \"B\", \"confidence\": 0.9}, {\"answer\": \"Au\", \"confidence\": 0.7}], \"reviews\": [{\"kind\": \"mcq\", \"question_te",
+    "answers": [{"answer": "B", "confidence": 0.9}, {"answer": "Au", "confidence": 0.7}]
+  },
+  {"name": "a closing bracket inside a string does not close the array", "text": "{\"answers\": [{\"answer\": \"x ] y\", \"confidence\": 0.5", "answers": null},
+  {
+    "name": "brackets and braces inside a string are text",
+    "text": "{\"answers\": [{\"answer\": \"f(x) = [a, b} ]\", \"confidence\": 0.5}]",
+    "answers": [{"answer": "f(x) = [a, b} ]", "confidence": 0.5}]
+  },
+  {
+    "name": "an escaped quote does not end the string",
+    "text": "{\"answers\": [{\"answer\": \"dire \\\"oui\\\" ]\", \"confidence\": 1}]",
+    "answers": [{"answer": "dire \"oui\" ]", "confidence": 1}]
+  },
+  {
+    "name": "an escaped backslash right before the closing quote",
+    "text": "{\"answers\": [{\"answer\": \"C:\\\\\", \"confidence\": 1}]",
+    "answers": [{"answer": "C:\\", "confidence": 1}]
+  },
+  {
+    "name": "a code fence around the reply",
+    "text": "```json\n{\"answers\": [{\"answer\": \"C\", \"confidence\": 0.8}], \"reviews\": []}\n```",
+    "answers": [{"answer": "C", "confidence": 0.8}]
+  },
+  {
+    "name": "reviews written before answers",
+    "text": "{\"reviews\": [{\"kind\": \"blank\", \"choices\": [], \"accepted\": [\"Moliere\"]}], \"answers\": [{\"answer\": \"Molière\", \"confidence\": 0.9}], \"issues\": []}",
+    "answers": [{"answer": "Molière", "confidence": 0.9}]
+  },
+  {
+    "name": "accents, guillemets and an emoji",
+    "text": "{\"answers\": [{\"answer\": \"« été » ✅\", \"confidence\": 0.6}], \"rev",
+    "answers": [{"answer": "« été » ✅", "confidence": 0.6}]
+  },
+  {"name": "an empty array", "text": "{\"answers\": [], \"reviews\": [], \"issues\": [\"no legible question\"]}", "answers": []},
+  {"name": "plain strings instead of objects", "text": "{\"answers\": [\"B\", \"Au\"]", "answers": ["B", "Au"]},
+  {
+    "name": "arrays nested in an answer",
+    "text": "{\"answers\": [{\"answer\": \"A\", \"also\": [\"B\", [\"C\"]]}], \"reviews\": [",
+    "answers": [{"answer": "A", "also": ["B", ["C"]]}]
+  },
+  {"name": "the array closed but is not JSON", "text": "{\"answers\": [{\"answer\": B}], \"reviews\": []}", "answers": null}
+]

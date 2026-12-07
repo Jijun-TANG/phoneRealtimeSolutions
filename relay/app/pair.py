@@ -1,0 +1,53 @@
+"""Create (or re-show) a user and print the pairing QR code.
+
+  uv run python -m app.pair --name alice          QR code, deep link and practice page URL
+  uv run python -m app.pair --name alice --print-token
+  uv run python -m app.pair --revoke alice        invalidate alice's token on every device
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from urllib.parse import quote, urlencode
+
+import qrcode
+
+from . import config, store
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--name", default="me", help="user name (created if new)")
+    parser.add_argument("--url", default=config.PUBLIC_URL, help="relay URL the phone should use")
+    parser.add_argument("--print-token", action="store_true", help="print only the token")
+    parser.add_argument("--revoke", metavar="NAME", help="invalidate this user's token")
+    args = parser.parse_args()
+    config.check()
+    await store.start()
+    try:
+        if args.revoke:
+            row = await store.revoke_user(args.revoke)
+            print(f"revoked: {args.revoke}. Pair again to get a new token." if row else f"no user named {args.revoke}")
+            return
+        user = await store.upsert_user(args.name)
+        token = config.make_token(user["id"], user["token_version"])
+        if args.print_token:
+            print(token)
+            return
+        url = args.url.rstrip("/")
+        link = "askrelay://pair?" + urlencode(
+            {"url": url, "token": token, "name": config.RELAY_NAME, "kind": "mac"}, quote_via=quote
+        )
+        code = qrcode.QRCode(border=2)
+        code.add_data(link)
+        code.print_ascii(invert=True)
+        print(f"User: {user['name']}   Relay: {config.RELAY_NAME} ({url})")
+        print("Scan the QR code with the iPhone Camera app, then open it in AskRelay.")
+        print(f"\nSimulator:\n  xcrun simctl openurl booted '{link}'")
+        print(f"\nPractice page (keep this URL private, it contains the token):\n  {url}/#t={token}")
+    finally:
+        await store.stop()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

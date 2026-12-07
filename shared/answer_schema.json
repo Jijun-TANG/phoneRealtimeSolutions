@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "properties": {
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "answer": {"type": "string"},
+          "confidence": {"type": "number"}
+        },
+        "required": ["answer", "confidence"],
+        "additionalProperties": false
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["mcq", "blank"]},
+          "lang": {"type": "string", "enum": ["fr", "en", "other"]},
+          "question_text": {"type": "string"},
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {"type": "string"},
+                "text": {"type": "string"},
+                "key_error": {"type": "string"}
+              },
+              "required": ["label", "text", "key_error"],
+              "additionalProperties": false
+            }
+          },
+          "answer_text": {"type": "string"},
+          "accepted": {"type": "array", "items": {"type": "string"}},
+          "explanation": {"type": "string"}
+        },
+        "required": ["kind", "lang", "question_text", "choices", "answer_text", "accepted", "explanation"],
+        "additionalProperties": false
+      }
+    },
+    "issues": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["answers", "reviews", "issues"],
+  "additionalProperties": false
+}
