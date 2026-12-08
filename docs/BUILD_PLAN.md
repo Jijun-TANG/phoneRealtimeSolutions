@@ -334,7 +334,7 @@ asks too. §4.3 and §4.4 describe the ask path of both relays, and say where th
 
 | Item | Choice |
 |---|---|
-| Runtime | Python 3.12+, managed with `uv`. `relay/.python-version` pins 3.13: on 3.15 `uv sync` fails, because `onnxruntime` (under `fastembed`) has no wheel for it yet. |
+| Runtime | Python 3.12+, managed with `uv`. `relay/.python-version` pins 3.12: on 3.15 `uv sync` fails, because `onnxruntime` (under `fastembed`) has no wheel for it yet. Which 3.12 is the user's choice: `uv sync --python <path>`, once. |
 | Web | FastAPI + uvicorn (uvloop, httptools), **one worker** (in-flight asks live in memory), fully async |
 | DB driver | psycopg 3 (async) + `psycopg_pool`, raw SQL, no ORM. `pgvector` adapter. |
 | Object store | `boto3` against RustFS (any S3-compatible server), called through `asyncio.to_thread` |
@@ -871,7 +871,8 @@ curl -N -X POST $R/v1/sessions/$SID/asks -H "Authorization: Bearer $T" \
 
 Served by the Mac relay at `/` as one HTML file with plain JavaScript. It works in Safari on the
 iPad and on the Mac. `app.pair` prints its URL with the token in the fragment (`/#t=…`). A fragment
-is never sent to the server or written to its logs.
+is never sent to the server or written to its logs. Opened without a token, the page shows the
+command that prints one, and a field that takes the token or that URL.
 
 * **Practice:** one past question at a time, shown the way it was asked: a QCM with its choices
   (usually four), or a sentence with a blank to fill in. The countdown uses the same 5 / 10 / 30 /

@@ -35,6 +35,9 @@ cd relay && uv sync && uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
 cd relay-rs && cargo build --release && HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs
 ```
 
+uv builds `relay/.venv` on Python 3.12 (`relay/.python-version`). To choose which Python 3.12, name
+it once: `uv sync --python /path/to/python3.12`.
+
 The second one is the front door, on port 8000: it answers the phone's questions, and it is
 written in Rust so that a whole class tapping at once does not wait (docs/BUILD_PLAN_RUST.md).
 The first one stays behind it, reachable from this Mac only: it serves the practice page, search
@@ -63,13 +66,15 @@ cd relay && uv run python -m app.pair --name alice
 ```
 
 It prints a QR code (scan it with the iPhone Camera app, then open it in AskRelay) and the link
-to the practice page. Run it again with another name for a second person. `--revoke alice`
+to the practice page. Both carry the user's token: the practice page asks for it when it is opened
+without that link. Run it again with another name for a second person. `--revoke alice`
 invalidates Alice's token on every device.
 
 ## 3. Build the app
 
 Open `ios/AskRelay.xcodeproj` in Xcode, choose your team under Signing & Capabilities, and run it
-on an iPhone. The app keeps a list of relays: pick the Mac or an iPad in Settings.
+on an iPhone. The app keeps a list of relays: pick the Mac or an iPad in Settings. The first run on
+a real iPhone, step by step, is in section 8 of the instruction page linked under Tests.
 
 To use an **iPad as the relay**, install the same app on it and choose "Use this device as a
 relay". Enter the model provider and key there, then scan the QR code it shows with the phone.

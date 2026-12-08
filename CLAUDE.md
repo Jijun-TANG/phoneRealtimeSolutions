@@ -192,5 +192,7 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
 - `questions.embedding` is `vector(384)`. Another 384-d `EMBED_MODEL` needs only
   `UPDATE questions SET embedding = NULL`. Another dimension needs a migration.
 - A device build needs a development team: set it in Xcode › Signing & Capabilities.
-- `relay/.python-version` pins Python 3.13. On 3.15 `uv sync` and `uv run` fail: `onnxruntime` (under
+- `relay/.python-version` pins Python 3.12. On 3.15 `uv sync` and `uv run` fail: `onnxruntime` (under
   `fastembed`) has no wheel for it. No virtual environment to create or activate: `uv run` owns `relay/.venv`.
+  uv takes the first 3.12 it finds, which can be Homebrew's: `uv sync --python <path>`, once, builds
+  `relay/.venv` from a chosen interpreter, and uv keeps it.

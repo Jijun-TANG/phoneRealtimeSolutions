@@ -47,6 +47,8 @@
   .item { border-top: 1px solid var(--line); padding: 12px 0; }
   .item:first-child { border-top: 0; }
   .item img { max-width: 100%; border-radius: 10px; margin-top: 8px; }
+  pre { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+        font: 14px/1.4 ui-monospace, Menlo, monospace; overflow-x: auto; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -63,6 +65,8 @@
 <main>
   <section id="login" class="card" hidden>
     <p data-i18n="login_help"></p>
+    <pre>uv run python -m app.pair --name me</pre>
+    <p data-i18n="login_then"></p>
     <div class="row">
       <input type="text" id="token-input" autocomplete="off" spellcheck="false" style="flex:1" aria-label="Token">
       <button class="primary" id="token-save" data-i18n="connect"></button>
@@ -122,7 +126,8 @@ const T = {
         lang_any: "French + English", kind_any: "All kinds", kind_mcq: "Multiple choice", kind_blank: "Fill in the blank",
         empty: "No question matches yet. Photograph some with the app first.", correct: "Correct", wrong: "Wrong",
         timeup: "Time's up", right_answer: "Answer: ", stats: (a, p) => `${a} answered · ${p}% correct`,
-        login_help: "Paste your AskRelay token (shown by “app.pair”), or open the practice link it prints.",
+        login_help: "This page opens with your AskRelay token. To get it, on the Mac that runs the relay, open a terminal in the project's “relay” folder and run:",
+        login_then: "“me” is the user name: use the one your phone was paired with. Then open the “Practice page” link it prints, or paste that link (or the token alone) here.",
         connect: "Connect", bad_token: "This token was not accepted.", search: "Search", search_ph: "Search past questions…",
         nothing: "Nothing yet.", photo: "Photo", mcq: "QCM", blank: "Blank", seconds: s => `${s} s` },
   fr: { practice: "Entraînement", history: "Historique", start: "Commencer", next: "Question suivante", answer: "Répondre",
@@ -130,7 +135,8 @@ const T = {
         empty: "Aucune question pour l'instant. Photographiez-en d'abord avec l'application.", correct: "Bonne réponse",
         wrong: "Mauvaise réponse", timeup: "Temps écoulé", right_answer: "Réponse : ",
         stats: (a, p) => `${a} réponses · ${p} % de réussite`,
-        login_help: "Collez votre jeton AskRelay (affiché par « app.pair »), ou ouvrez le lien d'entraînement qu'il imprime.",
+        login_help: "Cette page s'ouvre avec votre jeton AskRelay. Pour l'obtenir, sur le Mac qui fait tourner le relais, ouvrez un terminal dans le dossier « relay » du projet et lancez :",
+        login_then: "« me » est le nom d'utilisateur : mettez celui avec lequel votre téléphone a été jumelé. Ouvrez ensuite le lien « Practice page » qu'il affiche, ou collez ici ce lien (ou le jeton seul).",
         connect: "Connexion", bad_token: "Ce jeton n'a pas été accepté.", search: "Chercher", search_ph: "Chercher dans les questions passées…",
         nothing: "Rien pour l'instant.", photo: "Photo", mcq: "QCM", blank: "Texte à trou", seconds: s => `${s} s` },
 };
@@ -277,7 +283,8 @@ $("search-form").addEventListener("submit", async event => {
   if (!q) return loadHistory();
   renderList(await (await api("/v1/search?" + new URLSearchParams({ q, k: 20 }))).json());
 });
-$("token-save").addEventListener("click", () => connect($("token-input").value.trim()));
+// The field takes the token alone, or the whole practice link ("…/#t=<token>").
+$("token-save").addEventListener("click", () => connect($("token-input").value.trim().split("#t=").pop()));
 
 async function connect(candidate) {
   token = candidate; localStorage.setItem("askrelay.token", token);

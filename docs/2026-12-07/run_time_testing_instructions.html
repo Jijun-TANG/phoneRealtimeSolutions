@@ -92,8 +92,8 @@ td.path code, td.k code { white-space: nowrap; }
 .phase .when { font-size: 13px; color: var(--ink-2); }
 .phase .when b { display: block; font: 700 15px var(--font-display); color: var(--ink); letter-spacing: 0.02em; }
 .phase .what { display: grid; gap: 10px; min-width: 0; }
-.phase .what > p, .phase .what > ul { max-width: 66ch; }
-.phase ul { margin: 0; padding-left: 20px; display: grid; gap: 5px; }
+.phase .what > p, .phase .what > ul, .phase .what > ol { max-width: 66ch; }
+.phase ul, .phase ol { margin: 0; padding-left: 20px; display: grid; gap: 5px; }
 
 /* command and output blocks */
 .code { border: 1px solid var(--rule); border-radius: 8px; background: var(--card); min-width: 0; }
@@ -131,14 +131,14 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
 <div class="wrap">
 
 <header>
-  <p class="eyebrow">Run and test instructions · AskRelay · 7 December 2026</p>
+  <p class="eyebrow">Run and test instructions · AskRelay · 7 December 2026, updated 8 December</p>
   <h1>Run and test AskRelay on a Mac</h1>
   <p class="lede">Every program in this repository, in the order you start it: the command, what you should see, and what to do when you see something else. Everything runs with the built-in fake model, so nothing costs money until section 9.</p>
   <ul class="meta">
     <li><b>Platform</b> macOS, Apple silicon</li>
     <li><b>Cost</b> $0 with the fake model</li>
-    <li><b>Checked</b> command-line steps run on 7 December 2026, on Linux</li>
-    <li><b>Not checked here</b> Xcode and Simulator steps</li>
+    <li><b>Checked</b> command-line steps run on 7 and 8 December 2026, on Linux</li>
+    <li><b>Not checked here</b> Xcode, Simulator and iPhone steps</li>
   </ul>
   <ul class="toc">
     <li><a href="#programs">1 The programs</a></li>
@@ -159,7 +159,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
 
 <div class="callout">
   <p><b>How to read this page.</b> Run every command from the repository root unless the label on the block says otherwise. A solid block is a command, with a Copy button. A dashed block is what the command printed when these steps were checked: names, ids and timings will differ on your Mac.</p>
-  <p>Sections 3 to 7 and 10 were run on 7 December 2026 in a Linux container, not on a Mac. Section 12 lists what that leaves unchecked.</p>
+  <p>Sections 3 to 7 and 10 were run on 7 December 2026 in a Linux container, not on a Mac. On 8 December the Python version moved to 3.12, and the steps that give the token and let a phone in were run again there. Section 12 lists what that leaves unchecked.</p>
 </div>
 
 <section id="programs">
@@ -229,7 +229,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
       <thead><tr><th>Tool</th><th>Needed for</th><th>How to get it</th></tr></thead>
       <tbody>
         <tr><td class="k">Docker Desktop</td><td>The database and the photo store.</td><td><code>brew install --cask docker-desktop</code>, or the installer from docker.com. Open it once and wait until it says it is running.</td></tr>
-        <tr><td class="k">uv</td><td>The Python relay, its tests, <code>pair</code> and <code>purge</code>. It downloads the Python version the project pins, 3.13, by itself.</td><td><code>brew install uv</code></td></tr>
+        <tr><td class="k">uv</td><td>The Python relay, its tests, <code>pair</code> and <code>purge</code>. It uses a Python 3.12 that is already on the Mac (step 3.3 says how to choose which one), and downloads one when there is none.</td><td><code>brew install uv</code></td></tr>
         <tr><td class="k">Rust, stable</td><td>The Rust relay and <code>burst</code>. <code>cargo</code> and <code>clippy</code> come with it.</td><td>The rustup command below.</td></tr>
         <tr><td class="k">jq</td><td>Reading one value out of a reply in the curl check of section 5.</td><td><code>brew install jq</code></td></tr>
         <tr><td class="k">Xcode 26 or later</td><td>The iOS app and its tests. Not needed for sections 3 to 7.</td><td>The App Store, then the three commands below.</td></tr>
@@ -249,7 +249,7 @@ xcodebuild -downloadPlatform iOS         # the iOS Simulator</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Check</span><button class="copy" type="button" data-for="c3">Copy</button></div><pre id="c3"><code>docker --version &amp;&amp; docker compose version &amp;&amp; uv --version &amp;&amp; cargo --version &amp;&amp; jq --version
 xcodebuild -version</code></pre></div>
   </div>
-  <p class="note" style="margin-top:12px">Versions used when these steps were checked: Docker 29.9 with Compose 5.7, uv 0.11, Rust 1.97, Python 3.13. The install commands in this section were not run in that check.</p>
+  <p class="note" style="margin-top:12px">Versions used when these steps were checked: Docker 29.9 with Compose 5.7, uv 0.11, Rust 1.97, Python 3.13 on 7 December and 3.12 on 8 December. The install commands in this section were not run in that check.</p>
   <p class="note" style="margin-top:6px">The first setup needs the internet: Docker images, Rust crates, Python packages, and one small language model that the Python relay downloads the first time it indexes a question.</p>
 </section>
 
@@ -274,8 +274,13 @@ phonerealtimesolutions-s3-1   rustfs/rustfs:latest     s3        Up 19 seconds  
 <p>Wait until the <code>db</code> line says <code>healthy</code>. The data lives in two Docker volumes and survives a restart of the Mac.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.3</b>repository root</div><div class="what"><h3>Install the Python packages</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>(cd relay &amp;&amp; uv sync)</code></pre></div>
-<p>It creates <code>relay/.venv</code> on Python 3.13, the version pinned in <code>relay/.python-version</code>. The load generator of section 7 uses that folder too.</p>
-<p>Do not create or activate a virtual environment yourself. <code>uv run</code> uses this one for every command on this page, and rebuilds it when it is missing or was made with another Python.</p>
+<p>It creates <code>relay/.venv</code> on Python 3.12, the version pinned in <code>relay/.python-version</code>. The load generator of section 7 uses that folder too.</p>
+<p>Do not create or activate a virtual environment yourself. <code>uv run</code> uses this one for every command on this page, and rebuilds it when it is missing or was made with another Python version.</p>
+<p><b>Which Python 3.12.</b> uv takes the first Python 3.12 it finds, and that can be Homebrew's. To build the environment from the interpreter of your choice, name it once. This is the one the installer from python.org puts on a Mac:</p>
+<div class="code"><div class="code-head"><span class="where">Command · once</span><button class="copy" type="button" data-for="c41">Copy</button></div><pre id="c41"><code>(cd relay &amp;&amp; uv sync --python /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12)
+(cd relay &amp;&amp; uv run python -c &quot;import sys; print(sys.version.split()[0], sys.base_prefix)&quot;)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>3.12.x /Library/Frameworks/Python.framework/Versions/3.12</code></pre></div>
+<p>uv keeps that interpreter for every later <code>uv run</code>, as long as <code>relay/.venv</code> exists. If you delete the folder, run the first line again.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.4</b>repository root</div><div class="what"><h3>Build the Rust relay and the load generator</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c7">Copy</button></div><pre id="c7"><code>(cd relay-rs &amp;&amp; cargo build --release)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>   Compiling relay-rs v0.1.0 (…/relay-rs)
@@ -322,7 +327,7 @@ curl -s http://127.0.0.1:8000/healthz; echo</code></pre></div>
 <section id="hand">
   <h2><span class="num">5</span>Check by hand</h2>
   <p>With the service of section 4 running and the fake model. These six checks take a few minutes and cost nothing.</p>
-  <div class="phases"><div class="phase"><div class="when"><b>Step 5.1</b>repository root</div><div class="what"><h3>Create a user</h3>
+  <div class="phases"><div class="phase"><div class="when"><b>Step 5.1</b>repository root</div><div class="what"><h3>Create a user and get the token</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c12">Copy</button></div><pre id="c12"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>(a QR code)
 User: me   Relay: your Mac (http://localhost:8000)
@@ -333,7 +338,8 @@ Simulator:
 
 Practice page (keep this URL private, it contains the token):
   http://localhost:8000/#t=…</code></pre></div>
-<p>Running it again for the same name shows the same user again. Section 8 uses the Simulator line.</p>
+<p>This command makes the <b>token</b>. The practice page asks for it when it has none (“This page opens with your AskRelay token”): open the last line of the output, the practice link, and the browser is signed in from then on. You can also paste that link, or the token alone, in the field of the page. The QR code and the Simulator line carry the same token for the app. <code>--print-token</code> prints the token alone.</p>
+<p>It needs <code>.env</code> (step 3.1) and Docker (step 3.2), not the relays. Running it again for the same name shows the same user and the same token. <code>--url http://localhost:8000</code> suits this Mac and the Simulator: for a real phone, leave it out (step 8.8).</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.2</b>repository root</div><div class="what"><h3>Send one question with curl</h3>
 <p>This is what the phone does: open a session, then send a photo with a key that identifies this tap. <code>sample.jpg</code> is in the repository root.</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c13">Copy</button></div><pre id="c13"><code>export R=http://localhost:8000
@@ -555,9 +561,9 @@ dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p
 
 <section id="ios">
   <h2><span class="num">8</span>The iOS app</h2>
-  <p>Needs Xcode 26 or later. The app targets iOS 18 and uses no outside package.</p>
+  <p>Needs Xcode 26 or later. The app targets iOS 18 and uses no outside package. Steps 8.1 to 8.5 use the Simulator, steps 8.6 to 8.12 a real iPhone.</p>
   <div class="callout warn">
-    <p><b>Not run in this check.</b> The check ran on Linux, which has no Xcode. These commands come from the project's own documents. Nothing has ever run on a physical iPhone or iPad.</p>
+    <p><b>Not run in this check.</b> The check ran on Linux, which has no Xcode. These commands come from the project's own documents. Nothing has ever run on a physical iPhone or iPad: steps 8.9 to 8.11 are written from the app's code. Only the Mac side of steps 8.7, 8.8 and 8.12 was run, on Linux.</p>
   </div>
   <div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Terminal</div><div class="what"><h3>Run the app's tests</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c25">Copy</button></div><pre id="c25"><code>cd ios
@@ -582,12 +588,78 @@ cat &quot;$(xcrun simctl get_app_container IPAD_ID dev.askrelay.AskRelay data)/D
 xcrun simctl openurl IPHONE_ID &#x27;THE_LINK_FROM_THE_FILE&#x27;
 curl -s http://localhost:8010/healthz; echo</code></pre></div>
 <p>The iPad relay listens on port 8010 and only runs while its app is on screen. Search and the practice page need the Mac relay.</p>
-</div></div><div class="phase"><div class="when"><b>Step 8.6</b>Xcode, iPhone</div><div class="what"><h3>A real iPhone</h3>
+</div></div><div class="phase"><div class="when"><b>Step 8.6</b>iPhone, Mac</div><div class="what"><h3>A real iPhone: what you need</h3>
 <ul>
-  <li>In Xcode, set your team under Signing &amp; Capabilities, then run on the phone.</li>
-  <li>Start the Rust relay with <code>HOST=0.0.0.0</code> (step 4.2) and create the QR code without <code>--url</code>: <code>(cd relay &amp;&amp; uv run python -m app.pair --name alice)</code>. Scan it with the Camera app.</li>
-  <li>The first request shows iOS's local-network prompt. If it is declined, every request fails until it is allowed again in Settings › Privacy › Local Network.</li>
-  <li>School, office and hotel Wi-Fi often keep devices apart. Then use Tailscale: <code>tailscale serve --bg 8000</code>, put the HTTPS address in <code>PUBLIC_URL</code> in <code>.env</code>, and pair again.</li>
+  <li>An iPhone with iOS 18 or later, and its cable.</li>
+  <li>Xcode 26 or later on the Mac (section 2) and an Apple ID. A free one is enough: the app then works for 7 days, after which you install it again from Xcode.</li>
+  <li>The iPhone and the Mac on the same Wi-Fi, at home. Plain HTTP is for a network you trust.</li>
+  <li>Section 3 done. Keep <code>LLM_PROVIDER=fake</code> for the first try: it costs nothing.</li>
+</ul>
+</div></div><div class="phase"><div class="when"><b>Step 8.7</b>Mac, terminals 1 to 3</div><div class="what"><h3>Start the service so that the phone can reach it</h3>
+<p>Start Docker and both relays as in section 4. The Rust relay must be started with <code>HOST=0.0.0.0</code>: its ready line then says <code>ready on 0.0.0.0:8000</code>. If macOS asks whether <code>relay-rs</code> may accept incoming network connections, allow it.</p>
+<div class="code"><div class="code-head"><span class="where">Terminal 3</span><button class="copy" type="button" data-for="c42">Copy</button></div><pre id="c42"><code>NAME=$(scutil --get LocalHostName); echo &quot;http://$NAME.local:8000&quot;
+curl -s &quot;http://$NAME.local:8000/healthz&quot;; echo</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>http://your-mac.local:8000
+{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}</code></pre></div>
+<p>The first line is the address the phone will use. Try it from the phone before you install anything: in Safari on the iPhone, open <code>http://your-mac.local:8000/healthz</code> with your Mac's name. The same line of text must appear. If it does not, go to step 8.12 first: the app would not get through either.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.8</b>Mac, terminal 3</div><div class="what"><h3>Create your user and the pairing QR code</h3>
+<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c43">Copy</button></div><pre id="c43"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>(a QR code)
+User: me   Relay: your Mac (http://your-mac.local:8000)
+Scan the QR code with the iPhone Camera app, then open it in AskRelay.
+
+Simulator:
+  xcrun simctl openurl booted &#x27;askrelay://pair?url=http%3A%2F%2Fyour-mac.local%3A8000&amp;token=…&amp;name=…&amp;kind=mac&#x27;
+
+Practice page (keep this URL private, it contains the token):
+  http://your-mac.local:8000/#t=…</code></pre></div>
+<p>No <code>--url</code> this time: the QR code then carries the Mac's own address. Make the terminal window large enough to show the whole code, and leave it on screen.</p>
+<p>The code and the two links contain the token. Do not share a screenshot of them.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.9</b>Xcode, iPhone</div><div class="what"><h3>Install the app on the iPhone</h3>
+<ol>
+  <li>Connect the iPhone to the Mac with the cable and unlock it. When it asks whether to trust this computer, tap <b>Trust</b>.</li>
+  <li>Open the project: <code>open ios/AskRelay.xcodeproj</code>.</li>
+  <li>In Xcode › Settings › Accounts, add your Apple ID if it is not listed.</li>
+  <li>In the left column, click the blue <b>AskRelay</b> project, then the target <b>AskRelay</b>, then the tab <b>Signing &amp; Capabilities</b>. Choose your <b>Team</b>.</li>
+  <li>If Xcode answers that the bundle identifier cannot be registered, replace <code>dev.askrelay.AskRelay</code> with a name of your own, for instance <code>dev.askrelay.AskRelay.yourname</code>.</li>
+  <li>In the bar at the top of the window, click the device name next to <b>AskRelay</b> and choose your iPhone.</li>
+  <li>On the iPhone, turn on Settings › Privacy &amp; Security › <b>Developer Mode</b>. The phone restarts and asks you to confirm.</li>
+  <li>Press Run (⌘R). The first time, Xcode prepares the phone, which takes a few minutes.</li>
+  <li>With a free Apple ID, the app is installed but refuses to open the first time. On the iPhone: Settings › General › VPN &amp; Device Management, tap your Apple ID under Developer App, then <b>Trust</b>. Press Run again.</li>
+</ol>
+<p>The app opens on a screen titled <b>Pair with a relay</b>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.10</b>iPhone</div><div class="what"><h3>Pair the phone with the Mac</h3>
+<ol>
+  <li>Open the iPhone's <b>Camera</b> app and point it at the QR code in the Mac's terminal. Tap the AskRelay link that appears.</li>
+  <li>AskRelay opens on the scanner: the camera picture on top, and the Mac's name in the top-left corner with a dot next to it.</li>
+  <li>Answer <b>Allow</b> twice: to the camera, and to finding devices on your local network. Without the second one, no request leaves the phone.</li>
+  <li>The dot turns green: the phone reaches the relay. If it is red, see step 8.12.</li>
+</ol>
+<p>If the Camera app does not read the code, make the terminal text smaller (⌘−) until the whole code is visible, or switch the terminal between a dark and a light theme. Or do without the code: copy the link between the quotes on the Simulator line, the one that starts with <code>askrelay://pair?</code>, bring it to the phone (a Mac and an iPhone on the same Apple account share their clipboard), paste it in Safari's address bar and accept to open it in AskRelay.</p>
+<p>If the top of the screen shows a printed question about Australia and no camera picture, the camera was refused: allow it in Settings › AskRelay.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.11</b>iPhone</div><div class="what"><h3>Ask a question, then open the practice page</h3>
+<ol>
+  <li>At the bottom, choose the time to answer: 5, 10, 30 or 60 s.</li>
+  <li>Point the camera at a question and tap the round <b>Ask</b> button. A countdown runs, then the answer appears in large type with the time it took, then the review under it.</li>
+  <li>With the fake model the answer is always <b>B</b>, and the review is about the capital of Australia, whatever the camera sees. That is the result to expect from this test: it proves the way from the camera to the relay and back.</li>
+  <li>Tap the gear, then <b>Open the practice page</b>. Safari opens the page of step 5.4, already signed in, with your question in History.</li>
+</ol>
+<p>On the Mac, the query of step 5.3 shows one more ask and one more model call for each tap. For real answers, follow section 9 and restart both relays: the phone stays paired.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.12</b>Mac, iPhone</div><div class="what"><h3>When the phone does not reach the Mac</h3>
+<p>The dot is red, or the app says that the relay doesn't answer. Check in this order:</p>
+<ul>
+  <li><b>The relay listens on this Mac only.</b> Its ready line must say <code>ready on 0.0.0.0:8000</code>. If it says <code>127.0.0.1:8000</code>, start it again with <code>HOST=0.0.0.0</code> (step 4.2).</li>
+  <li><b>The two devices are not on the same network.</b> The iPhone must be on the Mac's Wi-Fi, not on mobile data or a guest network.</li>
+  <li><b>The local-network permission was refused.</b> On the iPhone: Settings › Privacy &amp; Security › Local Network, turn AskRelay on.</li>
+  <li><b>The Mac's firewall blocks the relay.</b> System Settings › Network › Firewall › Options: allow incoming connections for <code>relay-rs</code>.</li>
+  <li><b>The name <code>your-mac.local</code> is not found</b> (Safari on the phone cannot open the address of step 8.7). Pair with the Mac's numeric address, and scan the new code:</li>
+</ul>
+<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c44">Copy</button></div><pre id="c44"><code>IP=$(ipconfig getifaddr en0); echo $IP        # en0 is the Wi-Fi on most Macs. If it prints nothing, try en1.
+(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://$IP:8000)</code></pre></div>
+<ul>
+  <li>The router can give the Mac another address later: pair again then. To put one address in every new QR code, set <code>PUBLIC_URL</code> in <code>.env</code>.</li>
+  <li><b>The Wi-Fi keeps devices apart</b> (school, office, hotel). Use Tailscale on both devices: <code>tailscale serve --bg 8000</code>, put the HTTPS address in <code>PUBLIC_URL</code> in <code>.env</code>, and pair again.</li>
+  <li><b>The app answers “missing or invalid token (401)”.</b> The token no longer matches: <code>RELAY_SECRET</code> changed or the user was revoked. Run step 8.8 again and scan the new code. To remove an old relay from the app: the gear, swipe the relay to the left, Remove.</li>
 </ul>
 </div></div></div>
 </section>
@@ -663,7 +735,8 @@ docker compose down -v       # remove the data too: every user, question and pho
       <tbody>
         <tr><td><code>Cannot connect to the Docker daemon</code></td><td>Docker Desktop is not running.</td><td><code>open -a Docker</code>, wait, then <code>docker compose up -d</code>.</td></tr>
         <tr><td><code>RELAY_SECRET is missing or shorter than 32 characters</code></td><td>No <code>.env</code>, or an empty secret.</td><td>Step 3.1.</td></tr>
-        <tr><td>Python relay: <code>error: Distribution `onnxruntime==…` can't be installed because it doesn't have a source distribution or wheel for the current platform</code></td><td><code>relay/.venv</code> was made with Python 3.15, for instance by running <code>uv venv</code> yourself. One package has no build for 3.15 yet.</td><td>Make sure <code>relay/.python-version</code> exists and says <code>3.13</code>, then <code>(cd relay &amp;&amp; uv sync)</code>. uv rebuilds the environment.</td></tr>
+        <tr><td>Python relay: <code>error: Distribution `onnxruntime==…` can't be installed because it doesn't have a source distribution or wheel for the current platform</code></td><td><code>relay/.venv</code> was made with Python 3.15, for instance by running <code>uv venv</code> yourself. One package has no build for 3.15 yet.</td><td>Make sure <code>relay/.python-version</code> exists and says <code>3.12</code>, then <code>(cd relay &amp;&amp; uv sync)</code>. uv rebuilds the environment.</td></tr>
+        <tr><td><code>uv run</code> uses a Python you did not choose, for instance Homebrew's</td><td>uv takes the first interpreter that matches <code>relay/.python-version</code>. Until 8 December the file said 3.13, so a Python 3.12 was passed over.</td><td>Step 3.3: name the interpreter once with <code>uv sync --python</code>.</td></tr>
         <tr><td>Python relay: <code>ModuleNotFoundError: No module named 'fastapi'</code>, or <code>No module named uvicorn</code></td><td><code>uvicorn</code> was started without <code>uv run</code>, from an environment that does not have the packages.</td><td>Use the command of step 4.1 as written, from <code>relay/</code>.</td></tr>
         <tr><td>Python relay: <code>warning: `VIRTUAL_ENV=…` does not match the project environment path `.venv` and will be ignored</code></td><td>Another virtual environment is active in this terminal. Harmless: uv uses <code>relay/.venv</code>.</td><td><code>deactivate</code>, or ignore it.</td></tr>
         <tr><td>Python relay: <code>[Errno 48] error while attempting to bind on address ('127.0.0.1', 8001): address already in use</code></td><td>A Python relay is already running, perhaps started by the Claude desktop app as <code>relay-python</code>.</td><td><code>lsof -nP -iTCP:8001 -sTCP:LISTEN</code> names it. Use that one, or stop it.</td></tr>
@@ -674,6 +747,7 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td><code>relay-rs cannot start: 0.0.0.0:8000: Address already in use</code></td><td>Another program holds port 8000.</td><td><code>lsof -nP -iTCP:8000 -sTCP:LISTEN</code> names it.</td></tr>
         <tr><td>The practice page, history or search answer 502</td><td>The Python relay is down. Questions are still answered.</td><td>Start it again (step 4.1).</td></tr>
         <tr><td><code>{"detail":"Idempotency-Key must be a UUID"}</code></td><td><code>KEY</code> is empty or mistyped.</td><td><code>KEY=$(uuidgen | tr 'A-Z' 'a-z')</code></td></tr>
+        <tr><td>The practice page asks for a token</td><td>This browser has none yet, or the one it had is no longer accepted.</td><td>Step 5.1: run <code>pair</code> and open the practice link it prints.</td></tr>
         <tr><td>A request answers 401</td><td>The token no longer matches: <code>RELAY_SECRET</code> changed, the user was revoked, or <code>T</code> is empty.</td><td>Run <code>pair</code> again and pair the phone again.</td></tr>
         <tr><td>pytest shows <code>s</code> or "skipped"</td><td><code>relay-rs</code> is not built.</td><td><code>(cd relay-rs &amp;&amp; cargo build --release)</code>, run again.</td></tr>
         <tr><td>pytest cannot connect to 127.0.0.1:5432</td><td>Docker services are down.</td><td><code>docker compose up -d</code></td></tr>
@@ -681,7 +755,7 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td><code>burst</code>: <code>cannot start the python relay</code>, or <code>did not answer /healthz</code></td><td><code>relay/.venv</code> or the Rust binary is missing, or the relay stopped at startup.</td><td>Steps 3.3 and 3.4. The reason is in <code>relay-rs/target/burst-relay.log</code>.</td></tr>
         <tr><td>A <code>burst</code> run takes many minutes, or shows numbers far from the others</td><td>The Mac slept during the run.</td><td>Throw the run away. Use <code>caffeinate -is</code>, plugged in. <code>pmset -g log | grep -E 'Sleep|Wake' | tail</code> shows it.</td></tr>
         <tr><td><code>xcodebuild</code>: unable to find a destination</td><td>No simulator has that name.</td><td><code>xcrun simctl list devices available</code>, change the name in the command.</td></tr>
-        <tr><td>The iPhone cannot reach the Mac</td><td>The relay was started without <code>HOST=0.0.0.0</code>, the local-network prompt was declined, or the Wi-Fi keeps devices apart.</td><td>Step 8.6.</td></tr>
+        <tr><td>The iPhone cannot reach the Mac</td><td>The relay was started without <code>HOST=0.0.0.0</code>, the local-network prompt was declined, or the Wi-Fi keeps devices apart.</td><td>Step 8.12.</td></tr>
         <tr><td>Search finds nothing just after a question</td><td>Questions are indexed every 30 seconds, and the first time a small model is downloaded.</td><td>Wait a minute with the internet on.</td></tr>
       </tbody>
     </table>
@@ -690,7 +764,7 @@ docker compose down -v       # remove the data too: every user, question and pho
 
 <section id="checked">
   <h2><span class="num">12</span>What was checked, and what was not</h2>
-  <p>The check ran on 7 December 2026 in a Linux container with 4 cores, from a fresh checkout with a new <code>.env</code>. The outputs on this page are copied from it.</p>
+  <p>The check ran on 7 December 2026 in a Linux container with 4 cores, from a fresh checkout with a new <code>.env</code>. The outputs on this page are copied from it. The rows marked 8 December were run the next day, in the same kind of container.</p>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Step</th><th>In this check</th><th>Note</th></tr></thead>
@@ -700,7 +774,10 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td>Creating <code>.env</code> (3.1)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>Run with Linux's <code>sed -i</code>. The macOS form <code>sed -i ''</code> on this page was not run.</td></tr>
         <tr><td>Both relays start and answer (4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Without <code>caffeinate</code>, which is macOS only.</td></tr>
         <tr><td>The start command with another virtual environment active (4.1)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>It starts, after the warning quoted in step 4.1.</td></tr>
-        <tr><td>The Python packages on Python 3.15 (11)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>They fail to install, as section 11 says. With the pin to 3.13, uv rebuilds the environment and it works.</td></tr>
+        <tr><td>The Python packages on Python 3.15 (11)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>They fail to install, as section 11 says. With the pin, uv rebuilds the environment and it works.</td></tr>
+        <tr><td>Python 3.12, and an environment built from a named interpreter (3.3), 8 December</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>With <code>/usr/bin/python3.12</code> on Linux: uv kept it while a second Python 3.12 was installed, and the 88 Python tests pass. The python.org path on a Mac was not run.</td></tr>
+        <tr><td>The token: <code>pair</code>, the token screen, the practice link (5.1, 5.4), 8 December</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>In a headless browser at phone size: the link pasted, the token pasted, a wrong token refused, the link opened through port 8000.</td></tr>
+        <tr><td>The relay through the network address (8.7, 8.8, 8.12), 8 December</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Health, one question and the practice page through the machine's own address, and <code>pair --url</code>. The Python relay does not answer there. Not through <code>.local</code>, and not from a phone.</td></tr>
         <tr><td>curl question, retry, stored rows, 401 (5.1 to 5.5)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Copied from this page and run as written, with a stand-in for <code>uuidgen</code>.</td></tr>
         <tr><td>Practice page through port 8000 (5.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Opened in a headless browser: it loads without error.</td></tr>
         <tr><td>Crash test by hand (5.6)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>Run as written: same <code>ask_id</code> after the kill, one model call.</td></tr>
@@ -714,7 +791,7 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td>macOS tools: <code>caffeinate</code>, <code>uuidgen</code>, <code>open</code>, <code>lsof</code>, <code>pmset</code></td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>They do not exist on Linux.</td></tr>
         <tr><td>Xcode build, iOS tests, Simulator, iPad relay (8)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>The project records 10 iOS tests passing on the Mac on 7 December.</td></tr>
         <tr><td>A real model (9)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone, in Python, Rust or Swift.</td></tr>
-        <tr><td>A physical iPhone or iPad (8.6)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>Camera, speech and real Wi-Fi are unchecked.</td></tr>
+        <tr><td>A physical iPhone or iPad (8.6 to 8.12)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>Camera, speech and real Wi-Fi are unchecked. Steps 8.9 to 8.11 are written from the app's code, not from a run.</td></tr>
       </tbody>
     </table>
   </div>
@@ -730,7 +807,7 @@ docker compose down -v       # remove the data too: every user, question and pho
 curl -s http://127.0.0.1:8000/healthz; echo                              # terminal 3</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Test · from the repository root</span><button class="copy" type="button" data-for="c39">Copy</button></div><pre id="c39"><code>(cd relay-rs &amp;&amp; cargo build --release &amp;&amp; cargo test --release &amp;&amp; cargo clippy --release --all-targets -- -D warnings)
 (cd relay &amp;&amp; uv run pytest -q)
-(cd ios &amp;&amp; {XB.replace(&quot;xcodebuild &quot;, &quot;xcodebuild test &quot;)})</code></pre></div>
+(cd ios &amp;&amp; xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build)</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Measure · after a change to the path of a question</span><button class="copy" type="button" data-for="c40">Copy</button></div><pre id="c40"><code>cd relay-rs
 caffeinate -is ./target/release/burst burst --relay rust --phones 30 --runs 3
 caffeinate -is ./target/release/burst retry --relay rust --taps 1000</code></pre></div>
@@ -738,7 +815,7 @@ caffeinate -is ./target/release/burst retry --relay rust --taps 1000</code></pre
 </section>
 
 <footer>
-  <p>AskRelay run and test instructions, 7 December 2026. The design, the agreement between app and relay and the status of every part are in <code>docs/BUILD_PLAN.md</code>. Why the front door is written in Rust, and every measurement, are in <code>docs/BUILD_PLAN_RUST.md</code>.</p>
+  <p>AskRelay run and test instructions, 7 December 2026, updated 8 December. The design, the agreement between app and relay and the status of every part are in <code>docs/BUILD_PLAN.md</code>. Why the front door is written in Rust, and every measurement, are in <code>docs/BUILD_PLAN_RUST.md</code>.</p>
 </footer>
 </div>
 <script>
