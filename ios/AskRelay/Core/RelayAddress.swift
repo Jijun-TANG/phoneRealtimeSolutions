@@ -39,6 +39,22 @@ enum RelayAddress {
         return first == second
     }
 
+    /// Whether iOS counts a request to this relay as local-network traffic (its alert, its switch
+    /// in Settings): plain http, or an IP address, a single-label name, a `.local` name.
+    static func isLocal(_ url: URL) -> Bool {
+        guard let parts = parse(url.absoluteString) else { return false }
+        return parts.scheme == "http" || parts.isLocal
+    }
+
+    /// `http://my-mac:8000` → `http://my-mac.local:8000`: what a Mac's bare name means on a home
+    /// network. nil unless the host is a single-label name (and not "localhost").
+    static func withLocalSuffix(_ url: URL) -> URL? {
+        guard var parts = parse(url.absoluteString), let scheme = parts.scheme, parts.host != "localhost",
+              !parts.host.contains("."), !parts.host.hasPrefix("[") else { return nil }
+        parts.host += ".local"
+        return self.url(scheme: scheme, parts)
+    }
+
     // MARK: Reading
 
     private struct Parts {
@@ -114,7 +130,8 @@ enum RelayLink: Equatable, Sendable {
     case appCode(url: URL, code: String)
     /// `askrelay://auth?code=…&state=…`: the relay's sign-in page is done (see `PasskeySignIn`).
     case authCode(code: String, state: String)
-    /// `askrelay://auth?done=1`: the relay's account page was closed.
+    /// `askrelay://auth?done=1`: the relay's page was closed. Nothing sends it today (the page that
+    /// did was cut); it is read so that such a link is never mistaken for a sign-in.
     case authDone
 
     init?(_ url: URL) {

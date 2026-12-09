@@ -145,12 +145,6 @@ struct PasskeySignIn: Equatable, Sendable {
         return .code(code)
     }
 
-    /// The relay's page already signed in, to add or remove passkeys: `<relay>/#code=<code>&return=app`,
-    /// with a code from `RelayClient.appCode()`. It comes back as `askrelay://auth?done=1`.
-    static func accountPage(relay: URL, code: String) -> URL? {
-        page(relay, fragment: formEncoded([("code", code), ("return", "app")]))
-    }
-
     private static func page(_ relay: URL, fragment: String) -> URL? {
         var base = relay.absoluteString
         while base.hasSuffix("/") { base.removeLast() }

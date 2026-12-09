@@ -75,6 +75,7 @@ def log_of_the_run():
 def cheap_and_clean(monkeypatch):
     """scrypt at toy cost, and nothing left from the test before: counts, spent nonces, key sets."""
     monkeypatch.setattr(signin, "SCRYPT_LOG_N", 4)
+    monkeypatch.setattr(accounts, "SWEEP_AFTER_S", 0.0)  # in service 150 s: no test leaves a sweep waiting that long
     signin._attempts.clear()
     signin._spent.clear()
     for provider in signin._key_sets:
@@ -411,12 +412,13 @@ def test_config_refuses_settings_that_cannot_be_right(monkeypatch):
 
 
 def test_the_account_code_never_reads_the_caller_address():
-    # Behind the Rust relay every caller is 127.0.0.1, and X-Forwarded-For is whatever the caller sent.
+    # Behind the Rust relay every caller is 127.0.0.1, Host is rewritten, and X-Forwarded-For / -Proto
+    # are whatever the caller sent: no request.client, no request.url, no request.base_url.
     for module in ("accounts.py", "signin.py", "users.py"):
         tree = ast.parse((RELAY_DIR / "app" / module).read_text(encoding="utf-8"))
-        assert "client" not in {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}, module
+        assert not {"client", "url", "base_url"} & {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}, module
         names = {node.value.lower() for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-        assert not {"x-forwarded-for", "x-real-ip", "forwarded"} & names, module
+        assert not {"x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded", "host"} & names, module
 
 
 # ------------------------------------------------------- Apple / Google: tokens that must fail
@@ -1276,8 +1278,10 @@ def test_deleting_the_account_removes_its_rows_and_its_photos(client, monkeypatc
             await asyncio.to_thread(partial(store.s3().put_object, Bucket=config.S3_BUCKET, Key=late, Body=JPEG))
 
     monkeypatch.setattr(store, "delete_photos", sweep)
-    gone = delete_account(client, user.token, user.password)  # the test client returns once the background work is over
+    gone = delete_account(client, user.token, user.password)
     assert gone.status_code == 204 and gone.content == b"" and gone.headers["cache-control"] == "no-store"
+    assert len(sweeps) == 1 and len(accounts._sweeps) == 1  # the reply does not wait for the second sweep
+    wait_until(lambda: len(sweeps) == 2 and not accounts._sweeps)
     assert [sessions for _, sessions in sweeps] == [[mine.session]] * 2 and sweeps[1][0] - sweeps[0][0] >= 0.3
     assert not photo_exists(client, mine.photo) and not photo_exists(client, late)
     assert rows_left(client, user.id, mine) == dict.fromkeys(everything, 0)
@@ -1298,9 +1302,8 @@ def test_deleting_the_account_removes_its_rows_and_its_photos(client, monkeypatc
     assert me(client, bystander.token).json() == bystander.account  # nobody else lost anything
     assert rows_left(client, bystander.id, theirs) == everything and photo_exists(client, theirs.photo)
     monkeypatch.setattr(store, "delete_photos", real)
-    started = time.monotonic()
-    assert delete_account(client, reborn.token, reborn.password).status_code == 204  # no session: nothing to sweep later
-    assert time.monotonic() - started < 0.3
+    assert delete_account(client, reborn.token, reborn.password).status_code == 204
+    assert not accounts._sweeps  # no session: nothing to sweep later
 
 
 def test_an_account_is_deleted_even_when_the_photo_store_is_down(client, monkeypatch):
@@ -1314,6 +1317,7 @@ def test_an_account_is_deleted_even_when_the_photo_store_is_down(client, monkeyp
     monkeypatch.setattr(store, "delete_photos", down)
     assert delete_account(client, user.token, user.password).status_code == 204
     assert rows_left(client, user.id, mine)["users"] == 0 and me(client, user.token).status_code == 401
+    wait_until(lambda: not accounts._sweeps)
     assert sum(line.startswith("ERROR relay.accounts account delete: photos not deleted") for line in LOG[-8:]) == 2
     monkeypatch.undo()
     run(client, store.delete_photos, [uuid.UUID(mine.session)])  # leave the bucket as it was found
@@ -1373,3 +1377,386 @@ def test_a_user_made_by_app_pair_still_works(client):
     assert client.post(DELETE, headers=fresh.headers).status_code == 204  # no password to ask for: the token is enough
     assert me(client, fresh.token).status_code == 401 and not photo_exists(client, mine.photo)
     assert rows_left(client, account["id"], mine) == dict.fromkeys(("users", "sessions", "asks", "llm_calls", "questions", "attempts"), 0)
+
+
+# --------------------------------------------------------------------------- request bodies
+
+GOOD_BODY = {  # every field a string, as each route asks; what the values are does not matter here
+    ("POST", "/v1/auth/email/login"): ("email", "password"),
+    ("POST", SIGNUP): ("email", "password", "name", "invite_code"),
+    ("POST", RESET): ("email", "code", "password"),
+    ("POST", "/v1/auth/apple"): ("identity_token", "nonce"),
+    ("POST", "/v1/auth/google"): ("id_token", "nonce"),
+    ("PATCH", "/v1/me"): ("name",),
+    ("POST", PASSWORD): ("current_password", "new_password"),
+    ("POST", DELETE): (),
+}
+OPTIONAL = {("POST", "/v1/auth/apple"): ("name", "invite_code"), ("POST", "/v1/auth/google"): ("invite_code",),
+            ("POST", DELETE): ("current_password",)}
+JSON = {"Content-Type": "application/json"}
+
+
+@pytest.mark.parametrize("method, path", list(GOOD_BODY))
+def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, providers, method, path):
+    user = signup(client)
+    required, optional = GOOD_BODY[method, path], OPTIONAL.get((method, path), ())
+    good = dict.fromkeys(required, "x")
+
+    def send(content, headers=JSON):
+        return client.request(method, path, content=content, headers={**user.headers, **headers})
+
+    def not_about_the_body(response):  # the route went on to look at what the fields say
+        assert response.status_code not in (413, 415) and response.json().get("code") != "invalid_request", response.text
+
+    # 413: over 16 KiB, whether the length is announced or the body comes in pieces
+    refused(send(b" " * (16 * 1024 + 1)), 413, "too_large")
+    refused(send(iter([b" " * 9000, b" " * 9000])), 413, "too_large")
+    refused(send(b"x" * 20_000, {"Content-Type": "text/plain"}), 413, "too_large")  # the size comes before the type
+    not_about_the_body(send(json.dumps(good | {"padding": "p" * 16_000}).ljust(16 * 1024).encode()))  # exactly 16 KiB
+
+    # 415: a body that is there and is not application/json. Parameters and case do not count.
+    for kind in ({}, {"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"},
+                 {"Content-Type": "application/jsonx"}):
+        refused(send(json.dumps(good).encode(), kind), 415, "unsupported_media_type")
+    for kind in ("application/json; charset=utf-8", "Application/JSON", " application/json ;x=y"):
+        not_about_the_body(send(json.dumps(good).encode(), {"Content-Type": kind}))
+
+    # 422 invalid_request: never FastAPI's list. An empty body means {} and needs no Content-Type.
+    for content in (b"not JSON", b"[]", b'"text"', b"null", b"5", b"{", b"\xff\xfe", b'{"a": NaN, }',
+                    json.dumps([good]).encode()):
+        refused(send(content), 422, "invalid_request")
+    for name in required:
+        refused(send(json.dumps({key: value for key, value in good.items() if key != name}).encode()), 422, "invalid_request")
+        for wrong in (None, 5, 1.5, True, ["x"], {"a": "x"}, "\ud800"):  # the last: a lone surrogate
+            refused(send(json.dumps(good | {name: wrong}).encode()), 422, "invalid_request")
+    for name in optional:
+        for wrong in (5, False, ["x"], {"a": "x"}, "\ud800"):
+            refused(send(json.dumps(good | {name: wrong}).encode()), 422, "invalid_request")
+        not_about_the_body(send(json.dumps(good | {name: None}).encode()))  # a field marked ? may be null
+    not_about_the_body(send(json.dumps(good | {"unknown": [1, 2]}).encode()))  # what is not asked for is not read
+    for empty in (send(b"", {}), send(b"", {"Content-Type": "text/plain"}), send(b"{}")):
+        if required:
+            refused(empty, 422, "invalid_request")
+        else:  # route 15: no field is required, so the account's password decides
+            refused(empty, 403, "wrong_password")
+    renamed = {"name": "x"} if path == "/v1/me" else {}  # the bodies that were fine did what they say
+    assert me(client, user.token).json() == user.account | renamed  # and no other changed anything
+
+
+def test_the_routes_without_fields_take_no_body_or_any_small_one(client):
+    user = signup(client)
+    for content, headers in ((None, {}), (b"", {"Content-Type": "text/plain"}), (b"{}", JSON), (b"{}", {})):
+        made = client.post("/v1/auth/challenge", content=content, headers=headers)
+        assert made.status_code == 200 and set(made.json()) == {"nonce", "expires_in"} and made.json()["expires_in"] == 600
+        assert len(secret(made.json()["nonce"])) == 54 and made.headers["cache-control"] == "no-store"
+    for path in ("/v1/auth/challenge", ROTATE):
+        refused(client.post(path, content=b" " * 20_000, headers=user.headers), 413, "too_large")
+    assert me(client, user.token).status_code == 200  # the refused rotate rotated nothing
+
+
+# ----------------------------------------------------------- changes from another process
+
+
+def behind_the_back(client, user_id: str, change: str) -> None:
+    """What app.account and app.pair do from their own process: the row changes, nobody calls forget()."""
+    assert one(client, f"update users set {change} where id = %s returning id", (user_id,))
+
+
+def count_reads(monkeypatch) -> list:
+    reads, real = [], store.get_user
+
+    async def counted(user_id):
+        reads.append(user_id)
+        await asyncio.sleep(0.02)  # long enough for requests that came together to pile up behind it
+        return await real(user_id)
+
+    monkeypatch.setattr(store, "get_user", counted)
+    return reads
+
+
+def test_a_new_token_made_by_another_process_works_on_the_next_request(client, monkeypatch):
+    user = signup(client)
+    uid = uuid.UUID(user.id)
+    assert me(client, user.token).status_code == 200  # the token check now remembers version 1 for 30 s
+    reads = count_reads(monkeypatch)
+    behind_the_back(client, user.id, "token_version = token_version + 1")
+    new = secret(config.make_token(uid, 2))
+    assert me(client, new).status_code == 200 and reads == [uid]  # not 30 s later: the refusal made the relay look
+    assert me(client, user.token).status_code == 401  # and what it read killed the old token
+    assert me(client, new).status_code == 200 and reads == [uid]
+
+    # A flood of tokens that will never verify costs one read a second, not one each.
+    forged = bearer(f"{uid.hex}.{'0' * 64}")
+    for _ in range(200):
+        assert client.get("/v1/me", headers=forged).status_code == 401
+    assert reads == [uid]
+    users._rechecked[uid] -= users.RECHECK_EVERY_S  # a second later
+    for _ in range(50):
+        assert client.get("/v1/me", headers=forged).status_code == 401
+    assert reads == [uid, uid]
+    assert me(client, new).status_code == 200 and list(users._rechecked) == [uid]
+
+
+def test_requests_that_arrive_together_share_the_one_new_read(client, monkeypatch):
+    user = signup(client)
+    uid = uuid.UUID(user.id)
+    assert me(client, user.token).status_code == 200
+    behind_the_back(client, user.id, "token_version = token_version + 1")
+    new = "Bearer " + secret(config.make_token(uid, 2))
+    reads = count_reads(monkeypatch)
+
+    async def together():
+        return await asyncio.gather(*(users.current_user(new) for _ in range(100)))
+
+    assert run(client, together) == [users.User(uid, f"acct-{uid.hex[:8]}")] * 100 and reads == [uid]
+
+
+def test_disable_waits_for_the_remembered_row_and_enable_does_not(client, monkeypatch):
+    name = "pair-" + uuid.uuid4().hex[:8]
+    row = run(client, store.upsert_user, name)
+    uid, token = row["id"], secret(config.make_token(row["id"], row["token_version"]))
+    assert me(client, token).status_code == 200
+    behind_the_back(client, str(uid), "revoked_at = now()")
+    # ponytail (users.py): nothing makes the relay doubt a token its remembered row accepts, so a
+    # disable from the command line takes up to 30 s.
+    assert me(client, token).status_code == 200
+    at, remembered = users._user_cache[uid]
+    users._user_cache[uid] = (at - users.USER_CACHE_S, remembered)  # 30 s later
+    reads = count_reads(monkeypatch)
+    assert me(client, token).status_code == 401 and reads == [uid]
+    assert me(client, token).status_code == 401 and reads == [uid, uid]  # refused by a remembered row: one more look
+    assert me(client, token).status_code == 401 and reads == [uid, uid]  # and no third inside the second
+    behind_the_back(client, str(uid), "revoked_at = null")
+    assert me(client, token).status_code == 401  # still inside that second
+    users._rechecked[uid] -= users.RECHECK_EVERY_S
+    assert me(client, token).status_code == 200 and reads == [uid] * 3  # enabled: the next look says so, not 30 s later
+    assert me(client, token).status_code == 200 and reads == [uid] * 3
+
+
+# ---------------------------------------------------------------------------------- history
+
+
+def test_a_session_nobody_asked_in_is_not_history(client):
+    user = signup(client)
+    asked = life(client, user.headers).session
+    empty = [new_session(client, user.headers) for _ in range(55)]  # the app opens one at every launch
+    listed = client.get("/v1/sessions", headers=user.headers).json()
+    assert [row["id"] for row in listed] == [asked] and listed[0]["asks"] == 1
+    assert client.get(f"/v1/sessions/{empty[-1]}", headers=user.headers).status_code == 200  # it exists, it is just not history
+    later = empty[-1]
+    assert events(ask(client, user.headers, later))[-1][1]["status"] == "answered"
+    assert [row["id"] for row in client.get("/v1/sessions", headers=user.headers).json()] == [later, asked]
+
+
+# ----------------------------------------------------------------------------- command line
+
+
+def ran(done: subprocess.CompletedProcess) -> str:
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def failed(done: subprocess.CompletedProcess, *said: str) -> None:
+    assert done.returncode == 1 and done.stdout == "" and all(text in done.stderr for text in said), done
+
+
+def printed_code(out: str) -> str:
+    codes = set(CODE.findall(out))
+    assert len(codes) == 1, out
+    return secret(codes.pop())
+
+
+def codes_stored(client) -> int:
+    return one(client, "select count(*) as n from auth_codes")["n"]
+
+
+def test_cli_invite_prints_a_code_that_makes_one_account(client):
+    out = ran(cli("invite", "--url", "https://mac.example.ts.net/"))
+    code = printed_code(out)
+    assert f"Invite code: {code}\n" in out and "\u2588" in out  # the QR code, drawn in blocks
+    assert f"\n  askrelay://account?url=https%3A%2F%2Fmac.example.ts.net&invite={code}\n" in out
+    assert f"\n  http://localhost:8000/#invite={code}\n" in out  # the Mac's page fills the code in from this
+    row = code_row(client, code)
+    assert row["kind"] == "invite" and row["email"] is None and row["used_at"] is None
+    assert 24 * 3600 - 120 < row["seconds_left"] <= 24 * 3600
+    assert one(client, "select count(*) as n from auth_codes where code_hash = %s or code_hash = %s",
+               (code, signin.normalize_code(code)))["n"] == 0  # stored hashed
+    made = signed_in(client.post(SIGNUP, json=signup_body(client, invite_code=code)), 201, created=True)
+    assert me(client, made.token).status_code == 200
+    refused(client.post(SIGNUP, json=signup_body(client, invite_code=code)), 403, "invite_invalid")
+
+    # default --url: PUBLIC_URL, percent-encoded the way app.pair does it
+    assert "askrelay://account?url=" + config.PUBLIC_URL.replace(":", "%3A").replace("/", "%2F") + "&invite=" in ran(cli("invite"))
+
+
+def test_cli_invite_can_be_bound_to_an_email_and_given_a_lifetime(client):
+    email = new_email()
+    out = ran(cli("invite", "--email", f" {email.upper()} ", "--hours", "0.5"))
+    code = printed_code(out)
+    assert f"for {email!r}" in out and "0.5 hour(s)" in out
+    row = code_row(client, code)
+    assert row["email"] == email and 1800 - 120 < row["seconds_left"] <= 1800
+    refused(client.post(SIGNUP, json=signup_body(client, invite_code=code)), 403, "invite_invalid")  # another email
+    signed_in(client.post(SIGNUP, json=signup_body(client, invite_code=code, email=email)), 201, created=True)
+
+    before = codes_stored(client)
+    failed(cli("invite", "--email", "not-an-email"), "not an email address: 'not-an-email'")
+    failed(cli("invite", "--email", "a\x1b[31m@b.co"), "'a\\x1b[31m@b.co'")  # echoed escaped, never raw
+    failed(cli("invite", "--hours", "0"), "--hours")
+    failed(cli("invite", "--hours", "-3"), "--hours")
+    assert codes_stored(client) == before
+    assert cli().returncode == 2 and cli("invite", "--hours", "soon").returncode == 2 and cli("forget").returncode == 2
+
+
+def test_cli_reset_prints_a_code_for_an_account_that_exists(client):
+    user = signup(client)
+    before = codes_stored(client)
+    failed(cli("reset", new_email()), "no account with the email")
+    failed(cli("reset", "not-an-email"), "not an email address")
+    assert codes_stored(client) == before
+
+    out = ran(cli("reset", user.email.upper(), "--url", "http://my-mac.local:8000"))
+    code = printed_code(out)
+    assert f"Reset code for {user.email!r}: {code}\n" in out and "\u2588" in out
+    link = f"askrelay://account?url=http%3A%2F%2Fmy-mac.local%3A8000&reset={code}&email={user.email.replace('@', '%40')}"
+    assert f"\n  {link}\n" in out
+    row = code_row(client, code)
+    assert row["kind"] == "reset" and row["email"] == user.email and 3600 - 120 < row["seconds_left"] <= 3600
+    password = new_password()
+    fresh = signed_in(reset(client, user.email, code, password))
+    assert fresh.id == user.id and me(client, user.token).status_code == 401
+    assert signed_in(login(client, user.email, password)).token == fresh.token
+    refused(reset(client, user.email, code, new_password()), 403, "code_invalid")  # once
+
+    ran(cli("disable", user.email))
+    before = codes_stored(client)
+    failed(cli("reset", user.email), "is disabled")  # a code that would open nothing is not made
+    assert codes_stored(client) == before
+
+
+def test_cli_list_shows_every_user_and_prints_no_name_raw(client, providers):
+    ada = signup(client, name="Ada O'Lovelace \"the first\"")  # a display name is printable (signup checks), quotes included
+    hostile = "pair-\x1b[2J\n" + uuid.uuid4().hex[:6]  # app.pair takes any name: an escape sequence, a new line
+    run(client, store.upsert_user, hostile)
+    nonce = fresh_nonce(client)
+    claims = make_claims("google", nonce)
+    google = signed_in(sign_in_with(client, "google", id_token(claims), nonce, invite_code=invite(client)), created=True)
+    off = signup(client)
+    ran(cli("disable", off.email))
+
+    out = ran(cli("list"))
+    lines = out.splitlines()
+    assert lines[-1] == f"{one(client, 'select count(*) as n from users')['n']} user(s)" and len(lines) == int(lines[-1].split()[0]) + 1
+    assert "\x1b" not in out and "scrypt$" not in out and all(line.isprintable() for line in lines)
+
+    def line_of(text: str) -> str:
+        found = [line for line in lines if text in line]
+        assert len(found) == 1, (text, found)
+        return found[0]
+
+    name = f"acct-{uuid.UUID(ada.id).hex[:8]}"
+    assert line_of(repr(name)).split("  ")[:5] == [repr(name), f"email={ada.email!r}", f"name={ada.account['name']!r}",
+                                                    "sign-in=password", "active"]
+    assert line_of(repr(hostile)).split("  ")[1:5] == ["email=-", "name=-", "sign-in=pairing token only", "active"]
+    assert "sign-in=google  active" in line_of(repr(google.email))
+    assert "sign-in=password  DISABLED" in line_of(repr(off.email))
+    assert re.fullmatch(r".*  since \d{4}-\d\d-\d\d", line_of(repr(name)))
+
+
+def test_cli_disable_and_enable(client):
+    user, bystander = signup(client), signup(client)
+    name = f"acct-{uuid.UUID(user.id).hex[:8]}"
+    assert me(client, user.token).status_code == 200
+    failed(cli("disable", new_email()), "no user with the email or the name")
+    failed(cli("enable", "nobody-" + uuid.uuid4().hex), "no user with the email or the name")
+
+    out = ran(cli("disable", f" {user.email.upper()} "))  # by email, typed loosely
+    assert out.startswith(f"disabled: {name!r} ({user.email!r}).") and "within 30 seconds" in out
+    row = one(client, "select token_version, revoked_at from users where id = %s", (user.id,))
+    assert row["token_version"] == 2 and row["revoked_at"] is not None
+    refused(login(client, user.email, new_password()), 401, "invalid_credentials")
+    refused(login(client, user.email, user.password), 403, "account_disabled")
+    assert me(client, user.token).status_code == 401
+    assert me(client, secret(config.make_token(uuid.UUID(user.id), 2))).status_code == 401  # nor the token of the new version
+    refused(reset(client, user.email, stored_code(client, "reset", email=user.email), new_password()), 403, "account_disabled")
+
+    out = ran(cli("enable", name))  # by the name `list` shows
+    assert out.startswith(f"enabled: {name!r} ({user.email!r}).")
+    back = signed_in(login(client, user.email, user.password))
+    assert back.id == user.id and back.token != user.token and me(client, back.token).status_code == 200
+    assert me(client, user.token).status_code == 401  # what it had before stays dead
+    assert me(client, bystander.token).json() == bystander.account
+
+    # A user made by app.pair, by its name. Its new token works at once, whatever this relay remembers.
+    paired = "pair-" + uuid.uuid4().hex[:8]
+    token = secret(ran(cli("--name", paired, "--print-token", module="app.pair")).strip())
+    assert me(client, token).status_code == 200
+    assert ran(cli("disable", paired)).startswith(f"disabled: {paired!r} (-).")
+    at, remembered = users._user_cache[uuid.UUID(token[:32])]
+    users._user_cache[uuid.UUID(token[:32])] = (at - users.USER_CACHE_S, remembered)  # 30 s later
+    assert me(client, token).status_code == 401
+    assert "app.pair" in ran(cli("enable", paired))
+    again = secret(ran(cli("--name", paired, "--print-token", module="app.pair")).strip())
+    assert again != token and me(client, again).status_code == 200 and me(client, token).status_code == 401
+
+
+def test_purge_deletes_the_codes_that_expired_more_than_a_day_ago(client):
+    user = signup(client)
+    kept_session = life(client, user.headers)
+    old = [stored_code(client, kind, email=user.email, ttl=-86400 - 60) for kind in ("invite", "reset")]
+    app_code = secret(uuid.uuid4().hex)
+    run(client, partial(store.insert_code, signin.hash_code(app_code), "app", -86400 - 60, user_id=uuid.UUID(user.id)))
+    used = invite(client)
+    signed_in(client.post(SIGNUP, json=signup_body(client, invite_code=used)), 201, created=True)
+    recent = [stored_code(client, "invite", ttl=-86400 + 60), stored_code(client, "reset", email=user.email, ttl=-1),
+              stored_code(client, "invite", ttl=3600), used]
+    old_count = one(client, "select count(*) as n from auth_codes where expires_at < now() - interval '1 day'")["n"]
+    assert old_count >= 3
+
+    assert f"deleted {old_count} expired code(s)" in ran(cli(module="app.purge"))
+    assert [code_row(client, code) for code in old] == [None, None]
+    assert one(client, "select count(*) as n from auth_codes where kind = 'app' and user_id = %s", (user.id,))["n"] == 0
+    assert all(code_row(client, code) for code in recent)  # expired less than a day ago, live, or used and not yet old
+    assert "deleted 0 expired code(s)" in ran(cli(module="app.purge"))
+    # one session, now: the codes are not its business
+    stale = stored_code(client, "invite", ttl=-2 * 86400)
+    out = ran(cli("--session", str(uuid.uuid4()), module="app.purge"))
+    assert "expired code" not in out and code_row(client, stale)
+    assert rows_left(client, user.id, kept_session)["sessions"] == 1 and photo_exists(client, kept_session.photo)
+
+
+# ---------------------------------------------------------------------------------- the log
+
+
+def test_the_log_of_the_whole_run_holds_none_of_the_secrets(client, providers):
+    # A run of its own, so this test means something alone too: every kind of secret goes through once.
+    user = signup(client)
+    refused(login(client, user.email, new_password()), 401, "invalid_credentials")
+    refused(reset(client, user.email, stored_code(client, "reset", email=new_email()), new_password()), 403, "code_invalid")
+    nonce = fresh_nonce(client)
+    refused(sign_in_with(client, "apple", id_token(make_claims("apple", nonce), key=OTHER_KEY), nonce), 401, "invalid_token")
+    google = signed_in(sign_in_with(client, "google", id_token(make_claims("google", nonce)), nonce,
+                                    invite_code=invite(client)), created=True)
+    signed_in(client.post(ROTATE, headers=google.headers))
+    assert delete_account(client, user.token, user.password).status_code == 204
+
+    text = "\n".join(LOG)
+    lines = [line for line in LOG if line.startswith("INFO relay.accounts auth route=")]
+    assert len(lines) >= 8 and len(SECRETS) >= 20
+    assert f"INFO relay.accounts auth route=email_signup status=201 user={user.id}" in LOG  # ids and statuses are there
+    assert "INFO relay.accounts auth route=email_login status=401 user=- code=invalid_credentials" in LOG
+    assert f"INFO relay.accounts auth route=delete status=204 user={user.id}" in LOG
+    kinds = {"email": user.email, "password": user.password, "nonce": nonce, "token": user.token,
+             "signature": user.token.split(".")[1]}
+    assert all(value in SECRETS for value in kinds.values())
+    assert any(CODE.fullmatch(value) for value in SECRETS) and any(value.startswith("eyJ") for value in SECRETS)
+    leaked = sorted(value for value in SECRETS if value and value in text)
+    assert leaked == [], f"{len(leaked)} secret(s) in the log"
+    assert "@example.org" not in text  # no email at all, known to this file or not
+
+    # The check itself: a secret that is logged is found.
+    canary = secret("canary-" + uuid.uuid4().hex)
+    logging.getLogger("relay.accounts").info("auth route=canary user=%s", canary)
+    assert [value for value in SECRETS if value in "\n".join(LOG)] == [canary]
+    SECRETS.discard(canary)
+    LOG.pop()

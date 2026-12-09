@@ -205,9 +205,17 @@ struct RelayClientTests {
                      .json(#"{"detail": [{"type": "missing", "loc": ["body", "name"], "msg": "Field required"}]}"#, status: 422),
                      .json("<html>Bad Gateway</html>", status: 502),
                      .status(500),
+                     // What an account route answers without a code: the front door while the Python relay
+                     // is down, FastAPI for a route it does not have, a crash (text/plain).
+                     .json(#"{"detail":"the Python relay does not answer at http://127.0.0.1:8001"}"#, status: 502),
+                     .json(#"{"detail":"Not Found"}"#, status: 404),
+                     .json(#"{"detail":"Method Not Allowed"}"#, status: 405),
+                     .json("Internal Server Error", status: 500),
                      .json(#"{"detail": "Slow down.", "code": ""}"#, status: 429, headers: ["Retry-After": "5"]),
                      .json(#"{"detail": "Slow down.", "code": 7}"#, status: 429))
         for expected in [RelayError.http(401, "missing or invalid token"), .http(422, ""), .http(502, ""), .http(500, ""),
+                         .http(502, "the Python relay does not answer at http://127.0.0.1:8001"), .http(404, "Not Found"),
+                         .http(405, "Method Not Allowed"), .http(500, ""),
                          .http(429, "Slow down."), .http(429, "Slow down.")] {
             await #expect(throws: expected) { try await client().me() }
         }

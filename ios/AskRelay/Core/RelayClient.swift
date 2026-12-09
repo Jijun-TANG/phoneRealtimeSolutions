@@ -50,6 +50,8 @@ struct RelayClient: Sendable {
 
     /// What a non-2xx reply becomes. The account routes answer `{"detail", "code"}` → `.api`;
     /// the others `{"detail"}` → `.http`, as before (FastAPI's own 422 has a list there: no text).
+    /// `code` is optional: the front door's 502, FastAPI's 404 / 405 and a text/plain 500 have
+    /// none, also on an account route. The status is always there (`RelayError.status`).
     static func refusal(_ http: HTTPURLResponse, body: Data) -> RelayError {
         let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
         let detail = object?["detail"] as? String ?? ""
@@ -195,6 +197,8 @@ struct RelayClient: Sendable {
     }
 
     /// The photo a question was read from (JPEG bytes).
+    /// ponytail: the first page of its ask only — the route has no page parameter. A question read
+    /// from page 2 shows page 1; the upgrade is `?page=N` on the relay and a page count in the ask.
     func questionImage(_ questionID: UUID) async throws -> Data {
         try await send(request("GET", "v1/questions/\(Self.path(questionID))/image"))
     }

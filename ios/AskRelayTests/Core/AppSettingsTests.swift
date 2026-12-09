@@ -25,7 +25,9 @@ struct AppSettingsTests {
         settings.deadline = 60
         settings.speakAnswers = true
         settings.explanationLanguage = .french
-        #expect(settings.setSubject("culture générale") && settings.setInstruction("Answer in one word."))
+        let subjectChanged = settings.setSubject("culture générale")
+        let instructionChanged = settings.setInstruction("Answer in one word.")
+        #expect(subjectChanged && instructionChanged)
         settings.save(to: defaults)
 
         let loaded = AppSettings(defaults: defaults)
@@ -61,41 +63,52 @@ struct AppSettingsTests {
         #expect(AppSettings.photoSizes == [1280, 1568, 2048])
     }
 
+    // `#expect` cannot call a mutating method: each result is bound first.
+
     @Test func aSubjectIsCommittedOnlyWhenItChanges() {
         var settings = AppSettings()
-        #expect(!settings.setSubject(""))  // nothing typed: nothing changes, no new session
-        #expect(!settings.setSubject("  \n "))
-        #expect(settings.setSubject(" histoire de France \n"))
-        #expect(settings.subject == "histoire de France")
-        #expect(!settings.setSubject("histoire de France"))
-        #expect(!settings.setSubject("  histoire de France  "))  // the same once trimmed
-        #expect(settings.setSubject("Histoire de France"))  // case counts: the model reads it
-        #expect(settings.setSubject("") && settings.subject.isEmpty)
+        let nothingTyped = settings.setSubject("")  // nothing changes, no new session
+        let onlySpaces = settings.setSubject("  \n ")
+        #expect(!nothingTyped && !onlySpaces)
+        let typed = settings.setSubject(" histoire de France \n")
+        #expect(typed && settings.subject == "histoire de France")
+        let same = settings.setSubject("histoire de France")
+        let sameOnceTrimmed = settings.setSubject("  histoire de France  ")
+        #expect(!same && !sameOnceTrimmed)
+        let otherCase = settings.setSubject("Histoire de France")  // case counts: the model reads it
+        #expect(otherCase && settings.subject == "Histoire de France")
+        let cleared = settings.setSubject("")
+        #expect(cleared && settings.subject.isEmpty)
     }
 
     @Test func aSubjectStaysInsideTheRelaysLimit() {
         // The relay refuses a session whose subject is longer than 200 characters, and counts code points.
         var settings = AppSettings()
-        #expect(settings.setSubject(String(repeating: "é", count: 250)))
-        #expect(settings.subject.unicodeScalars.count == 200)
-        #expect(!settings.setSubject(String(repeating: "é", count: 200)))  // the same 200: no change
-        #expect(settings.setSubject(String(repeating: "e\u{301}", count: 150)))
-        #expect(settings.subject.unicodeScalars.count == 200)
+        let tooLong = settings.setSubject(String(repeating: "é", count: 250))
+        #expect(tooLong && settings.subject.unicodeScalars.count == 200)
+        let sameTwoHundred = settings.setSubject(String(repeating: "é", count: 200))
+        #expect(!sameTwoHundred)
+        let combining = settings.setSubject(String(repeating: "e\u{301}", count: 150))
+        #expect(combining && settings.subject.unicodeScalars.count == 200)
         // Cut in the middle of "a b": the space that ends up last is trimmed again.
-        #expect(settings.setSubject(String(repeating: "x", count: 199) + " yz"))
-        #expect(settings.subject == String(repeating: "x", count: 199))
+        let cutAtASpace = settings.setSubject(String(repeating: "x", count: 199) + " yz")
+        #expect(cutAtASpace && settings.subject == String(repeating: "x", count: 199))
         #expect(AppSettings.subjectLimit == 200)
     }
 
     @Test func anInstructionIsCommittedOnlyWhenItChanges() {
         var settings = AppSettings()
-        #expect(!settings.setInstruction(" \n"))
-        #expect(settings.setInstruction(" Answer in one word. "))
-        #expect(settings.instruction == "Answer in one word." && !settings.setInstruction("Answer in one word."))
+        let onlySpaces = settings.setInstruction(" \n")
+        #expect(!onlySpaces)
+        let typed = settings.setInstruction(" Answer in one word. ")
+        #expect(typed && settings.instruction == "Answer in one word.")
+        let same = settings.setInstruction("Answer in one word.")
+        #expect(!same)
         #expect(settings.note == "Answer the question(s) in the photo. Answer in one word.")
-        #expect(settings.setInstruction(String(repeating: "w", count: 600)))
-        #expect(settings.instruction.count == 500 && AppSettings.instructionLimit == 500)
-        #expect(settings.setInstruction("") && settings.note == nil)
+        let tooLong = settings.setInstruction(String(repeating: "w", count: 600))
+        #expect(tooLong && settings.instruction.count == 500 && AppSettings.instructionLimit == 500)
+        let cleared = settings.setInstruction("")
+        #expect(cleared && settings.note == nil)
         settings.explanationLanguage = .english
         #expect(settings.note == "Answer the question(s) in the photo. Write the explanations in English.")
     }

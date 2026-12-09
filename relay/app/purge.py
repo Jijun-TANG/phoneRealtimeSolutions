@@ -1,6 +1,7 @@
-"""Retention: delete old sessions (rows cascade) and their photos in S3.
+"""Retention: delete old sessions (rows cascade) and their photos in S3, and old one-time codes.
 
-  uv run python -m app.purge                  sessions older than RETENTION_DAYS
+  uv run python -m app.purge                  sessions older than RETENTION_DAYS, and the invite,
+                                              reset and app codes that expired more than a day ago
   uv run python -m app.purge --session <uuid> one session, now
 """
 from __future__ import annotations
@@ -23,6 +24,8 @@ async def main() -> None:
         for session_id in targets:
             await store.delete_session(session_id)
         print(f"deleted {len(targets)} session(s)")
+        if not args.session:
+            print(f"deleted {await store.delete_expired_codes()} expired code(s)")
     finally:
         await store.stop()
 

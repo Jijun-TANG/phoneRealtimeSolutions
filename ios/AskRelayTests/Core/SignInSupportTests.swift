@@ -188,13 +188,6 @@ struct PasskeySignInTests {
         #expect(passkey.reply(from: url("askrelay://account?url=https://mac.tailnet.ts.net&code=\(code)")) == .invalid)
         #expect(passkey.reply(from: url("https://mac.tailnet.ts.net/auth?code=\(code)&state=\(testState)")) == .invalid)
     }
-
-    @Test func theAccountPageOpensSignedInWithAnAppCode() {
-        #expect(PasskeySignIn.accountPage(relay: url("https://mac.tailnet.ts.net/"), code: code)?.absoluteString
-            == "https://mac.tailnet.ts.net/#code=\(code)&return=app")
-        #expect(PasskeySignIn.accountPage(relay: url("http://my-mac.local:8000"), code: code)?.absoluteString
-            == "http://my-mac.local:8000/#code=\(code)&return=app")
-    }
 }
 
 struct SignInRulesTests {

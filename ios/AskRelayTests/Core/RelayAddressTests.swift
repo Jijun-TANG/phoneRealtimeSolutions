@@ -98,7 +98,8 @@ struct RelayAddressTests {
         #expect(!RelayAddress.same(try url("http://my-mac.local:8000"), try url("https://my-mac.local:8000")))
         #expect(!RelayAddress.same(try url("http://my-mac.local:8000"), try url("http://my-mac2.local:8000")))
         #expect(!RelayAddress.same(try url("http://relay.example.com"), try url("http://relay.example.com:8000")))
-        #expect(RelayAddress.same(try url("ftp://a"), try url("ftp://a")) && !RelayAddress.same(try url("ftp://a"), try url("ftp://b")))
+        #expect(RelayAddress.same(try url("ftp://a"), try url("ftp://a")))
+        #expect(!RelayAddress.same(try url("ftp://a"), try url("ftp://b")))
     }
 }
 

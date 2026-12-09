@@ -20,14 +20,19 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from starlette.background import BackgroundTask
 
 from . import config, signin, store, users
 from .users import User, current_user
 
 log = logging.getLogger("relay.accounts")
 MAX_BODY = 16 * 1024
-SWEEP_AFTER_S = 60.0  # after an account is deleted, its photo prefixes are emptied a second time
+# After an account is deleted its photo prefixes are emptied a second time. 150 s: the Rust relay
+# goes on accepting the deleted account's token for up to 30 s (its cached row), and an ask
+# accepted then, or already in flight, uploads its photo as late as 60 s + 30 s after it started.
+# ponytail: a relay restart inside those 150 s leaves such photos, and app.purge does not find
+# them because it walks session rows. A bucket-against-rows sweep in app.purge if that happens.
+SWEEP_AFTER_S = 150.0
+_sweeps: set[asyncio.Task] = set()  # the sweeps that wait: asyncio itself keeps no reference to a task
 
 
 class Refused(Exception):
@@ -86,13 +91,15 @@ async def _body(request: Request) -> bytes:
 
 
 def _fields(request: Request, body: bytes, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
-    """The body as the route's text fields. An optional field that is missing or null is None."""
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+    """The body as the route's text fields. An optional field that is missing or null is None.
+    An empty body means {} and needs no Content-Type: the page posts nothing to the routes that
+    read no field, and through the Rust relay such a request arrives without either header."""
+    if body and request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise Refused(415, "unsupported_media_type", "Send the request body as application/json.")
-    wanted = ", ".join(required) + (f" (optional: {', '.join(optional)})" if optional else "")
+    wanted = ", ".join((*required, *(f"{name} (optional)" for name in optional)))
     invalid = Refused(422, "invalid_request", f"Send a JSON object with these text fields: {wanted}.")
     try:
-        data = json.loads(body)
+        data = json.loads(body or b"{}")
     except (ValueError, RecursionError):
         raise invalid from None
     if not isinstance(data, dict):
@@ -236,7 +243,7 @@ async def auth_config() -> dict:
 @router.post("/v1/auth/challenge")
 async def challenge(request: Request) -> dict:
     """The nonce of one Apple or Google sign-in. Stateless: issuing one stores nothing."""
-    await _body(request)
+    await _body(request)  # no field is read: whatever came is not looked at, only its size
     return {"nonce": signin.new_challenge("signin"), "expires_in": signin.CHALLENGE_TTL_S}
 
 
@@ -414,14 +421,19 @@ async def _sweep_later(sessions: list[UUID]) -> None:
 
 @router.post("/v1/me/delete")
 async def delete(request: Request, user: User = Depends(_caller)) -> Response:
-    body = await _body(request)
-    fields = _fields(request, body, (), ("current_password",)) if body else {}
+    fields = _fields(request, await _body(request), (), ("current_password",))
     row = await _account(user.id)
     if row["password_hash"] is not None:
-        await check_current_password(user.id, row["password_hash"], fields.get("current_password"))
+        await check_current_password(user.id, row["password_hash"], fields["current_password"])
     sessions = await store.delete_user(user.id)  # the row first: from here on no token and no new session
     users.forget(user.id)
     await _delete_photos(sessions)
-    # ponytail: photos that neither sweep could delete (the photo store down for a minute) stay
+    # ponytail: photos that neither sweep could delete (the photo store down all that time) stay
     # behind with no row pointing at them. A bucket-against-rows sweep in app.purge if that happens.
-    return Response(status_code=204, background=BackgroundTask(_sweep_later, sessions) if sessions else None)
+    if sessions:
+        # A task of its own, not the response's background task: uvicorn waits for those on Ctrl-C
+        # (measured: the relay would not stop for up to 150 s after a deletion).
+        sweep = asyncio.create_task(_sweep_later(sessions))
+        _sweeps.add(sweep)
+        sweep.add_done_callback(_sweeps.discard)
+    return Response(status_code=204)

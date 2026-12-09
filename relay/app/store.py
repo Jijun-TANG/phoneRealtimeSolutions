@@ -294,9 +294,11 @@ async def get_session(session_id: UUID, user_id: UUID) -> dict | None:
 
 
 async def list_sessions(user_id: UUID, limit: int = 50) -> list[dict]:
+    """The user's history: the sessions with at least one ask, newest first. The app opens a
+    session at every launch; one that was opened and never used is not history."""
     return await _all(
         "select id, device_label, subject, started_at, ended_at, asks, questions, inside_deadline, "
-        "p50_ttfa_ms, p50_overhead_ms, cost_usd from session_summary where user_id = %s "
+        "p50_ttfa_ms, p50_overhead_ms, cost_usd from session_summary where user_id = %s and asks > 0 "
         "order by started_at desc limit %s",
         (user_id, limit),
     )
