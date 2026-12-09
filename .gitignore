@@ -9,6 +9,8 @@ DerivedData/
 build/
 xcuserdata/
 *.xcuserstate
+.build/
+.swiftpm/
 
 # Rust build output
 target/

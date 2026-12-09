@@ -1,0 +1,64 @@
+//  WireTests.swift — the wire types as Relay mode builds them. ios/AskRelay/Relay is compiled by
+//  Xcode only, so its expressions are spelled here the way RelayCore.swift, LLMClient.swift and
+//  RelayModeTests.swift spell them: a change to Wire.swift that would break Relay mode stops
+//  compiling here first.
+
+import Foundation
+import Testing
+@testable import AskRelay
+
+struct WireTests {
+    @Test func relayModeStillBuildsEveryWireValueTheSameWay() throws {
+        let askID = UUID(), session = UUID(), deadline = 10, totalMs = 5200
+        let ttfaMs: Int? = 2900
+
+        // RelayCore.swift: health, a new session, the events of an ask.
+        let health = Health(ok: true, name: "iPad", kind: "ipad")
+        let info = SessionInfo(sessionId: session, provider: "anthropic", deadlines: [5, 10, 30, 60],
+                               defaultDeadlineS: 10, profiles: ["10": "claude-opus-5-5@low"])
+        let accepted = AcceptedPayload(askId: askID, deadlineS: Double(deadline), model: "claude-opus-5-5")
+
+        // LLMClient.swift: what the model's reply becomes.
+        let quick = QuickAnswer(index: 1, answer: "B", confidence: 0.9)
+        let question = Question(
+            id: UUID(), index: 1, kind: "mcq", lang: "fr", questionText: "Quelle est la capitale de l'Australie ?",
+            choices: [
+                Choice(label: "A", text: "Sydney", keyError: "plus grande ville, pas la capitale"),
+                Choice(label: "B", text: "Canberra", keyError: ""),
+            ],
+            answer: "B", answerText: "Canberra", accepted: [],
+            explanation: "Canberra est la capitale fédérale de l'Australie depuis 1913.", confidence: 0.9)
+        let questions = [question]
+
+        // RelayCore.swift again: the answer, the review, the result and what is kept of it.
+        let answers = questions.map { QuickAnswer(index: $0.index, answer: $0.answer, confidence: $0.confidence) }
+        let answer = AnswerPayload(answers: answers, ttfaMs: totalMs, late: totalMs > deadline * 1000)
+        let review = ReviewPayload(questions: questions, issues: [])
+        var result = AskResult(askId: askID, status: "answered", deadlineS: Double(deadline), ttfaMs: ttfaMs, totalMs: totalMs,
+                               overheadMs: 3, model: "claude-opus-5-5", issues: [], questions: nil)
+        result.questions = questions
+        let replayed = AcceptedPayload(askId: askID, deadlineS: result.deadlineS ?? 10, model: result.model)
+        let late = AnswerPayload(answers: answers, ttfaMs: result.ttfaMs, late: result.status == "late")
+        struct SessionRef: Encodable { let id: UUID }
+        struct Body: Encodable { let session: SessionRef; let asks: [AskResult] }
+        let history = Body(session: SessionRef(id: session), asks: [result])
+
+        // What it sends is the contract, snake_case, and the phone's side reads it back.
+        func sent(_ value: some Encodable) throws -> String { String(decoding: try Wire.encoder.encode(value), as: UTF8.self) }
+        #expect(try sent(health).contains(#""ok":true"#))
+        #expect(try Wire.decoder.decode(SessionInfo.self, from: Data(try sent(info).utf8)).sessionId == session)
+        #expect(try sent(info).contains(#""default_deadline_s":10"#) && sent(accepted).contains(#""ask_id""#))
+        #expect(try sent(answer).contains(#""ttfa_ms":5200"#) && sent(late).contains(#""late":false"#))
+        #expect(try sent(review).contains(#""question_text""#) && sent(replayed).contains(#""deadline_s":10"#))
+        #expect(try Wire.decoder.decode(SessionDetail.self, from: Data(try sent(history).utf8)).asks.first?.questions == questions)
+        #expect(answers == [quick])
+
+        // LLMClient.swift throws it, RelayCore.swift shows it.
+        let error: any Error = RelayError.badResponse
+        #expect(error.localizedDescription == "The relay sent something unexpected.")
+
+        // RelayModeTests.swift
+        let body = multipartBody(boundary: "B", images: [Data([0xFF, 0xD8]), Data([0xFF, 0xD8])], fields: ["deadline_s": "30"])
+        #expect(String(decoding: body, as: UTF8.self).hasPrefix("--B\r\nContent-Disposition: form-data; name=\"deadline_s\"\r\n\r\n30\r\n"))
+    }
+}

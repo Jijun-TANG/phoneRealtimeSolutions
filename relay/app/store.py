@@ -7,7 +7,7 @@ import logging
 import math
 import re
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import boto3
 import psycopg
@@ -105,6 +105,174 @@ async def revoke_user(name: str) -> dict | None:
         "update users set token_version = token_version + 1 where name = %s returning id, name, token_version",
         (name,),
     )
+
+
+# ------------------------------------------------------------------------------ accounts
+
+_ACCOUNT_COLUMNS = (
+    "u.id, u.name, u.email, u.display_name, u.password_hash, u.token_version, u.revoked_at, u.created_at, "
+    "array(select i.provider from identities i where i.user_id = u.id) as providers"
+)
+# ONE statement: of two requests that bring the same code, exactly one gets a row back.
+_CONSUME_CODE = (
+    "update auth_codes set used_at = now() where code_hash = %s and kind = %s and used_at is null "
+    "and expires_at > now() returning email, user_id, challenge"
+)
+
+
+async def account(*, user_id: UUID | None = None, email: str | None = None,
+                  identity: tuple[str, str] | None = None) -> dict | None:
+    """A user as the account routes need it, found by id, by email or by (provider, subject):
+    the row, its providers and its passkeys. It holds the password hash: never pass it on."""
+    if identity is not None:
+        where, params = "u.id = (select user_id from identities where provider = %s and subject = %s)", identity
+    elif email is not None:
+        where, params = "u.email = %s", (email,)
+    else:
+        where, params = "u.id = %s", (user_id,)
+    async with pool.connection() as conn:
+        cur = await conn.execute(f"select {_ACCOUNT_COLUMNS} from users u where {where}", params)
+        row = await cur.fetchone()
+        if row is not None:
+            cur = await conn.execute(
+                "select credential_id, name, created_at, last_used_at from passkeys where user_id = %s "
+                "order by created_at, credential_id", (row["id"],))
+            row["passkeys"] = await cur.fetchall()
+    return row
+
+
+async def list_users() -> list[dict]:
+    """Every user, oldest first: accounts and the users made by app.pair. For the command line."""
+    return await _all(
+        f"select {_ACCOUNT_COLUMNS}, (select count(*) from passkeys p where p.user_id = u.id) as passkeys "
+        "from users u order by u.created_at, u.name")
+
+
+async def insert_code(code_hash: str, kind: str, ttl_s: float, *, email: str | None = None,
+                      user_id: UUID | None = None, challenge: str | None = None) -> None:
+    """A one-time code, stored hashed. kind: invite | reset | app."""
+    await _run(
+        "insert into auth_codes (code_hash, kind, email, user_id, challenge, expires_at) "
+        "values (%s, %s, %s, %s, %s, now() + make_interval(secs => %s))",
+        (code_hash, kind, email, user_id, challenge, float(ttl_s)),
+    )
+
+
+async def find_code(code_hash: str, kind: str) -> dict | None:
+    """Look at an unused, unexpired code without consuming it: the cheap check before a password is hashed."""
+    return await _one(
+        "select email from auth_codes where code_hash = %s and kind = %s and used_at is null and expires_at > now()",
+        (code_hash, kind),
+    )
+
+
+async def create_account(*, email: str | None, display_name: str | None, password_hash: str | None,
+                         invite_hash: str, identity: tuple[str, str] | None = None) -> UUID | str:
+    """One transaction: the invite is consumed and the account written, or neither, so a signup
+    that fails does not burn the invite. Returns the new user's id, or what refused it: 'invite'
+    (used, expired, or bound to another email), 'email' (in use), 'identity' (it has an account)."""
+    user_id, refused = uuid4(), ""
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            code = await (await conn.execute(_CONSUME_CODE, (invite_hash, "invite"))).fetchone()
+            if code is None or code["email"] not in (None, email):
+                refused = "invite"
+            # users.name is what both relays log, so never the email. ponytail: 8 hex of the id;
+            # two accounts sharing them is a unique violation (a 500, nothing written): retry with
+            # a new id if a relay ever holds enough accounts to see one.
+            # "on conflict do nothing", here and below: no unique-violation text with an email in the logs.
+            elif not await (await conn.execute(
+                    "insert into users (id, name, email, display_name, password_hash) values (%s, %s, %s, %s, %s) "
+                    "on conflict (email) where email is not null do nothing returning id",
+                    (user_id, f"acct-{user_id.hex[:8]}", email, display_name, password_hash))).fetchone():
+                refused = "email"
+            elif identity is not None and not await (await conn.execute(
+                    "insert into identities (provider, subject, user_id) values (%s, %s, %s) "
+                    "on conflict do nothing returning user_id", (*identity, user_id))).fetchone():
+                refused = "identity"
+            if refused:
+                raise psycopg.Rollback
+    return refused or user_id
+
+
+async def reset_password(code_hash: str, email: str, password_hash: str) -> UUID | str:
+    """One transaction: the reset code is consumed, the password set, and every token and every
+    other reset code of this email dies, or nothing changes. Returns the user's id, or what
+    refused it: 'code' (used, expired, for another email, or the account is gone) | 'disabled'."""
+    refused, user = "", None
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            code = await (await conn.execute(_CONSUME_CODE, (code_hash, "reset"))).fetchone()
+            if code is not None and code["email"] == email:
+                user = await (await conn.execute(
+                    "update users set password_hash = %s, token_version = token_version + 1 where email = %s "
+                    "returning id, revoked_at", (password_hash, email))).fetchone()
+            if user is None:
+                refused = "code"
+            elif user["revoked_at"] is not None:
+                refused = "disabled"
+            else:
+                await conn.execute(
+                    "update auth_codes set used_at = now() where kind = 'reset' and email = %s and used_at is null",
+                    (email,))
+            if refused:
+                raise psycopg.Rollback
+    return refused or user["id"]
+
+
+async def set_password(user_id: UUID, old_hash: str, new_hash: str, *, bump: bool) -> bool:
+    """Replace a password hash, only if it still is the one that was just checked (False: it is
+    not). bump: every token of the user dies with the old password."""
+    row = await _one(
+        "update users set password_hash = %s, token_version = token_version + %s "
+        "where id = %s and password_hash = %s returning id",
+        (new_hash, int(bump), user_id, old_hash),
+    )
+    return row is not None
+
+
+async def bump_token_version(user_id: UUID) -> None:
+    """Every token of this user dies. users.forget(user_id) makes that true at once on this relay."""
+    await _run("update users set token_version = token_version + 1 where id = %s", (user_id,))
+
+
+async def rename_account(user_id: UUID, display_name: str) -> None:
+    await _run("update users set display_name = %s where id = %s", (display_name, user_id))
+
+
+async def set_disabled(email: str | None, name: str, disabled: bool) -> dict | None:
+    """Disable (sign-in refused, every token dead) or enable the user with this email, else the
+    one with this name. None: there is no such user."""
+    return await _one(
+        "update users set revoked_at = case when %(off)s then now() end, "
+        "  token_version = token_version + %(off)s::int "
+        "where id = coalesce((select id from users where email = %(email)s), (select id from users where name = %(name)s)) "
+        "returning id, name, email",
+        {"off": disabled, "email": email, "name": name},
+    )
+
+
+async def delete_user(user_id: UUID) -> list[UUID]:
+    """Delete a user. Sessions, asks, questions, attempts, identities, passkeys and app codes go
+    with the row. Returns the ids of its sessions: their photos are still in S3 (delete_photos)."""
+    async with pool.connection() as conn, conn.transaction():
+        # The row lock: no session of this user can be created between the list and the delete.
+        await conn.execute("select 1 from users where id = %s for update", (user_id,))
+        cur = await conn.execute("select id from sessions where user_id = %s", (user_id,))
+        sessions = [row["id"] for row in await cur.fetchall()]
+        # Reset codes hang on the email, not on the row: one that outlived the account would
+        # open the next account made with the same address.
+        await conn.execute(
+            "delete from auth_codes where kind = 'reset' and email = (select email from users where id = %s)", (user_id,))
+        await conn.execute("delete from users where id = %s", (user_id,))
+    return sessions
+
+
+async def delete_expired_codes() -> int:
+    """Retention: one-time codes that expired more than a day ago."""
+    async with pool.connection() as conn:
+        cur = await conn.execute("delete from auth_codes where expires_at < now() - interval '1 day'")
+        return cur.rowcount
 
 
 # ------------------------------------------------------------------------------ sessions
@@ -308,7 +476,12 @@ async def sessions_older_than(days: int) -> list[UUID]:
 
 async def delete_session(session_id: UUID) -> None:
     await _run("delete from sessions where id = %s", (session_id,))  # asks, questions, attempts cascade
-    await asyncio.to_thread(delete_prefix, f"sessions/{session_id}/")
+    await delete_photos([session_id])
+
+
+async def delete_photos(session_ids: list[UUID]) -> None:
+    for session_id in session_ids:
+        await asyncio.to_thread(delete_prefix, f"sessions/{session_id}/")
 
 
 # ------------------------------------------------------------------------- S3 photo store

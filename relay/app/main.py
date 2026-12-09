@@ -1,15 +1,16 @@
-"""AskRelay relay: routes, auth, and the ask stream. See docs/BUILD_PLAN.md §4.3 and §6."""
+"""AskRelay relay: routes and the ask stream. See docs/BUILD_PLAN.md §4.3 and §6.
+
+The token check is in users.py, sign-in and the account routes are in accounts.py.
+"""
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import logging
 import re
 import time
 import unicodedata
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -17,7 +18,8 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import config, llm, store
+from . import accounts, config, llm, store
+from .users import User, _user_cache, current_user  # noqa: F401  (_user_cache: the tests clear it here)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("relay")
@@ -79,47 +81,7 @@ class Arrival:
 
 
 app.add_middleware(Arrival)
-
-# ----------------------------------------------------------------------------------- auth
-
-
-@dataclass(frozen=True)
-class User:
-    id: UUID
-    name: str
-
-
-_user_cache: dict[UUID, tuple[float, dict | None]] = {}
-USER_CACHE_S = 30.0
-
-
-async def _user_row(user_id: UUID) -> dict | None:
-    hit = _user_cache.get(user_id)
-    if hit and time.monotonic() - hit[0] < USER_CACHE_S:
-        return hit[1]
-    row = await store.get_user(user_id)
-    _user_cache[user_id] = (time.monotonic(), row)
-    return row
-
-
-async def current_user(authorization: str | None = Header(None)) -> User:
-    """Verify the signed token. Fails closed: anything unexpected is a 401."""
-    denied = HTTPException(status_code=401, detail="missing or invalid token")
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise denied
-    uid_hex, _, signature = authorization[7:].strip().partition(".")
-    try:
-        user_id = UUID(hex=uid_hex)
-    except ValueError:
-        raise denied from None
-    row = await _user_row(user_id)
-    if row is None or row["revoked_at"] is not None:
-        raise denied
-    expected = config.make_token(user_id, row["token_version"]).partition(".")[2]
-    if not hmac.compare_digest(signature, expected):
-        raise denied
-    return User(user_id, row["name"])
-
+app.include_router(accounts.router)  # sign-in and the account itself: /v1/auth/*, /v1/me
 
 # -------------------------------------------------------------------------------- flights
 

@@ -1,0 +1,203 @@
+//  RelayAddress.swift — where a relay is: what the user typed, and the askrelay:// links a relay
+//  hands out. Everything is read by hand, the same way on every platform, and nothing is half
+//  accepted: a field that is missing or malformed makes the whole address or link nil.
+
+import Foundation
+
+enum RelayAddress {
+    /// The port the Mac relay listens on: what plain `http` means when no port was typed.
+    static let relayPort = 8000
+
+    /// What the user typed ("my-mac.local", "192.168.1.20:8010", "https://mac.tailnet.ts.net/")
+    /// → the relay's base URL. With no scheme: `http` for an IP address, a single-label name or a
+    /// `.local` name (the hosts iOS lets an app reach without TLS), `https` for every other name.
+    static func typed(_ text: String) -> URL? {
+        guard var parts = parse(text) else { return nil }
+        let scheme = parts.scheme ?? (parts.isLocal ? "http" : "https")
+        if scheme == "http", parts.port == nil { parts.port = relayPort }
+        return url(scheme: scheme, parts)
+    }
+
+    /// The `url` of a link made by a relay. It says `http` or `https` itself and is taken as it is:
+    /// no port is guessed.
+    static func linked(_ text: String) -> URL? {
+        guard let parts = parse(text), let scheme = parts.scheme else { return nil }
+        return url(scheme: scheme, parts)
+    }
+
+    /// The host of a base URL, for showing ("Sign in to my-mac.local?").
+    static func host(of url: URL) -> String? {
+        parse(url.absoluteString)?.host
+    }
+
+    /// Whether two base URLs reach the same relay. A relay paired by an earlier version of the app
+    /// was stored as its link spelled it ("http://Johns-Mac.local:8000"): compared without case,
+    /// with default ports left out.
+    static func same(_ a: URL, _ b: URL) -> Bool {
+        if a == b { return true }
+        guard let first = linked(a.absoluteString), let second = linked(b.absoluteString) else { return false }
+        return first == second
+    }
+
+    // MARK: Reading
+
+    private struct Parts {
+        var scheme: String?  // "http" | "https", nil when none was written
+        var host: String  // lower case; an IPv6 address keeps its brackets
+        var port: Int?
+        var isLocal: Bool  // an IP address, a single-label name, a .local name
+    }
+
+    /// `[scheme://]host[:port]`; a path, query or fragment after it is dropped (a pasted practice
+    /// link ends in `#t=<token>`: it must not travel further). `user:password@` is refused.
+    private static func parse(_ text: String) -> Parts? {
+        var rest = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        var scheme: String?
+        if let separator = rest.range(of: "://"), rest[..<separator.lowerBound].allSatisfy({ $0.isASCII && $0.isLetter }) {
+            scheme = rest[..<separator.lowerBound].lowercased()
+            rest = rest[separator.upperBound...]
+            guard scheme == "http" || scheme == "https" else { return nil }
+        }
+        let authority = rest.prefix { !"/?#".contains($0) }
+        guard !authority.contains("@") else { return nil }
+
+        var host = authority, portText: Substring?
+        if authority.hasPrefix("[") {  // an IPv6 address
+            guard let close = authority.firstIndex(of: "]") else { return nil }
+            host = authority[...close]
+            let after = authority[authority.index(after: close)...]
+            guard after.isEmpty || after.hasPrefix(":") else { return nil }
+            portText = after.isEmpty ? nil : after.dropFirst()
+        } else if let colon = authority.lastIndex(of: ":") {
+            host = authority[..<colon]
+            portText = authority[authority.index(after: colon)...]
+        }
+        var port: Int?
+        if let portText {
+            guard (1...5).contains(portText.count), portText.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let number = Int(portText), (1...65535).contains(number) else { return nil }
+            port = number
+        }
+
+        let name = host.lowercased()
+        if name.hasPrefix("[") {
+            let address = name.dropFirst().dropLast()
+            guard address.contains(":"), address.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == ":" || $0 == ".") }) else { return nil }
+            return Parts(scheme: scheme, host: name, port: port, isLocal: true)
+        }
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard name.count <= 253, labels.allSatisfy({ label in
+            (1...63).contains(label.count) && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        }) else { return nil }
+        let isIPv4 = labels.count == 4 && labels.allSatisfy { label in label.allSatisfy(\.isNumber) && Int(label).map { $0 <= 255 } == true }
+        return Parts(scheme: scheme, host: name, port: port, isLocal: isIPv4 || labels.count == 1 || name.hasSuffix(".local"))
+    }
+
+    private static func url(scheme: String, _ parts: Parts) -> URL? {
+        let isDefault = (scheme == "http" && parts.port == 80) || (scheme == "https" && parts.port == 443)
+        return URL(string: "\(scheme)://\(parts.host)" + (parts.port.flatMap { isDefault ? nil : ":\($0)" } ?? ""))
+    }
+}
+
+// MARK: - Links
+
+/// A link a relay hands out, or the web sign-in sheet coming back. Never logged: most carry a secret.
+enum RelayLink: Equatable, Sendable {
+    /// `askrelay://pair?url=…&token=…&name=…&kind=mac|ipad|iphone`: a relay and a token for it
+    /// (`app.pair` on the Mac, the QR of Relay mode).
+    case pair(url: URL, token: String, name: String, kind: String)
+    /// `askrelay://account?url=…&invite=<code>`: create an account with this invite code.
+    case invite(url: URL, code: String)
+    /// `askrelay://account?url=…&reset=<code>&email=<email>`: choose a new password.
+    case reset(url: URL, code: String, email: String)
+    /// `askrelay://account?url=…&code=<app code>`: sign in as the account whose page showed the QR.
+    case appCode(url: URL, code: String)
+    /// `askrelay://auth?code=…&state=…`: the relay's sign-in page is done (see `PasskeySignIn`).
+    case authCode(code: String, state: String)
+    /// `askrelay://auth?done=1`: the relay's account page was closed.
+    case authDone
+
+    init?(_ url: URL) {
+        let text = url.absoluteString
+        guard text.lowercased().hasPrefix("askrelay://"), let fields = queryFields(of: text) else { return nil }
+        let kind = text.dropFirst("askrelay://".count).prefix { !"/?#".contains($0) }.lowercased()
+        func code(_ name: String, _ lengths: ClosedRange<Int>) -> String? {
+            // The alphabets of every code the relay makes: Crockford base32 with a dash, base64url.
+            fields[name].flatMap { value in
+                lengths.contains(value.count) && value.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+                    ? value : nil
+            }
+        }
+        switch kind {
+        case "pair":
+            guard let base = fields["url"].flatMap(RelayAddress.linked), let host = RelayAddress.host(of: base),
+                  let token = fields["token"], (32...512).contains(token.count),
+                  token.unicodeScalars.allSatisfy({ (0x21...0x7e).contains($0.value) }) else { return nil }
+            var name = host, relayKind = "mac"
+            if let given = fields["name"] {
+                guard let checked = SignInRules.name(given) else { return nil }
+                name = checked
+            }
+            if let given = fields["kind"] {
+                guard ["mac", "ipad", "iphone"].contains(given) else { return nil }
+                relayKind = given
+            }
+            self = .pair(url: base, token: token, name: name, kind: relayKind)
+        case "account":
+            guard let base = fields["url"].flatMap(RelayAddress.linked),
+                  ["invite", "reset", "code"].filter({ fields[$0] != nil }).count == 1 else { return nil }
+            if fields["invite"] != nil, let invite = code("invite", 4...32) {
+                self = .invite(url: base, code: invite)
+            } else if fields["reset"] != nil, let reset = code("reset", 4...32), let email = fields["email"].flatMap(SignInRules.email) {
+                self = .reset(url: base, code: reset, email: email)
+            } else if fields["code"] != nil, let appCode = code("code", 16...128) {
+                self = .appCode(url: base, code: appCode)
+            } else {
+                return nil
+            }
+        case "auth":
+            if fields["done"] == "1", fields["code"] == nil, fields["state"] == nil {
+                self = .authDone
+            } else if fields["done"] == nil, let authCode = code("code", 16...128), let state = code("state", 16...128) {
+                self = .authCode(code: authCode, state: state)
+            } else {
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    /// The relay the link is about. The two `auth` forms name none: they answer the relay that opened the sheet.
+    var relayURL: URL? {
+        switch self {
+        case .pair(let url, _, _, _), .invite(let url, _), .reset(let url, _, _), .appCode(let url, _): url
+        case .authCode, .authDone: nil
+        }
+    }
+}
+
+// MARK: - Queries
+
+/// The `name=value` pairs after the first `?` of a URL, percent-decoded. nil when a name comes
+/// twice or a value is not valid percent-encoding: a link is all right or it is no link.
+func queryFields(of urlText: String) -> [String: String]? {
+    guard let mark = urlText.firstIndex(of: "?") else { return [:] }
+    let query = urlText[urlText.index(after: mark)...].prefix { $0 != "#" }
+    var fields: [String: String] = [:]
+    for pair in query.split(separator: "&") {
+        let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let name = parts[0].removingPercentEncoding, !name.isEmpty, fields[name] == nil,
+              let value = parts.count == 2 ? parts[1].removingPercentEncoding : "" else { return nil }
+        fields[name] = value
+    }
+    return fields
+}
+
+/// `name=value&…` with everything but RFC 3986's unreserved characters percent-encoded: right for a
+/// URL query and for a form body. (`URLComponents` leaves "+" alone, and a server reads it as a space.)
+func formEncoded(_ fields: [(String, String)]) -> String {
+    let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    func encoded(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "" }
+    return fields.map { "\(encoded($0.0))=\(encoded($0.1))" }.joined(separator: "&")
+}

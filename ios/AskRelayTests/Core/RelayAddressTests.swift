@@ -1,0 +1,262 @@
+//  RelayAddressTests.swift — what the user typed → the relay's base URL, and the askrelay:// links:
+//  every form a relay hands out, and nothing that is only half right.
+
+import Foundation
+import Testing
+@testable import AskRelay
+
+struct RelayAddressTests {
+    @Test(arguments: [
+        // No scheme typed: http on the hosts iOS lets an app reach without TLS, with the relay's port.
+        ("my-mac.local", "http://my-mac.local:8000"),
+        ("My-Mac.LOCAL", "http://my-mac.local:8000"),
+        ("  my-mac.local \n", "http://my-mac.local:8000"),
+        ("macmini", "http://macmini:8000"),
+        ("localhost", "http://localhost:8000"),
+        ("192.168.1.20", "http://192.168.1.20:8000"),
+        ("192.168.1.20:8010", "http://192.168.1.20:8010"),
+        ("my-mac.local:80", "http://my-mac.local"),
+        ("[fe80::1]", "http://[fe80::1]:8000"),
+        ("[::1]:8001", "http://[::1]:8001"),
+        // Every other name: https, and no port is guessed.
+        ("mac.tailnet.ts.net", "https://mac.tailnet.ts.net"),
+        ("relay.example.com:8443", "https://relay.example.com:8443"),
+        ("300.1.1.1", "https://300.1.1.1"),  // not an IP address: a name like any other
+        // A scheme that was typed is kept. Plain http without a port is the relay's port.
+        ("https://mac.tailnet.ts.net", "https://mac.tailnet.ts.net"),
+        ("HTTPS://Mac.Tailnet.TS.net/", "https://mac.tailnet.ts.net"),
+        ("https://mac.tailnet.ts.net:443", "https://mac.tailnet.ts.net"),
+        ("https://my-mac.local", "https://my-mac.local"),
+        ("http://mac.tailnet.ts.net", "http://mac.tailnet.ts.net:8000"),
+        ("http://192.168.1.20:8000", "http://192.168.1.20:8000"),
+        // A pasted practice link ends in "#t=<token>": only the address is kept.
+        ("http://localhost:8000/#t=5f0c1e6a9b7d4c3e8a2f1b0c9d8e7f6a.9f86d081", "http://localhost:8000"),
+        ("https://relay.example.com/practice?lang=fr#t=secret", "https://relay.example.com"),
+        ("my-mac.local/web", "http://my-mac.local:8000"),
+    ])
+    func typedTextBecomesABaseURL(text: String, expected: String) {
+        #expect(RelayAddress.typed(text)?.absoluteString == expected)
+    }
+
+    @Test(arguments: [
+        "", "   ", "http://", "https:///path", "://my-mac.local",
+        "user:password@my-mac.local", "http://user:password@my-mac.local:8000", "http://user@my-mac.local",
+        "ftp://my-mac.local", "askrelay://pair?url=http://my-mac.local:8000", "file:///etc/hosts", "javascript://x",
+        "my-mac.local:0", "my-mac.local:65536", "my-mac.local:123456", "my-mac.local:80a", "my-mac.local:", "my-mac.local:-1",
+        "http://my-mac.local:8000:9000", "fe80::1", "[fe80::1", "[fe80::1]8000", "[]", "[zz::1]", "[1234]", "[fe80::1%en0]",
+        "my mac.local", "my-mac..local", ".local", "my-mac.local.", "exa$mple.com", "caf\u{e9}.local", "mac\u{200b}.local",
+        "http:/my-mac.local", "http:my-mac.local", "a\\b",
+    ])
+    func whatIsNotAnAddressIsRefused(text: String) {
+        #expect(RelayAddress.typed(text) == nil)
+        #expect(RelayAddress.linked(text) == nil)
+    }
+
+    @Test func aNameIsCheckedLabelByLabel() {
+        let label = String(repeating: "a", count: 63)
+        #expect(RelayAddress.typed(label + ".local") != nil)
+        #expect(RelayAddress.typed(label + "a.local") == nil)
+        let long = Array(repeating: label, count: 3).joined(separator: ".") + "." + String(repeating: "b", count: 61)  // 253
+        #expect(long.count == 253 && RelayAddress.typed(long) != nil)
+        #expect(RelayAddress.typed(long + "b") == nil)
+        #expect(RelayAddress.typed("my_mac-2.local")?.absoluteString == "http://my_mac-2.local:8000")
+    }
+
+    @Test(arguments: [
+        ("http://Johns-Mac.local:8000", "http://johns-mac.local:8000"),
+        ("http://192.168.1.5:8080", "http://192.168.1.5:8080"),
+        ("https://mac.tailnet.ts.net", "https://mac.tailnet.ts.net"),
+        ("https://mac.tailnet.ts.net:443/", "https://mac.tailnet.ts.net"),
+        ("http://relay.example.com", "http://relay.example.com"),  // as written: no port is guessed for a link
+        ("http://relay.example.com:80", "http://relay.example.com"),
+        ("http://localhost:8000/#t=secret", "http://localhost:8000"),
+    ])
+    func aLinkedAddressIsTakenAsWritten(text: String, expected: String) {
+        #expect(RelayAddress.linked(text)?.absoluteString == expected)
+    }
+
+    @Test func aLinkedAddressMustSayItsScheme() {
+        #expect(RelayAddress.linked("my-mac.local:8000") == nil)
+        #expect(RelayAddress.linked("192.168.1.5") == nil)
+    }
+
+    @Test func theHostIsWhatTheUserIsShown() throws {
+        #expect(RelayAddress.host(of: try #require(URL(string: "http://my-mac.local:8000"))) == "my-mac.local")
+        #expect(RelayAddress.host(of: try #require(URL(string: "https://MAC.Example.com/practice"))) == "mac.example.com")
+        #expect(RelayAddress.host(of: try #require(URL(string: "http://[fe80::1]:8000"))) == "[fe80::1]")
+        #expect(RelayAddress.host(of: try #require(URL(string: "askrelay://pair"))) == nil)
+    }
+
+    @Test func theSameRelayIsRecognisedHoweverItWasStored() throws {
+        func url(_ text: String) throws -> URL { try #require(URL(string: text)) }
+        // A relay paired by the first version of the app was stored as the link spelled it.
+        #expect(RelayAddress.same(try url("http://Johns-Mac.local:8000"), try url("http://johns-mac.local:8000")))
+        #expect(RelayAddress.same(try url("https://mac.tailnet.ts.net/"), try url("https://mac.tailnet.ts.net")))
+        #expect(RelayAddress.same(try url("https://mac.tailnet.ts.net:443"), try url("https://mac.tailnet.ts.net")))
+        #expect(RelayAddress.same(try url("http://192.168.1.5:8080"), try url("http://192.168.1.5:8080")))
+        #expect(!RelayAddress.same(try url("http://my-mac.local:8000"), try url("http://my-mac.local:8001")))
+        #expect(!RelayAddress.same(try url("http://my-mac.local:8000"), try url("https://my-mac.local:8000")))
+        #expect(!RelayAddress.same(try url("http://my-mac.local:8000"), try url("http://my-mac2.local:8000")))
+        #expect(!RelayAddress.same(try url("http://relay.example.com"), try url("http://relay.example.com:8000")))
+        #expect(RelayAddress.same(try url("ftp://a"), try url("ftp://a")) && !RelayAddress.same(try url("ftp://a"), try url("ftp://b")))
+    }
+}
+
+struct RelayLinkTests {
+    private let token = Samples.token
+    private let appCode = "ir3Lzl4b4s-tlMirvq_-Ra6WP-qEoM-ve0f87gmcKl8"
+    private let state = "Zm9vYmFyLXN0YXRlLTAxMjM0NTY3ODktYWJjZGVmZ2g"
+
+    private func link(_ text: String) -> RelayLink? {
+        URL(string: text).flatMap(RelayLink.init)
+    }
+
+    private func url(_ text: String) -> URL {
+        URL(string: text) ?? URL(fileURLWithPath: "/")
+    }
+
+    // MARK: pair
+
+    @Test func thePairingLinkOfTheMacRelay() {
+        // app.pair percent-encodes every field.
+        let parsed = link("askrelay://pair?url=http%3A//johns-mac.local%3A8000&token=\(token)&name=John%27s%20Mac%20mini&kind=mac")
+        #expect(parsed == .pair(url: url("http://johns-mac.local:8000"), token: token, name: "John's Mac mini", kind: "mac"))
+        #expect(parsed?.relayURL == url("http://johns-mac.local:8000"))
+    }
+
+    @Test func thePairingLinkOfRelayMode() {
+        // URLComponents leaves ":" and "/" as they are in a query.
+        let ipadToken = String(repeating: "0f", count: 32)
+        let parsed = link("askrelay://pair?url=http://192.168.1.5:8080&token=\(ipadToken)&name=iPad%20de%20L%C3%A9a&kind=ipad")
+        #expect(parsed == .pair(url: url("http://192.168.1.5:8080"), token: ipadToken, name: "iPad de Léa", kind: "ipad"))
+    }
+
+    @Test func aPairingLinkWithoutNameOrKindGetsTheHostAndMac() {
+        #expect(link("askrelay://pair?url=https://Mac.Tailnet.ts.net&token=\(token)")
+            == .pair(url: url("https://mac.tailnet.ts.net"), token: token, name: "mac.tailnet.ts.net", kind: "mac"))
+        #expect(link("ASKRELAY://PAIR/?token=\(token)&kind=iphone&url=http://10.0.0.7:8000")
+            == .pair(url: url("http://10.0.0.7:8000"), token: token, name: "10.0.0.7", kind: "iphone"))
+    }
+
+    @Test(arguments: [
+        "askrelay://pair",
+        "askrelay://pair?token=TOKEN",  // no relay
+        "askrelay://pair?url=http://my-mac.local:8000",  // no token
+        "askrelay://pair?url=my-mac.local:8000&token=TOKEN",  // the relay's address must say http or https
+        "askrelay://pair?url=ftp://my-mac.local&token=TOKEN",
+        "askrelay://pair?url=http://user:pw@my-mac.local:8000&token=TOKEN",
+        "askrelay://pair?url=http://my-mac.local:8000&token=0123456789abcdef0123456789abcde",  // 31 characters
+        "askrelay://pair?url=http://my-mac.local:8000&token=0123456789abcdef%200123456789abcdef",  // a space inside
+        "askrelay://pair?url=http://my-mac.local:8000&token=0123456789abcdef0123456789abcd%C3%A9f",
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&kind=windows",
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&kind=",
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&name=",
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&name=Mac%0Amini",  // a line break in the name
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&name=\(String(repeating: "x", count: 81))",
+        "askrelay://pair?url=http://my-mac.local:8000&token=TOKEN&token=TOKEN",  // a field twice
+        "askrelay://pair?url=http://my-mac.local:8000&token=\(String(repeating: "a", count: 513))",
+        "askrelay:pair?url=http://my-mac.local:8000&token=TOKEN",
+        "https://example.com/pair?url=http://my-mac.local:8000&token=TOKEN",
+        "askrelay://unpair?url=http://my-mac.local:8000&token=TOKEN",
+    ])
+    func aPairingLinkThatIsNotWholeIsNoLink(text: String) {
+        #expect(link(text.replacingOccurrences(of: "TOKEN", with: token)) == nil)
+    }
+
+    // MARK: account
+
+    @Test func theAccountLinks() {
+        let relay = url("http://mac.local:8000")
+        // app.account invite, app.account reset, and the QR of the web page's "Connect an iPhone".
+        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&invite=ABCDE-FGHJK") == .invite(url: relay, code: "ABCDE-FGHJK"))
+        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&reset=QRSTV-WXYZ0&email=Ada%40Example.com")
+            == .reset(url: relay, code: "QRSTV-WXYZ0", email: "ada@example.com"))
+        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&code=\(appCode)") == .appCode(url: relay, code: appCode))
+        #expect(link("askrelay://account?code=\(appCode)&url=https://relay.example.com/")?.relayURL == url("https://relay.example.com"))
+    }
+
+    @Test func theLinkOfTheAppCodeSampleParses() throws {
+        let sample = try Wire.decoder.decode(AppCode.self, from: Data(Samples.appCodeForQR.utf8))
+        #expect(link(try #require(sample.link)) == .appCode(url: url("http://mac.local:8000"), code: sample.code))
+    }
+
+    @Test(arguments: [
+        "askrelay://account",
+        "askrelay://account?url=http://mac.local:8000",  // nothing to do there
+        "askrelay://account?invite=ABCDE-FGHJK",  // no relay
+        "askrelay://account?url=mac.local&invite=ABCDE-FGHJK",
+        "askrelay://account?url=http://mac.local:8000&invite=ABCDE-FGHJK&code=APPCODE",  // exactly one of the three
+        "askrelay://account?url=http://mac.local:8000&invite=ABCDE-FGHJK&reset=QRSTV-WXYZ0&email=ada@example.com",
+        "askrelay://account?url=http://mac.local:8000&reset=QRSTV-WXYZ0&email=ada@example.com&code=APPCODE",
+        "askrelay://account?url=http://mac.local:8000&reset=QRSTV-WXYZ0",  // a reset names its account
+        "askrelay://account?url=http://mac.local:8000&reset=QRSTV-WXYZ0&email=ada",
+        "askrelay://account?url=http://mac.local:8000&reset=QRSTV-WXYZ0&email=",
+        "askrelay://account?url=http://mac.local:8000&invite=",
+        "askrelay://account?url=http://mac.local:8000&invite=ABC",  // too short
+        "askrelay://account?url=http://mac.local:8000&invite=ABCDE%20FGHJK",
+        "askrelay://account?url=http://mac.local:8000&invite=%3Cscript%3E",
+        "askrelay://account?url=http://mac.local:8000&invite=\(String(repeating: "A", count: 33))",
+        "askrelay://account?url=http://mac.local:8000&code=tooshort",
+        "askrelay://account?url=http://mac.local:8000&code=\(String(repeating: "a", count: 129))",
+        "askrelay://account?url=http://mac.local:8000&code=APPCODE&code=APPCODE",
+    ])
+    func anAccountLinkThatIsNotWholeIsNoLink(text: String) {
+        #expect(link(text.replacingOccurrences(of: "APPCODE", with: appCode)) == nil)
+    }
+
+    // MARK: auth
+
+    @Test func theWebSheetComingBack() {
+        #expect(link("askrelay://auth?code=\(appCode)&state=\(state)") == .authCode(code: appCode, state: state))
+        #expect(link("askrelay://auth?done=1") == .authDone)
+        #expect(link("askrelay://auth?done=1")?.relayURL == nil && link("askrelay://auth?code=\(appCode)&state=\(state)")?.relayURL == nil)
+    }
+
+    @Test(arguments: [
+        "askrelay://auth",
+        "askrelay://auth?code=APPCODE",  // no state: it could be anybody's redirect
+        "askrelay://auth?state=STATE",
+        "askrelay://auth?code=APPCODE&state=short",
+        "askrelay://auth?code=short&state=STATE",
+        "askrelay://auth?code=APPCODE&state=STATE&done=1",
+        "askrelay://auth?done=0",
+        "askrelay://auth?done=true",
+        "askrelay://auth?done=1&code=APPCODE",
+        "askrelay://auth?code=APPCODE&state=STATE&state=STATE",
+    ])
+    func aSheetReplyThatIsNotWholeIsNoLink(text: String) {
+        #expect(link(text.replacingOccurrences(of: "APPCODE", with: appCode).replacingOccurrences(of: "STATE", with: state)) == nil)
+    }
+}
+
+struct QueryTests {
+    @Test func fieldsAreSplitAndDecoded() {
+        #expect(queryFields(of: "askrelay://auth") == [:])
+        #expect(queryFields(of: "askrelay://auth?") == [:])
+        #expect(queryFields(of: "x://y?a=1&b=two") == ["a": "1", "b": "two"])
+        #expect(queryFields(of: "x://y?a=&b") == ["a": "", "b": ""])
+        #expect(queryFields(of: "x://y?a=b=c") == ["a": "b=c"])
+        #expect(queryFields(of: "x://y?&&a=1&") == ["a": "1"])
+        #expect(queryFields(of: "x://y?a=1#b=2") == ["a": "1"])
+        #expect(queryFields(of: "x://y?name=iPad%20de%20L%C3%A9a&n%61me2=%26%3D%23") == ["name": "iPad de Léa", "name2": "&=#"])
+        #expect(queryFields(of: "x://y?a=1+2") == ["a": "1+2"])  // "+" is a plus: no relay writes a space that way
+        #expect(queryFields(of: "x://y?u=http://h:1/p?q=1") == ["u": "http://h:1/p?q=1"])
+    }
+
+    @Test func aQueryThatIsNotCleanIsNoQuery() {
+        #expect(queryFields(of: "x://y?a=1&a=2") == nil)
+        #expect(queryFields(of: "x://y?a=1&%61=2") == nil)  // the same name, spelled another way
+        #expect(queryFields(of: "x://y?a=%ZZ") == nil)
+        #expect(queryFields(of: "x://y?a=%E9") == nil)  // not UTF-8
+        #expect(queryFields(of: "x://y?=1") == nil)
+    }
+
+    @Test func formEncodingLeavesOnlyUnreservedCharacters() {
+        #expect(formEncoded([]) == "")
+        #expect(formEncoded([("q", "C++ & café?"), ("k", "5")]) == "q=C%2B%2B%20%26%20caf%C3%A9%3F&k=5")
+        #expect(formEncoded([("a b", "AZaz09-._~"), ("redirect_uri", "com.example:/cb?x=1#y")])
+            == "a%20b=AZaz09-._~&redirect_uri=com.example%3A%2Fcb%3Fx%3D1%23y")
+        let fields = [("name", "Léa & Tom = 100% + \"x\""), ("empty", ""), ("url", "http://mac.local:8000/#t=1")]
+        #expect(queryFields(of: "x://y?" + formEncoded(fields)) == Dictionary(uniqueKeysWithValues: fields))
+    }
+}

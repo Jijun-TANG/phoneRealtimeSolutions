@@ -1,6 +1,7 @@
 """Relay tests: fake model, fake embeddings, a test database and a test bucket.
 
 Needs `docker compose up -d` (Postgres + S3). No network, no API spend.
+The `client` fixture is in conftest.py: test_accounts.py drives the same app.
 """
 import asyncio
 import json
@@ -25,7 +26,6 @@ os.environ.update({
 
 import psycopg  # noqa: E402
 import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 
 from app import config, llm, main, store  # noqa: E402
 
@@ -39,13 +39,6 @@ def _fresh_database() -> None:
             conn.execute("create database askrelay_test")
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as conn:
         conn.execute("drop schema public cascade; create schema public;")
-
-
-@pytest.fixture(scope="session")
-def client():
-    _fresh_database()
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def run(client, coro_fn, *args):

@@ -1,0 +1,192 @@
+//  AppSettingsTests.swift — the settings and their UserDefaults, and the keys of the first version
+//  of the app: a phone that was paired before the update must still be paired after it.
+
+import Foundation
+import Testing
+@testable import AskRelay
+
+struct AppSettingsTests {
+    private let scratch = ScratchDefaults()
+    private var defaults: UserDefaults { scratch.defaults }
+
+    @Test func aFreshInstallConfirmsBeforeSending() {
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings == AppSettings())
+        #expect(settings.confirmBeforeSending && settings.haptics && !settings.speakAnswers)
+        #expect(settings.maxLongEdge == 1568 && settings.deadline == 10 && settings.explanationLanguage == .question)
+        #expect(settings.subject.isEmpty && settings.instruction.isEmpty && settings.note == nil)
+    }
+
+    @Test func whatIsSavedIsLoadedAgain() {
+        var settings = AppSettings()
+        settings.confirmBeforeSending = false
+        settings.maxLongEdge = 2048
+        settings.haptics = false
+        settings.deadline = 60
+        settings.speakAnswers = true
+        settings.explanationLanguage = .french
+        #expect(settings.setSubject("culture générale") && settings.setInstruction("Answer in one word."))
+        settings.save(to: defaults)
+
+        let loaded = AppSettings(defaults: defaults)
+        #expect(loaded == settings && loaded != AppSettings())
+        #expect(loaded.subject == "culture générale" && loaded.instruction == "Answer in one word.")
+        #expect(loaded.note == "Answer the question(s) in the photo. Write the explanations in French. Answer in one word.")
+        // Each setting under its own key, in a plain type: nothing the next version cannot read.
+        #expect(defaults.object(forKey: "confirmBeforeSending") != nil && !defaults.bool(forKey: "confirmBeforeSending"))
+        #expect(defaults.integer(forKey: "maxLongEdge") == 2048)
+        #expect(defaults.integer(forKey: "deadline") == 60 && defaults.bool(forKey: "speakAnswers") && !defaults.bool(forKey: "haptics"))
+        #expect(defaults.string(forKey: "explanationLanguage") == "fr" && defaults.string(forKey: "subject") == "culture générale")
+        #expect(defaults.string(forKey: "instruction") == "Answer in one word.")
+    }
+
+    @Test func theSettingsOfTheFirstVersionStillLoad() {
+        // What the first version wrote: three keys, an Int, an Int and a Bool.
+        defaults.set(30, forKey: "deadline")
+        defaults.set(1280, forKey: "maxLongEdge")
+        defaults.set(true, forKey: "speakAnswers")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.deadline == 30 && settings.maxLongEdge == 1280 && settings.speakAnswers)
+        #expect(settings.confirmBeforeSending && settings.haptics)  // the new settings start at their defaults
+    }
+
+    @Test func whatCannotBeUsedFallsBack() {
+        defaults.set(999, forKey: "maxLongEdge")  // not a size the app offers
+        defaults.set("klingon", forKey: "explanationLanguage")
+        defaults.set(String(repeating: "s", count: 300), forKey: "subject")
+        defaults.set("  typed with spaces \n", forKey: "instruction")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.maxLongEdge == 1568 && settings.explanationLanguage == .question)
+        #expect(settings.subject.count == 200 && settings.instruction == "typed with spaces")
+        #expect(AppSettings.photoSizes == [1280, 1568, 2048])
+    }
+
+    @Test func aSubjectIsCommittedOnlyWhenItChanges() {
+        var settings = AppSettings()
+        #expect(!settings.setSubject(""))  // nothing typed: nothing changes, no new session
+        #expect(!settings.setSubject("  \n "))
+        #expect(settings.setSubject(" histoire de France \n"))
+        #expect(settings.subject == "histoire de France")
+        #expect(!settings.setSubject("histoire de France"))
+        #expect(!settings.setSubject("  histoire de France  "))  // the same once trimmed
+        #expect(settings.setSubject("Histoire de France"))  // case counts: the model reads it
+        #expect(settings.setSubject("") && settings.subject.isEmpty)
+    }
+
+    @Test func aSubjectStaysInsideTheRelaysLimit() {
+        // The relay refuses a session whose subject is longer than 200 characters, and counts code points.
+        var settings = AppSettings()
+        #expect(settings.setSubject(String(repeating: "é", count: 250)))
+        #expect(settings.subject.unicodeScalars.count == 200)
+        #expect(!settings.setSubject(String(repeating: "é", count: 200)))  // the same 200: no change
+        #expect(settings.setSubject(String(repeating: "e\u{301}", count: 150)))
+        #expect(settings.subject.unicodeScalars.count == 200)
+        // Cut in the middle of "a b": the space that ends up last is trimmed again.
+        #expect(settings.setSubject(String(repeating: "x", count: 199) + " yz"))
+        #expect(settings.subject == String(repeating: "x", count: 199))
+        #expect(AppSettings.subjectLimit == 200)
+    }
+
+    @Test func anInstructionIsCommittedOnlyWhenItChanges() {
+        var settings = AppSettings()
+        #expect(!settings.setInstruction(" \n"))
+        #expect(settings.setInstruction(" Answer in one word. "))
+        #expect(settings.instruction == "Answer in one word." && !settings.setInstruction("Answer in one word."))
+        #expect(settings.note == "Answer the question(s) in the photo. Answer in one word.")
+        #expect(settings.setInstruction(String(repeating: "w", count: 600)))
+        #expect(settings.instruction.count == 500 && AppSettings.instructionLimit == 500)
+        #expect(settings.setInstruction("") && settings.note == nil)
+        settings.explanationLanguage = .english
+        #expect(settings.note == "Answer the question(s) in the photo. Write the explanations in English.")
+    }
+}
+
+struct StoredStateTests {
+    private let scratch = ScratchDefaults()
+    private var defaults: UserDefaults { scratch.defaults }
+    private let relayID = UUID(uuidString: "829BDE89-2C30-42EF-A97B-5E75035481CD")!
+
+    @Test func nothingStoredIsAScannerWithoutRelays() {
+        #expect(StoredState.role(in: defaults) == .scanner)
+        #expect(StoredState.relays(in: defaults).isEmpty)
+        #expect(StoredState.activeRelayID(in: defaults) == nil)
+    }
+
+    @Test func theStateOfThePairedFirstVersionStillLoads() throws {
+        // Byte for byte what the first version stored: the role as text, the relays as the JSON of
+        // a plain JSONEncoder (Apple's escapes "/") kept as Data, the active relay as its uuidString.
+        defaults.set("scanner", forKey: "role")
+        defaults.set(Data(#"[{"id":"829BDE89-2C30-42EF-A97B-5E75035481CD","name":"John's Mac mini","kind":"mac","baseURL":"http:\/\/Johns-Mac.local:8000"},{"baseURL":"http:\/\/192.168.1.5:8080","kind":"ipad","id":"0F0E0D0C-0B0A-4908-8706-050403020100","name":"iPad de Léa"}]"#.utf8),
+                     forKey: "relays")
+        defaults.set("0F0E0D0C-0B0A-4908-8706-050403020100", forKey: "activeRelay")
+
+        let relays = StoredState.relays(in: defaults)
+        let ipadID = try #require(UUID(uuidString: "0F0E0D0C-0B0A-4908-8706-050403020100"))
+        #expect(relays.map(\.id) == [relayID, ipadID])
+        #expect(relays.map(\.name) == ["John's Mac mini", "iPad de Léa"] && relays.map(\.kind) == ["mac", "ipad"])
+        #expect(relays.map(\.baseURL.absoluteString) == ["http://Johns-Mac.local:8000", "http://192.168.1.5:8080"])
+        #expect(StoredState.activeRelayID(in: defaults) == ipadID)
+        #expect(StoredState.role(in: defaults) == .scanner)
+        // The address was stored as the link spelled it; a link read today still finds this relay.
+        let linked = try #require(RelayAddress.linked("http://johns-mac.local:8000"))
+        #expect(relays.first { RelayAddress.same($0.baseURL, linked) }?.id == relayID)
+        // And its token is where the first version put it in the Keychain.
+        #expect(relays.first.map { StoredState.tokenKey(for: $0.id) } == "relay-token.829BDE89-2C30-42EF-A97B-5E75035481CD")
+    }
+
+    @Test func theRoleIsStoredAsItsName() {
+        StoredState.save(.relay, to: defaults)
+        #expect(defaults.string(forKey: "role") == "relay" && StoredState.role(in: defaults) == .relay)
+        StoredState.save(.scanner, to: defaults)
+        #expect(defaults.string(forKey: "role") == "scanner" && StoredState.role(in: defaults) == .scanner)
+        defaults.set("server", forKey: "role")  // not a role this version knows
+        #expect(StoredState.role(in: defaults) == .scanner)
+    }
+
+    @Test func relaysAreStoredInTheFormTheFirstVersionReads() throws {
+        let relays = [
+            RelayProfile(id: relayID, name: "John's Mac mini", kind: "mac", baseURL: try #require(URL(string: "http://johns-mac.local:8000"))),
+            RelayProfile(name: "iPad de Léa", kind: "ipad", baseURL: try #require(URL(string: "http://192.168.1.5:8080"))),
+        ]
+        StoredState.save(relays, to: defaults)
+        #expect(StoredState.relays(in: defaults) == relays)
+        // The first version reads the key as Data and decodes it with a plain JSONDecoder.
+        let data = try #require(defaults.data(forKey: "relays"))
+        #expect(try JSONDecoder().decode([RelayProfile].self, from: data) == relays)
+        let object = try JSONSerialization.jsonObject(with: data)
+        let fields = try #require(object as? [[String: String]])
+        #expect(fields.first == ["id": "829BDE89-2C30-42EF-A97B-5E75035481CD", "name": "John's Mac mini", "kind": "mac",
+                                 "baseURL": "http://johns-mac.local:8000"])
+        StoredState.save([], to: defaults)
+        #expect(StoredState.relays(in: defaults).isEmpty)
+    }
+
+    @Test func relaysThatCannotBeReadAreNoRelays() {
+        defaults.set(Data("not json".utf8), forKey: "relays")
+        #expect(StoredState.relays(in: defaults).isEmpty)
+        defaults.set("a string, not data", forKey: "relays")
+        #expect(StoredState.relays(in: defaults).isEmpty)
+    }
+
+    @Test func theActiveRelayIsStoredAsItsUUIDString() {
+        StoredState.save(activeRelayID: relayID, to: defaults)
+        #expect(defaults.string(forKey: "activeRelay") == "829BDE89-2C30-42EF-A97B-5E75035481CD")
+        #expect(StoredState.activeRelayID(in: defaults) == relayID)
+        StoredState.save(activeRelayID: nil, to: defaults)
+        #expect(defaults.object(forKey: "activeRelay") == nil && StoredState.activeRelayID(in: defaults) == nil)
+        defaults.set("not-a-uuid", forKey: "activeRelay")
+        #expect(StoredState.activeRelayID(in: defaults) == nil)
+    }
+
+    @Test func theTokenKeyIsTheOneTheFirstVersionUsed() {
+        // `relay-token.` + uuidString, which is upper case: another spelling would lose every stored token.
+        #expect(StoredState.tokenKey(for: relayID) == "relay-token.829BDE89-2C30-42EF-A97B-5E75035481CD")
+    }
+
+    @Test func aScratchSuiteStartsEmptyAndIsNotTheAppsOwn() {
+        defaults.set(5, forKey: "deadline")
+        let other = ScratchDefaults()
+        #expect(other.defaults.object(forKey: "deadline") == nil)
+        #expect(AppSettings(defaults: other.defaults).deadline == 10)
+    }
+}

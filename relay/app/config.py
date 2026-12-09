@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import socket
 import subprocess
 from dataclasses import dataclass
@@ -33,6 +34,12 @@ def _mac(key: str, fallback: str) -> str:
 RELAY_SECRET = _env("RELAY_SECRET", "")
 RELAY_NAME = _env("RELAY_NAME", "") or _mac("ComputerName", socket.gethostname())
 PUBLIC_URL = _env("PUBLIC_URL", "") or f"http://{_mac('LocalHostName', socket.gethostname())}.local:8000"
+
+# --- accounts. Email + password always works. Empty = that sign-in is off.
+GOOGLE_CLIENT_ID = _env("GOOGLE_CLIENT_ID", "")  # the iOS OAuth client id: the audience of Google ID tokens
+APPLE_BUNDLE_ID = _env("APPLE_BUNDLE_ID", "")  # the app's bundle id: the audience of Apple identity tokens
+GOOGLE_JWKS_URL = _env("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")  # overridden by tests only
+APPLE_JWKS_URL = _env("APPLE_JWKS_URL", "https://appleid.apple.com/auth/keys")
 
 # --- stores
 DATABASE_URL = _env("DATABASE_URL", "postgresql://askrelay:askrelay@127.0.0.1:5432/askrelay")
@@ -129,6 +136,12 @@ def check() -> None:
         raise SystemExit(f"LLM_PROVIDER={PROVIDER} needs LLM_MODEL (or {', '.join(missing)})")
     if STRUCTURED not in ("schema", "prompt"):
         raise SystemExit("LLM_STRUCTURED must be schema or prompt")
+    if GOOGLE_CLIENT_ID and not re.fullmatch(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com", GOOGLE_CLIENT_ID):
+        raise SystemExit("GOOGLE_CLIENT_ID must be an OAuth client id: <digits>-<letters and digits>.apps.googleusercontent.com")
+    for name, url in (("GOOGLE_JWKS_URL", GOOGLE_JWKS_URL), ("APPLE_JWKS_URL", APPLE_JWKS_URL)):
+        # Whoever answers at this URL decides which ID tokens are genuine: TLS, or this machine itself.
+        if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
+            raise SystemExit(f"{name} must be an https:// URL")
 
 
 def make_token(user_id: UUID, version: int) -> str:
