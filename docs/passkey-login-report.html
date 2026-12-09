@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Passkey login across devices: status report</title>
+<meta name="claude:search" content="Status report for a planned Swift passkey login: a Mac shows a QR code, an iPhone scans it, confirms with Face ID, and stores a passkey in iCloud Keychain. Lists what is done, what is blocked, the planned design, endpoints and next steps. Other names: WebAuthn status, cross-device passkey plan.">
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --muted:#6e6e73; --line:#d2d2d7; --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; --card:#f5f5f7; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#f5f5f7; --muted:#a1a1a6; --line:#3a3a3c; --card:#1c1c1e; --ok:#3fb950; --warn:#d29922; --bad:#f85149; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--fg); background:transparent; }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 24px 64px; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 36px 0 12px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border-radius: 12px; padding: 18px 20px; margin: 14px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; }
+  .tag { display:inline-block; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; border:1px solid currentColor; white-space:nowrap; }
+  .done { color: var(--ok); } .partial { color: var(--warn); } .todo { color: var(--bad); }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--card); padding: 1px 5px; border-radius: 5px; }
+  ol li, ul li { margin: 6px 0; }
+  .flow { counter-reset: step; list-style: none; padding: 0; }
+  .flow li { counter-increment: step; padding-left: 40px; position: relative; margin: 10px 0; }
+  .flow li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; background: var(--fg); color: var(--card); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Passkey login across devices: status report</h1>
+  <p class="lead">Mac shows a QR code, the iPhone scans it, confirms with Face ID, and a passkey is stored in iCloud Keychain (the iOS password manager). Date: 2026-12-09. Branch: <code>claude/wonderful-albattani-otj8w5</code>.</p>
+
+  <h2>Summary</h2>
+  <div class="card">
+    <p><strong>No application code has been written or committed yet.</strong> This session has produced a plan and a partial toolchain download, not a working app. Nothing here has been compiled or run.</p>
+    <p>Two things block the build in this container:</p>
+    <ul>
+      <li>Swift packages the server needs (Vapor, swift-crypto) are hosted on GitHub. GitHub is blocked here: <code>codeload.github.com</code> returns HTTP 403.</li>
+      <li>The Mac and iPhone apps use SwiftUI, AuthenticationServices and AVFoundation. They only compile with Xcode on macOS. Linux cannot build them.</li>
+    </ul>
+  </div>
+
+  <h2>Status by task</h2>
+  <table>
+    <thead><tr><th>Item</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody>
+      <tr><td>Repository inspection</td><td><span class="tag done">Done</span></td><td>Checked the working tree and branch. The existing <code>CLAUDE.md</code> describes a different project (AskRelay) and was not changed.</td></tr>
+      <tr><td>Swift toolchain download</td><td><span class="tag partial">Partial</span></td><td>The 6.0.3 Linux tarball (783 MB) was fetched to the session scratchpad. Extraction to <code>/opt/swift</code> was reported as finished, but I could not confirm it. Running the binary was denied by the auto-mode permission check, so no compile or test has run.</td></tr>
+      <tr><td>Shared contract package (DTOs)</td><td><span class="tag todo">Not started</span></td><td>Codable request and response types shared by server, Mac and iPhone.</td></tr>
+      <tr><td>Server (Vapor, Swift)</td><td><span class="tag todo">Not started</span></td><td>Login sessions, WebAuthn registration and assertion verification, token issue, AASA route.</td></tr>
+      <tr><td>WebAuthn parsing core (CBOR, authenticator data)</td><td><span class="tag todo">Not started</span></td><td>Pure Swift and testable on Linux once the toolchain runs. Signature checks need swift-crypto, which needs GitHub access.</td></tr>
+      <tr><td>macOS SwiftUI app</td><td><span class="tag todo">Not started</span></td><td>Username field, "Log in with another device" button, QR rendering with CoreImage, polling until approved.</td></tr>
+      <tr><td>iOS SwiftUI app</td><td><span class="tag todo">Not started</span></td><td>QR scanner (AVFoundation), Face ID gate (LocalAuthentication), passkey create or sign (AuthenticationServices).</td></tr>
+      <tr><td>XcodeGen project files</td><td><span class="tag todo">Not started</span></td><td>Plan: <code>project.yml</code> per app, so Xcode projects are generated and not hand-edited.</td></tr>
+      <tr><td>Build, test, commit, push</td><td><span class="tag todo">Not started</span></td><td>Nothing to build yet.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Planned design</h2>
+  <div class="card">
+    <p>Three components and one shared contract, all in Swift:</p>
+    <ul>
+      <li><strong>Server</strong>: Vapor app that acts as the WebAuthn relying party. Runs on the Mac or a host with HTTPS.</li>
+      <li><strong>Mac app</strong>: the login page. Creates a session, shows the QR, polls until approved.</li>
+      <li><strong>iPhone app</strong>: scans the QR, passes the Face ID gate, creates or uses the passkey.</li>
+      <li><strong>Shared package</strong>: the JSON contract, so the three sides cannot drift apart.</li>
+    </ul>
+  </div>
+
+  <h2>Login flow (planned)</h2>
+  <ol class="flow">
+    <li>Mac: user enters a username and clicks <em>Log in with another device</em>. The Mac calls <code>POST /api/login-sessions</code> and receives a session id and a random 32-byte challenge, valid for 120 seconds.</li>
+    <li>Mac: renders the QR with payload <code>passkeylogin://login?server=…&amp;session=…</code>.</li>
+    <li>iPhone: scans the QR and calls <code>POST /api/login-sessions/:id/options</code>. The server returns <em>register</em> (no passkey for this user yet) or <em>authenticate</em> (a passkey exists).</li>
+    <li>iPhone: shows the username and asks for confirmation. LocalAuthentication requires a Face ID scan. The phone then creates or signs a passkey with AuthenticationServices, with user verification required.</li>
+    <li>iPhone: posts the result to <code>/register</code> or <code>/authenticate</code>. The server checks the challenge, origin, RP ID hash, signature and sign count, then marks the session approved.</li>
+    <li>Mac: polls <code>GET /api/login-sessions/:id</code>, receives a one-time bearer token, and shows the signed-in state.</li>
+  </ol>
+
+  <h2>Endpoints (planned)</h2>
+  <table>
+    <thead><tr><th>Method and path</th><th>Caller</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>POST /api/login-sessions</code></td><td>Mac</td><td>Create session, return QR payload</td></tr>
+      <tr><td><code>GET /api/login-sessions/:id</code></td><td>Mac</td><td>Poll status; token returned once, on approval</td></tr>
+      <tr><td><code>POST /api/login-sessions/:id/options</code></td><td>iPhone</td><td>Return register or authenticate options</td></tr>
+      <tr><td><code>POST /api/login-sessions/:id/register</code></td><td>iPhone</td><td>Verify attestation, store credential</td></tr>
+      <tr><td><code>POST /api/login-sessions/:id/authenticate</code></td><td>iPhone</td><td>Verify assertion, approve session</td></tr>
+      <tr><td><code>GET /api/me</code></td><td>Mac</td><td>Bearer-token check of the signed-in user</td></tr>
+      <tr><td><code>GET /.well-known/apple-app-site-association</code></td><td>iOS</td><td>Associates the app with the passkey domain</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Requirements and limits</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Passkeys need a real HTTPS domain.</strong> <code>localhost</code> does not work as the RP ID on iOS. Use a tunnel or a Tailscale <code>*.ts.net</code> name.</li>
+      <li><strong>Apple Developer Team ID and bundle id</strong> are required, plus the Associated Domains entitlement <code>webcredentials:&lt;host&gt;</code>.</li>
+      <li><strong>The QR contains only a session id.</strong> Anyone who scans it during the 120-second window could try to register a passkey for that username. The phone shows the username and requires Face ID, which limits this. Stronger binding would show a code on the Mac and require it on the phone.</li>
+      <li><strong>Storage is in memory plus a JSON file</strong> for this version. There is no database, so it is not for production.</li>
+      <li><strong>Only the server's WebAuthn checks</strong> (challenge, origin, RP ID, signature, sign count) would be the security-critical code. They need tests against a software authenticator before anyone relies on them.</li>
+    </ul>
+  </div>
+
+  <h2>Next steps</h2>
+  <ol>
+    <li>Confirm the toolchain runs (<code>swift --version</code>). This needs permission to execute the extracted Swift binary.</li>
+    <li>Write the Shared package and the WebAuthn core, then run <code>swift test</code> on Linux for the CBOR and authenticator-data parsing.</li>
+    <li>Write the Vapor server. It cannot be compiled here while GitHub is blocked; build it on a Mac or in CI.</li>
+    <li>Write the macOS and iOS apps with XcodeGen. Build and run on a Mac with Xcode, a real iPhone with Face ID, and a public HTTPS host.</li>
+    <li>Commit and push to <code>claude/wonderful-albattani-otj8w5</code> once the code exists.</li>
+  </ol>
+
+  <footer>Generated by Claude Code. This report lists only what was verified in this session: the download, the repository check, and the permission denial. Everything else is planned, not built.</footer>
+</main>
+</body>
+</html>
