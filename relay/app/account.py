@@ -76,7 +76,7 @@ async def reset(args: argparse.Namespace) -> None:
     code = await _new_code("reset", RESET_HOURS, email)
     print(f"Reset code for {_shown(email)}: {code}")
     print("Works once, within 1 hour: Forgot password? on the sign-in screen (the page or the app).")
-    print("The new password signs every device out.\n")
+    print("The new password signs every device out and removes the account's passkeys.\n")
     _for_the_phone(args.url, reset=code, email=email)
 
 

@@ -285,7 +285,8 @@ struct SignInView: View {
         }
         if mode == .resetPassword {
             return "No email is sent. On the Mac, in the relay folder, run: uv run python -m app.account reset <your email>, "
-                + "then type the code it prints (valid 1 hour)."
+                + "then type the code it prints (valid 1 hour). The new password signs every device out "
+                + "and removes this account's passkeys: add them again afterwards, on the relay's page."
         }
         return "No email is ever sent."
     }

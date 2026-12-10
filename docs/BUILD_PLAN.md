@@ -1036,7 +1036,8 @@ by the Rust front door. The iPad relay has none of them: the app reads a 401, 40
 * `429` is `too_many_attempts` (five failures in 15 minutes for one email or one user id;
   `Retry-After` is the seconds until the oldest of them leaves the window, at most 900) or `busy`
   (eight password hashes already wait; `Retry-After: 2`). While an email is locked out, the right
-  password and a reset code for it are refused too.
+  password is refused too. A reset code is not: route 5 neither reads nor feeds the count, and a
+  good reset clears it. Otherwise anyone who knows an address could keep its owner out for good.
 * `Account` = `{"id", "name", "email" | null, "methods": ["password" | "passkey" | "apple" | "google"], "passkeys": [{"id", "name", "created_at", "last_used_at" | null}], "created_at"}`.
   A user made by `app.pair` has `email: null` and `methods: []`.
 * `AuthResult` = `{"token", "account": Account, "created": bool}`. `token` is the relay's signed
@@ -1051,7 +1052,7 @@ by the Rust front door. The iPad relay has none of them: the app reads a 401, 40
 | 2 | `POST /v1/auth/challenge` | no | none | `200 {"nonce", "expires_in": 600}`: the nonce of one Apple or Google sign-in. Nothing is stored. | none |
 | 3 | `POST /v1/auth/email/login` | no | `{"email", "password"}` | `200 AuthResult` | 429 · `401 invalid_credentials` (one answer, and one hash, whether the account exists or not) · `403 account_disabled` |
 | 4 | `POST /v1/auth/email/signup` | no | `{"email", "password", "name", "invite_code"}` | `201 AuthResult`, `created: true` | `422 invalid_email` · `422 weak_password` (8 to 128 characters, not the email) · `422 invalid_name` (1 to 80 characters) · `403 invite_invalid` (unknown, used, expired, or bound to another email) · `429 busy` · `409 email_in_use`. A signup that fails does not use up the invite. |
-| 5 | `POST /v1/auth/email/reset` | no | `{"email", "code", "password"}` | `200 AuthResult`. The token version moves: every other token of the user is dead. | `422 weak_password` (before the code is looked at) · `403 code_invalid` (also for an address that is not an email) · 429 · `403 account_disabled` |
+| 5 | `POST /v1/auth/email/reset` | no | `{"email", "code", "password"}` | `200 AuthResult`. The token version moves: every other token of the user is dead. The account's passkeys are deleted in the same transaction (they were let in by the password being replaced): `account.passkeys` is `[]`. | `422 weak_password` (before the code is looked at) · `403 code_invalid` (also for an address that is not an email; wrong codes are not counted) · `429 busy` (never `too_many_attempts`) · `403 account_disabled` |
 | 6 | `POST /v1/auth/apple` | no | `{"identity_token", "nonce", "name"?, "invite_code"?}` | `200 AuthResult` (`created: true` for a new account) | `404 provider_disabled` · `401 invalid_token` · `401 nonce_invalid` · `503 provider_unavailable` · `409 email_in_use` (the verified email already has an account: nothing is linked by email) · `403 invite_required` · `403 invite_invalid` · `403 account_disabled` |
 | 7 | `POST /v1/auth/google` | no | `{"id_token", "nonce", "invite_code"?}` | as route 6 | as route 6 |
 | 8 | `POST /v1/auth/passkey/options` | no | none. Header `Origin`: where the page is open. | `200 {"challenge", "rp_id", "timeout_ms": 120000}` | `403 origin_not_allowed` |
@@ -1071,9 +1072,14 @@ by the Rust front door. The iPad relay has none of them: the app reads a 401, 40
 `app.account disable`, `app.pair --revoke`. Routes 5, 13 and 14 also end the app codes not yet
 exchanged, so a QR code still on a screen stops working. The Python relay honours the change on
 its next request. The Rust relay keeps a user row for 30 s: a token the row refuses makes it read
-the row again (at most once a second per user), so a **new** token works at once, while an **old**
-token, or the token of a deleted or disabled user, can still open a session or send an ask
-through the Rust relay for up to 30 s.
+the row again (at most once a second per user), so a **new** token works at once (or within that
+second, when another refused token of the same user has just forced a read), while an **old**
+token, or the token of a disabled user, can still open a session or send an ask through the Rust
+relay for up to 30 s. A **deleted** user's token is honoured there for the same 30 s but reaches
+nothing: the rows are gone at once, `POST /v1/sessions` answers 500 and stores nothing, and an ask
+in a deleted session is answered and not stored (one model call, no `asks`, `questions` or
+`llm_calls` row; its photo goes with the second sweep, 150 s after the deletion). Run live on
+2026-12-10.
 
 **Passkeys.** The relying party is the host of the page. Allowed origins: the origin of
 `PUBLIC_URL`, and `http://localhost` on any port. Routes 8, 16 and 17 read the `Origin` header;
@@ -1185,10 +1191,13 @@ without asking the relay, anything that is not shaped like a token, and says wha
   Never images, question text, answers, tokens, emails, passwords or codes. A test reads each relay's log after an ask and
   looks for all of them, and the account and browser tests search the logs for every secret they used.
   The relay never reads the caller's address: behind the front door it is always `127.0.0.1`.
-  **One exception, known on 2026-12-10:** the words of a search travel in the address
-  (`GET /v1/search?q=…`), and uvicorn's access log of the Python relay prints the address of every
-  request. No test looked there. The fix belongs to the application (filter that line), not to the
-  start command, and was not in the tree when this was written: remove this note with the fix.
+  The words of a search travel in the address (`GET /v1/search?q=…`): a filter on uvicorn's access
+  logger (`NoQueryInAccessLog` in `main.py`) cuts every request target at `?`, and
+  `test_the_words_of_a_search_are_in_no_log` reads the log of a real uvicorn. The client address
+  in that access line is whatever `X-Forwarded-For` says (uvicorn trusts it from `127.0.0.1`):
+  it is a log line only, and `--no-proxy-headers` in the start command would pin it.
+* **The page** answers with `X-Frame-Options: DENY` and `frame-ancestors 'none'`: no other site
+  can show it in a frame.
 * **Links:** custom URL schemes can in theory be claimed by another app. That's acceptable
   for a personal setup: sign out everywhere, or revoke and re-pair, if in doubt. The app asks before it
   talks to a relay it does not know ("Connect to <host>? Only continue if this is your own relay.").
@@ -1287,11 +1296,12 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 | The update of an existing database | migration 003 applied to a database of commit `5cce7cb` with a user in it; its token still accepted | the developer's own database |
 | A real model | nothing | still never called, in Python, Rust or Swift |
 
-**Test suites on 2026-12-10:** `relay/tests` 272 passed (`test_accounts.py` 178, `test_api.py` 22,
-`test_contract.py` 10 in each of its three runs, `test_relay_rs.py` 11, `test_claude.py` 29,
-`test_web.py` 1 in each of its two runs). One of them, `test_claude.py ::
-test_answers_go_out_before_the_reviews_and_usage_is_stored[python]`, measures a gap of 100 ms and
-fails on some runs of a busy machine; it passed in the last full run. `relay-rs` 13 unit tests,
+**Test suites on 2026-12-10:** `relay/tests` 279 passed, 1 skipped (`test_accounts.py` 183,
+`test_api.py` 22, `test_contract.py` 11 in each of its three runs, one of them skipped by design
+for the Rust relay alone, `test_relay_rs.py` 11, `test_claude.py` 29, `test_web.py` 1 in each of
+its two runs). `test_claude.py :: test_answers_go_out_before_the_reviews_and_usage_is_stored` no
+longer measures a 100 ms gap: the stand-in holds the stream until the test has the answer.
+`relay-rs` 13 unit tests,
 clippy clean. `ios`: `swift test` 278 passed in 27 suites (290 in 28 on Linux, where the 12 live
 tests are compiled and skipped); `live-test.sh` 12 of 12 on both rounds; `uicheck` OK on 39 files.
 `xcodebuild test`: not run.
