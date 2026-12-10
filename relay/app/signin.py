@@ -1,5 +1,6 @@
 """Signing in, without SQL and without FastAPI: validation, passwords, one-time codes, challenges,
-Apple / Google ID tokens with their key sets, and the throttle. accounts.py makes routes of it.
+Apple / Google ID tokens with their key sets, passkeys, app codes, and the throttle. accounts.py
+makes routes of it.
 
 Nothing here logs what passes through: emails, passwords, codes, nonces and ID tokens stay out
 of the logs.
@@ -21,11 +22,13 @@ import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import certifi
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from . import config
 
@@ -439,3 +442,190 @@ async def verify_id_token(provider: str, token: str, nonce: str) -> Identity:
     name = claims.get("name")
     return Identity(provider, subject, clean_email(email) if isinstance(email, str) else None,
                     clean_name(name) if isinstance(name, str) else None)
+
+
+# -------------------------------------------------------------------------------- passkeys
+#
+# WebAuthn without attestation and without CBOR: the page sends what the browser hands it
+# (getPublicKey() = SubjectPublicKeyInfo DER, getPublicKeyAlgorithm(), getAuthenticatorData()),
+# so the only binary layout read here is the fixed head of the authenticator data:
+# 32 bytes SHA-256(rp id) | 1 byte flags | 4 bytes counter | [16 bytes AAGUID | 2 bytes length | credential id | key]
+
+PASSKEY_TIMEOUT_MS = 120_000
+MAX_PASSKEYS = 10
+ES256, RS256 = -7, -257  # COSE algorithm numbers
+_UP, _UV, _AT = 0x01, 0x04, 0x40  # flags: user present, user verified, credential data attached
+_ORIGIN = re.compile(r"(https?)://([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?")
+
+
+class PasskeyRefused(Exception):
+    """A passkey registration or assertion that does not verify. Why is never told: 401 `passkey_invalid`."""
+
+
+def _origin(text: object) -> tuple[str, str] | None:
+    """An origin as a browser writes it, `scheme://host[:port]`, as (the same in one spelling, its host)."""
+    match = _ORIGIN.fullmatch(text.lower()) if isinstance(text, str) and len(text) <= 100 else None
+    if match is None:
+        return None
+    scheme, name, port = match.groups()
+    default = "80" if scheme == "http" else "443"
+    return f"{scheme}://{name}" + (f":{int(port)}" if port and str(int(port)) != default else ""), name
+
+
+def public_origin() -> str:
+    """PUBLIC_URL without its path: where links for the phone point, and the one address besides
+    http://localhost where passkeys work. Never taken from the request: behind the Rust relay
+    its address and scheme say nothing."""
+    parts = urlsplit(config.PUBLIC_URL)
+    origin = _origin(f"{parts.scheme}://{parts.netloc}")
+    return origin[0] if origin else config.PUBLIC_URL.rstrip("/")
+
+
+def shown_origin(origin: object) -> str | None:
+    """An Origin header that is safe to repeat in a sentence, else None."""
+    parsed = _origin(origin)
+    return parsed[0] if parsed else None
+
+
+def passkey_rp_id(origin: object) -> str | None:
+    """The relying-party id (the host) for an origin where passkeys are allowed: the origin of
+    PUBLIC_URL, and http://localhost on any port. None: not allowed. A passkey belongs to one
+    host, so the list is this short."""
+    parsed = _origin(origin)
+    if parsed is None:
+        return None
+    canonical, name = parsed
+    return name if canonical == public_origin() or (canonical.startswith("http://") and name == "localhost") else None
+
+
+def user_handle(user_id: UUID) -> str:
+    """The user id as a passkey carries it (user.id of WebAuthn): the 16 bytes, base64url."""
+    return _b64url(user_id.bytes)
+
+
+@dataclass(frozen=True)
+class ClientData:
+    """What the browser signed over (clientDataJSON), once its type, challenge and origin held."""
+
+    raw: bytes
+    challenge: str  # a valid, unspent challenge of the wanted purpose: the caller spends it last
+    rp_id: str
+
+
+def passkey_client_data(encoded: str, kind: str, purpose: str) -> ClientData:
+    """kind: webauthn.create | webauthn.get. Raises PasskeyRefused."""
+    raw = _unb64url(encoded)
+    try:
+        data = json.loads(raw) if raw else None
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or data.get("type") != kind:
+        raise PasskeyRefused
+    challenge, rp_id = data.get("challenge"), passkey_rp_id(data.get("origin"))
+    if not isinstance(challenge, str) or not challenge_ok(challenge, purpose) or rp_id is None:
+        raise PasskeyRefused
+    return ClientData(raw, challenge, rp_id)
+
+
+def _authenticator_data(encoded: str, rp_id: str, flags: int) -> bytes:
+    data = _unb64url(encoded)
+    if data is None or len(data) < 37 or not hmac.compare_digest(data[:32], hashlib.sha256(rp_id.encode()).digest()):
+        raise PasskeyRefused
+    if data[32] & flags != flags:
+        raise PasskeyRefused
+    return data
+
+
+def _load_key(der: bytes | None, alg: int):
+    """P-256 for ES256, RSA of 2048 bits and more for RS256. Anything else: None."""
+    try:
+        key = serialization.load_der_public_key(der or b"")
+    except Exception:  # cryptography raises ValueError, TypeError or UnsupportedAlgorithm here
+        return None
+    if alg == ES256 and isinstance(key, ec.EllipticCurvePublicKey) and isinstance(key.curve, ec.SECP256R1):
+        return key
+    if alg == RS256 and isinstance(key, rsa.RSAPublicKey) and key.key_size >= MIN_RSA_BITS:
+        return key
+    return None
+
+
+@dataclass(frozen=True)
+class NewPasskey:
+    challenge: str  # to spend, once the row may be written
+    rp_id: str
+    public_key: bytes  # SubjectPublicKeyInfo, DER
+    alg: int
+    sign_count: int
+
+
+def new_passkey(user_id: UUID, credential_id: str, client_data_json: str, authenticator_data: str,
+                public_key: str, alg: int) -> NewPasskey:
+    """Check what navigator.credentials.create() returned for a challenge this relay gave this
+    user. Spends nothing. Raises PasskeyRefused."""
+    client = passkey_client_data(client_data_json, "webauthn.create", f"register:{user_id.hex}")
+    data = _authenticator_data(authenticator_data, client.rp_id, _UP | _UV | _AT)
+    # The credential the authenticator made is the one being registered: its id is inside the data.
+    length = int.from_bytes(data[53:55], "big")
+    if len(data) < 55 or not credential_id or _b64url(data[55:55 + length]) != credential_id:
+        raise PasskeyRefused
+    key = _load_key(_unb64url(public_key), alg)
+    if key is None:
+        raise PasskeyRefused
+    der = key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return NewPasskey(client.challenge, client.rp_id, der, alg, int.from_bytes(data[33:37], "big"))
+
+
+def passkey_assertion(stored: dict | None, client: ClientData, authenticator_data: str, signature: str,
+                      user_handle: str | None) -> int:
+    """Check what navigator.credentials.get() returned against the stored passkey (None: there is
+    no such credential). Returns the new counter. Spends nothing. Raises PasskeyRefused."""
+    if stored is None or stored["rp_id"] != client.rp_id:  # a passkey works at the host it was made for
+        raise PasskeyRefused
+    data = _authenticator_data(authenticator_data, client.rp_id, _UP | _UV)
+    key, proof = _load_key(bytes(stored["public_key"]), stored["alg"]), _unb64url(signature)
+    if key is None or not proof:
+        raise PasskeyRefused
+    signed = data + hashlib.sha256(client.raw).digest()
+    try:
+        if stored["alg"] == ES256:
+            key.verify(proof, signed, ec.ECDSA(hashes.SHA256()))
+        else:
+            key.verify(proof, signed, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise PasskeyRefused from None
+    # A counter that does not grow is a copy of the authenticator, or a replay. Passkeys that
+    # sync (iCloud Keychain) do not count at all: zero, always.
+    count = int.from_bytes(data[33:37], "big")
+    if (count or stored["sign_count"]) and count <= stored["sign_count"]:
+        raise PasskeyRefused
+    if user_handle is not None and _unb64url(user_handle) != stored["user_id"].bytes:
+        raise PasskeyRefused
+    return count
+
+
+# ------------------------------------------------------------------------------- app codes
+
+APP_CODE_TTL_S, APP_CODE_PKCE_TTL_S = 120, 60  # the QR code on the page; the app's web sign-in sheet
+
+
+def new_app_code() -> str:
+    """A one-time code that carries a sign-in to the app: 43 characters, 256 bits. Case matters:
+    hash it as it is, never through normalize_code."""
+    return secrets.token_urlsafe(32)
+
+
+def pkce_challenge_ok(challenge: str) -> bool:
+    """A PKCE S256 challenge: the base64url of 32 bytes, 43 characters."""
+    raw = _unb64url(challenge)
+    return raw is not None and len(raw) == 32 and _b64url(raw) == challenge
+
+
+def pkce_ok(verifier: str | None, challenge: str | None) -> bool:
+    """RFC 7636, S256: base64url(SHA-256(verifier)) is the challenge the code was made for.
+    A code made without a challenge (the QR code) needs no verifier."""
+    if challenge is None:
+        return True
+    if verifier is None:
+        return False
+    made = _b64url(hashlib.sha256(verifier.encode("utf-8", "surrogatepass")).digest())
+    return hmac.compare_digest(made.encode(), challenge.encode())

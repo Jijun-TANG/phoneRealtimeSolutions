@@ -15,7 +15,11 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from urllib.parse import quote, urlencode
 from uuid import UUID
+
+import qrcode
+import qrcode.image.svg
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -90,14 +94,17 @@ async def _body(request: Request) -> bytes:
     return body
 
 
-def _fields(request: Request, body: bytes, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
-    """The body as the route's text fields. An optional field that is missing or null is None.
+def _fields(request: Request, body: bytes, required: tuple[str, ...], optional: tuple[str, ...] = (),
+            integers: tuple[str, ...] = ()) -> dict:
+    """The body as the route's fields: text, except the required whole numbers named in
+    `integers`. An optional field that is missing or null is None.
     An empty body means {} and needs no Content-Type: the page posts nothing to the routes that
     read no field, and through the Rust relay such a request arrives without either header."""
     if body and request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise Refused(415, "unsupported_media_type", "Send the request body as application/json.")
     wanted = ", ".join((*required, *(f"{name} (optional)" for name in optional)))
-    invalid = Refused(422, "invalid_request", f"Send a JSON object with these text fields: {wanted}.")
+    numbers = f", and as whole numbers: {', '.join(integers)}" if integers else ""
+    invalid = Refused(422, "invalid_request", f"Send a JSON object with these text fields: {wanted}{numbers}.")
     try:
         data = json.loads(body or b"{}")
     except (ValueError, RecursionError):
@@ -105,6 +112,11 @@ def _fields(request: Request, body: bytes, required: tuple[str, ...], optional: 
     if not isinstance(data, dict):
         raise invalid
     fields = {}
+    for name in integers:
+        value = data.get(name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise invalid
+        fields[name] = value
     for name in (*required, *optional):
         value = data.get(name)
         if value is None and name in optional:
@@ -312,6 +324,7 @@ async def email_reset(request: Request) -> Response:
     if done == "disabled":
         raise Refused(403, "account_disabled", "This account is disabled.")
     users.forget(done)  # the version moved: the old tokens die now, the new one works now
+    await store.expire_app_codes(done)
     return _signed_in(request, await _account(done))
 
 
@@ -362,6 +375,78 @@ async def google(request: Request) -> Response:
     return await _provider_sign_in(request, "google", "id_token", ("invite_code",))
 
 
+# -------------------------------------------------------------------------------- passkeys
+
+
+def _passkey_host(request: Request) -> str:
+    """The relying-party id for the page that is asking, from its Origin header (never from the
+    request's own address: behind the Rust relay that says nothing)."""
+    origin = request.headers.get("origin")
+    rp_id = signin.passkey_rp_id(origin)
+    if rp_id is None:
+        public, here = signin.public_origin(), signin.shown_origin(origin)
+        if here and here.startswith("https://"):
+            detail = (f"Passkeys are tied to one address. This page is open at {here} and this relay's PUBLIC_URL "
+                      f"is {public}. To use passkeys here, set PUBLIC_URL={here} in .env on the Mac and restart "
+                      "the Python relay.")
+        else:  # no Origin, or an http address other than localhost: no browser makes a passkey there
+            detail = (f"Passkeys are tied to one address. Open the relay at http://localhost on the Mac, or at "
+                      f"its PUBLIC_URL when that is an https address (it is {public}).")
+        raise Refused(403, "origin_not_allowed", detail)
+    return rp_id
+
+
+def _passkey_invalid() -> Refused:
+    return Refused(401, "passkey_invalid", "This passkey was not accepted.")
+
+
+@router.post("/v1/auth/passkey/options")
+async def passkey_options(request: Request) -> dict:
+    """What navigator.credentials.get() needs to sign in. Stateless, like the nonce of route 2."""
+    await _body(request)
+    rp_id = _passkey_host(request)
+    return {"challenge": signin.new_challenge("passkey"), "rp_id": rp_id, "timeout_ms": signin.PASSKEY_TIMEOUT_MS}
+
+
+@router.post("/v1/auth/passkey/login")
+async def passkey_login(request: Request) -> Response:
+    fields = _fields(request, await _body(request), ("id", "client_data_json", "authenticator_data", "signature"),
+                     ("user_handle",))
+    try:
+        client = signin.passkey_client_data(fields["client_data_json"], "webauthn.get", "passkey")
+        stored = await store.passkey(fields["id"])
+        count = signin.passkey_assertion(stored, client, fields["authenticator_data"], fields["signature"],
+                                         fields["user_handle"])
+    except signin.PasskeyRefused:
+        raise _passkey_invalid() from None
+    # Everything held. The challenge is spent now and not before: a failed attempt burns nothing.
+    # Then the counter, in one statement: the same assertion sent twice at once signs in once.
+    if not signin.spend_challenge(client.challenge, "passkey") or not await store.passkey_used(fields["id"], count):
+        raise _passkey_invalid()
+    row = await store.account(user_id=stored["user_id"])
+    if row is None:  # deleted in this very moment
+        raise _passkey_invalid()
+    return _signed_in(request, row)
+
+
+# ------------------------------------------------------------------------------- app codes
+
+
+@router.post("/v1/auth/exchange")
+async def exchange(request: Request) -> Response:
+    """The app trades a one-time code (the page's QR code, or the web sign-in sheet's) for a token."""
+    fields = _fields(request, await _body(request), ("code",), ("verifier",))
+    invalid = Refused(403, "code_invalid", "This code has expired or was already used.")
+    # Consumed first, then the verifier: a wrong verifier burns the code, so nobody tries a second one.
+    code = await store.consume_code(signin.hash_code(fields["code"]), "app")
+    if code is None or not signin.pkce_ok(fields["verifier"], code["challenge"]):
+        raise invalid
+    row = await store.account(user_id=code["user_id"])
+    if row is None:
+        raise invalid
+    return _signed_in(request, row)
+
+
 # ----------------------------------------------------------------------------- the account
 
 
@@ -394,6 +479,7 @@ async def change_password(request: Request, user: User = Depends(_caller)) -> Re
     if not await store.set_password(user.id, row["password_hash"], await _hash(password), bump=True):
         raise Refused(403, "wrong_password", "The current password is wrong.")
     users.forget(user.id)  # every other device and the web page are signed out; this reply carries the new token
+    await store.expire_app_codes(user.id)
     return _signed_in(request, await _account(user.id))
 
 
@@ -403,6 +489,7 @@ async def rotate(request: Request, user: User = Depends(_caller)) -> Response:
     await _body(request)
     await store.bump_token_version(user.id)
     users.forget(user.id)
+    await store.expire_app_codes(user.id)  # a QR code still on some screen is a sign-in too
     return _signed_in(request, await _account(user.id))
 
 
@@ -437,3 +524,89 @@ async def delete(request: Request, user: User = Depends(_caller)) -> Response:
         _sweeps.add(sweep)
         sweep.add_done_callback(_sweeps.discard)
     return Response(status_code=204)
+
+
+# ----------------------------------------------------------- the account's passkeys and codes
+
+
+@router.post("/v1/me/passkeys/options")
+async def new_passkey_options(request: Request, user: User = Depends(_caller)) -> dict:
+    """What navigator.credentials.create() needs. The bearer token alone never adds a way to
+    sign in: the challenge that lets a passkey in is only made for the current password."""
+    fields = _fields(request, await _body(request), ("current_password",))
+    rp_id = _passkey_host(request)
+    row = await _account(user.id)
+    if row["password_hash"] is None:
+        raise Refused(409, "no_password", "This account has no password: set one with a reset code, then add a passkey.")
+    await check_current_password(user.id, row["password_hash"], fields["current_password"])
+    if len(row["passkeys"]) >= signin.MAX_PASSKEYS:
+        raise _too_many_passkeys()
+    return {
+        "challenge": signin.new_challenge(f"register:{user.id.hex}"),
+        "rp": {"id": rp_id, "name": "AskRelay"},
+        "user": {"id": signin.user_handle(user.id), "name": row["email"] or row["name"],
+                 "display_name": row["display_name"] or row["name"]},
+        "pub_key_cred_params": [{"type": "public-key", "alg": signin.ES256}, {"type": "public-key", "alg": signin.RS256}],
+        "exclude_credentials": [key["credential_id"] for key in row["passkeys"]],
+        "timeout_ms": signin.PASSKEY_TIMEOUT_MS,
+    }
+
+
+def _too_many_passkeys() -> Refused:
+    return Refused(409, "too_many_passkeys", f"This account already has {signin.MAX_PASSKEYS} passkeys: remove one first.")
+
+
+@router.post("/v1/me/passkeys")
+async def add_passkey(request: Request, user: User = Depends(_caller)) -> Response:
+    fields = _fields(request, await _body(request), ("name", "id", "client_data_json", "authenticator_data", "public_key"),
+                     integers=("public_key_alg",))
+    name = signin.clean_name(fields["name"])
+    if name is None:
+        raise Refused(422, "invalid_name", "The name must have 1 to 80 characters.")
+    _passkey_host(request)
+    try:
+        made = signin.new_passkey(user.id, fields["id"], fields["client_data_json"], fields["authenticator_data"],
+                                  fields["public_key"], fields["public_key_alg"])
+    except signin.PasskeyRefused:
+        raise _passkey_invalid() from None
+    if len((await _account(user.id))["passkeys"]) >= signin.MAX_PASSKEYS:  # said before the challenge is spent
+        raise _too_many_passkeys()
+    if not signin.spend_challenge(made.challenge, f"register:{user.id.hex}"):
+        raise _passkey_invalid()
+    added = await store.insert_passkey(user.id, fields["id"], made.rp_id, made.public_key, made.alg, made.sign_count,
+                                       name, signin.MAX_PASSKEYS)
+    if added == "too_many":
+        raise _too_many_passkeys()
+    if added == "exists":
+        raise Refused(409, "passkey_exists", "This passkey is already registered.")
+    return JSONResponse(account_json(await _account(user.id)), 201)
+
+
+@router.delete("/v1/me/passkeys/{credential_id}")
+async def remove_passkey(credential_id: str, user: User = Depends(_caller)) -> dict:
+    if not await store.delete_passkey(user.id, credential_id):
+        raise Refused(404, "not_found", "This account has no such passkey.")
+    return account_json(await _account(user.id))
+
+
+def _qr_svg(link: str) -> str:
+    return qrcode.make(link, image_factory=qrcode.image.svg.SvgPathImage, border=2).to_string().decode()
+
+
+@router.post("/v1/me/app-code")
+async def app_code(request: Request, user: User = Depends(_caller)) -> Response:
+    """A one-time code that signs the app in as this user. With a PKCE challenge: for the app's
+    web sign-in sheet, which alone knows the verifier. Without: the QR code the page shows."""
+    fields = _fields(request, await _body(request), (), ("challenge",))
+    challenge = fields["challenge"]
+    if challenge is not None and not signin.pkce_challenge_ok(challenge):
+        raise Refused(422, "invalid_request", "The challenge must be a PKCE S256 challenge: 43 base64url characters.")
+    code = signin.new_app_code()
+    ttl = signin.APP_CODE_PKCE_TTL_S if challenge else signin.APP_CODE_TTL_S
+    await store.insert_code(signin.hash_code(code), "app", ttl, user_id=user.id, challenge=challenge)
+    reply = {"code": code, "expires_in": ttl}
+    if challenge is None:
+        # Built the way app.pair builds its link, from PUBLIC_URL: the address the phone must use.
+        reply["link"] = "askrelay://account?" + urlencode({"url": signin.public_origin(), "code": code}, quote_via=quote)
+        reply["qr_svg"] = await asyncio.to_thread(_qr_svg, reply["link"])
+    return JSONResponse(reply, 201)

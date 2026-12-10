@@ -1,0 +1,367 @@
+// The relay's web page in Chromium, as a person uses it: account, passkey, iPhone, the app's
+// sign-in sheet, sign out, the practice link, French. Run by test_web.py against a Python relay
+// with the fake model; the passkeys come from Chromium's virtual authenticator (CDP).
+//
+//   node web_flow.js   with the environment test_web.py sets:
+//     ASKRELAY_WEB_FLOW   JSON: { base, invite, badInvite, pairToken, question, python, relayDir, shots }
+//
+// Every step asserts what is on the screen. Prints one JSON line: { ok, steps, secrets }.
+"use strict";
+const { chromium } = require("playwright");
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+const cfg = JSON.parse(process.env.ASKRELAY_WEB_FLOW);
+const BASE = cfg.base;                       // http://localhost:<port>
+const PUBLIC = "http://my-mac.local:8000";   // the relay's PUBLIC_URL in this test
+// RFC 7636, appendix B: the PKCE pair the app's tests use too.
+const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const NAME = "Web Tester", EMAIL = `web-${Date.now()}@example.org`, PASSWORD = "first-pass-" + Date.now(), NEW_PASSWORD = "second-pass-" + Date.now();
+const steps = [], secrets = [PASSWORD, NEW_PASSWORD, cfg.invite, cfg.pairToken, cfg.pairToken.split(".")[1]];
+
+function check(condition, what) { if (!condition) throw new Error("not true: " + what); }
+function step(name) { steps.push(name); }
+async function post(route, body, token) {
+  const response = await fetch(BASE + route, { method: "POST", body: body ? JSON.stringify(body) : undefined, headers: {
+    ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) } });
+  return { status: response.status, body: await response.json().catch(() => null) };
+}
+async function me(token) { return (await fetch(BASE + "/v1/me", { headers: { Authorization: "Bearer " + token } })).status; }
+
+async function main() {
+  const browser = await chromium.launch();
+  const failures = [];
+  const open = async (options = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 900 }, locale: "en-US", ...options });
+    const page = await context.newPage();
+    page.on("pageerror", error => failures.push(String(error)));
+    page.on("dialog", dialog => dialog.accept());   // the two confirm() questions: remove a passkey, sign out everywhere
+    return page;
+  };
+  const shot = async (page, name) => {
+    if (!cfg.shots) return;
+    fs.mkdirSync(cfg.shots, { recursive: true });
+    await page.screenshot({ path: path.join(cfg.shots, name + ".png"), fullPage: true });
+  };
+  const visible = (page, selector) => page.locator(selector).waitFor({ state: "visible", timeout: 10000 });
+  const hidden = (page, selector) => page.locator(selector).waitFor({ state: "hidden", timeout: 10000 });
+  const says = async (page, selector, text) => {
+    try {
+      await page.waitForFunction(([sel, wanted]) => (document.querySelector(sel)?.textContent || "").includes(wanted), [selector, text], { timeout: 10000 });
+    } catch { throw new Error(`${selector} never said "${text}": it says "${await page.locator(selector).textContent()}"`); }
+  };
+  const stored = page => page.evaluate(() => localStorage.getItem("askrelay.token"));
+  const signIn = async (page, password = PASSWORD) => {
+    await page.fill("#si-email", EMAIL); await page.fill("#si-password", password);
+    await page.click("#si-submit");
+  };
+
+  const page = await open();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true } });
+
+  // ------------------------------------------------------------------ the sign-in card
+  step("the sign-in card: email and password first, the token field folded away");
+  await page.goto(BASE + "/");
+  await visible(page, "#login"); await says(page, "#card-title", "Sign in");
+  await visible(page, "#si-email"); await visible(page, "#passkey-signin");
+  check(!await page.isVisible("#token-input"), "the token field is not shown until asked for");
+  check(!await page.isVisible("#tabs"), "no tabs while signed out");
+  check(await page.getAttribute("#si-email", "autocomplete") === "username" && await page.getAttribute("#si-password", "autocomplete") === "current-password", "autocomplete on the sign-in form");
+  await shot(page, "signin-light");
+
+  step("the user's old mistake: a password typed in the token field is told what a token is");
+  await page.click("#token-details summary");
+  await visible(page, "#token-input");
+  check((await page.textContent("#token-details")).includes("uv run python -m app.pair --name me"), "the command that prints a token");
+  await page.fill("#token-input", "askrelay-secret"); await page.press("#token-input", "Enter");
+  await says(page, "#login-error", "This is not a token.");
+  await shot(page, "signin-token-mistake");
+  check(await stored(page) === null, "nothing was stored");
+
+  step("at the numeric address the passkey button gives way to a link to localhost");
+  const numeric = await open();
+  await numeric.goto(BASE.replace("localhost", "127.0.0.1") + "/");
+  await visible(numeric, "#passkey-why"); await says(numeric, "#passkey-why", "Passkeys don't work at a numeric address.");
+  check(!await numeric.isVisible("#passkey-signin"), "no passkey button at 127.0.0.1");
+  check(await numeric.getAttribute("#passkey-why a", "href") === BASE + "/", "the link goes to localhost on the same port");
+  await numeric.context().close();
+
+  // ------------------------------------------------------------------ create account
+  step("the invite link opens Create account with the code filled in, and leaves the address bar clean");
+  await page.goto(BASE + "/#invite=" + cfg.invite);
+  await visible(page, "#form-create"); await says(page, "#card-title", "Create account");
+  check(await page.inputValue("#ca-invite") === cfg.invite, "the invite code is filled in");
+  check(page.url() === BASE + "/", "the fragment is gone: " + page.url());
+  const help = await page.textContent("#form-create");
+  check(help.includes("uv run python -m app.account invite") && help.includes("No email is ever sent."), "where the code comes from, and no email");
+  check(await page.getAttribute("#ca-invite", "autocomplete") === "off" && await page.getAttribute("#ca-password", "autocomplete") === "new-password", "autocomplete on the create form");
+  await shot(page, "create-light");
+
+  step("a code that does not work says how to get one");
+  await page.fill("#ca-invite", cfg.badInvite);
+  await page.fill("#ca-name", NAME); await page.fill("#ca-email", EMAIL); await page.fill("#ca-password", PASSWORD);
+  await page.press("#ca-password", "Enter");   // Enter submits
+  await says(page, "#ca-error", "This invite code no longer works");
+  check(await page.isEnabled("#ca-submit"), "the button is back after the answer");
+
+  step("create account with an invite: lands on the Account panel");
+  await page.fill("#ca-invite", cfg.invite);
+  await page.press("#ca-password", "Enter");
+  await visible(page, "#account"); await visible(page, "#tabs");
+  await says(page, "#acc-name", NAME); await says(page, "#acc-email", EMAIL); await says(page, "#acc-methods", "Password");
+  await says(page, "#passkey-list", "No passkey yet.");
+  const firstToken = await stored(page);
+  check(/^[0-9a-f]{32}\.[0-9a-f]{64}$/.test(firstToken), "the relay token is kept in localStorage");
+  secrets.push(firstToken, firstToken.split(".")[1]);
+  check(await page.inputValue("#ca-password") === "", "the password does not stay in the page");
+  await shot(page, "account-light");
+
+  // ------------------------------------------------------------------ sign out, wrong password, sign in
+  step("sign out");
+  await page.click("#sign-out");
+  await visible(page, "#login"); await says(page, "#card-notice", "You are signed out on this browser.");
+  check(await stored(page) === null, "the token is forgotten");
+  check(await me(firstToken) === 200, "signing out here does not kill the token elsewhere");
+
+  step("wrong password: the error text");
+  await signIn(page, "not-the-password");
+  await says(page, "#si-error", "Wrong email or password.");
+  check(await page.getAttribute("#si-error", "role") === "alert", "the error is announced");
+  check(await page.isEnabled("#si-submit") && await page.isVisible("#login"), "still on the card, the button is back");
+
+  step("sign in: the practice tab");
+  await signIn(page);
+  await visible(page, "#practice"); await hidden(page, "#login");
+  check(await page.getAttribute("#tab-practice", "aria-selected") === "true", "the practice tab is selected");
+  check(await stored(page) === firstToken, "the same account, its ordinary token");
+
+  // ------------------------------------------------------------------ passkey
+  step("add a passkey: the wrong current password is refused, the right one adds it");
+  await page.click("#tab-account");
+  await visible(page, "#form-passkey");
+  const passkeyHelp = await page.textContent("#form-passkey");
+  check(passkeyHelp.includes("A passkey made here opens this page on this Mac only.") && passkeyHelp.includes("Save it in Passwords (iCloud Keychain)"), "where a passkey made here works, and where to save it");
+  await page.fill("#pk-name", "Virtual key"); await page.fill("#pk-password", "not-the-password");
+  await page.click("#pk-submit");
+  await says(page, "#pk-add-error", "The current password is wrong.");
+  check((await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length === 0, "no passkey was made");
+  await page.fill("#pk-password", PASSWORD);
+  await page.press("#pk-password", "Enter");
+  await says(page, "#passkey-list", "Virtual key"); await says(page, "#pk-add-done", "was added");
+  await says(page, "#acc-methods", "Password, Passkey"); await says(page, "#passkey-list", "never used");
+  const made = (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials;
+  check(made.length === 1 && made[0].isResidentCredential && made[0].rpId === "localhost", "one discoverable passkey for localhost");
+  check(await page.inputValue("#pk-password") === "", "the password does not stay in the page");
+  await shot(page, "account-passkey-light");
+
+  step("sign out, then sign in with the passkey alone");
+  await page.click("#sign-out");
+  await visible(page, "#passkey-signin");
+  await page.click("#passkey-signin");
+  await visible(page, "#practice");
+  check(await stored(page) === firstToken, "the passkey signs in to the same account");
+  await page.click("#tab-account");
+  await says(page, "#passkey-list", "last used");
+
+  // ------------------------------------------------------------------ connect an iPhone
+  step("Connect an iPhone: the QR code, the link, the address the phone will use; the code works once");
+  await page.click("#qr-show");
+  await visible(page, "#qr-img");
+  check((await page.getAttribute("#qr-img", "src")).startsWith("data:image/svg+xml;base64,"), "the QR code is an image");
+  await page.waitForFunction(() => document.querySelector("#qr-img").naturalWidth > 0);
+  const link = await page.textContent("#qr-link");
+  check(link.startsWith("askrelay://account?url=http%3A%2F%2Fmy-mac.local%3A8000&code=") && await page.getAttribute("#qr-link", "href") === link, "the link under the QR code: " + link);
+  await says(page, "#qr-where", `The iPhone will connect to ${PUBLIC}.`);
+  check(/Valid for 1:5\d|Valid for 2:00/.test(await page.textContent("#qr-clock")), "the countdown starts at two minutes");
+  await shot(page, "qr-light");
+  const qrCode = new URLSearchParams(link.split("?")[1]).get("code");
+  secrets.push(qrCode);
+  const phone = await post("/v1/auth/exchange", { code: qrCode });
+  check(phone.status === 200 && phone.body.account.email === EMAIL && phone.body.token === firstToken, "the phone is signed in to this account");
+  const again = await post("/v1/auth/exchange", { code: qrCode });
+  check(again.status === 403 && again.body.code === "code_invalid", "a second exchange fails");
+
+  step("at 0:00 the code is replaced by 'This code has expired.' and a New code button");
+  await page.route("**/v1/me/app-code", async route => {   // the same answer, only shorter-lived
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), expires_in: 2 } });
+  });
+  await page.reload(); await visible(page, "#practice");
+  await page.click("#tab-account"); await page.click("#qr-show");
+  await visible(page, "#qr-img");
+  await visible(page, "#qr-expired"); await says(page, "#qr-expired", "This code has expired.");
+  check(!await page.isVisible("#qr-img") && await page.textContent("#qr-link") === "", "the dead code is off the screen");
+  await page.unroute("**/v1/me/app-code");
+  await page.click("#qr-new");
+  await visible(page, "#qr-img"); await hidden(page, "#qr-expired");
+
+  step("a PUBLIC_URL that points at the Mac itself is refused, not shown as a QR code");
+  await page.route("**/v1/me/app-code", route => route.fulfill({ status: 201, json: {
+    code: "x".repeat(43), expires_in: 120, link: "askrelay://account?url=http%3A%2F%2Flocalhost%3A8000&code=" + "x".repeat(43), qr_svg: "<svg xmlns='http://www.w3.org/2000/svg'/>" } }));
+  await page.reload(); await visible(page, "#practice");
+  await page.click("#tab-account"); await page.click("#qr-show");
+  await says(page, "#qr-refused", "A phone cannot use this address. Set PUBLIC_URL in .env");
+  check(!await page.isVisible("#qr-img"), "no QR code for an address no phone can reach");
+  await page.unroute("**/v1/me/app-code");
+
+  // ------------------------------------------------------------------ opened by the app
+  const appLink = state => `${BASE}/#app_challenge=${CHALLENGE}&app_state=${state}`;
+  const returned = async (state) => {
+    await visible(page, "#return-link");
+    const href = await page.getAttribute("#return-link", "href");
+    check(new RegExp(`^askrelay://auth\\?code=[A-Za-z0-9_-]{43}&state=${state}$`).test(href), "the way back to the app: " + href);
+    await says(page, "#return-link", "Return to AskRelay");
+    check(!await page.isVisible("#card-forms") && !await page.isVisible("#tabs"), "only the way back is on the page");
+    const code = new URLSearchParams(href.split("?")[1]).get("code");
+    secrets.push(code);
+    return code;
+  };
+
+  step("the app's sign-in page, already signed in here: Continue, then the askrelay://auth link");
+  await page.goto(appLink("state-one"));
+  await visible(page, "#continue-as"); await says(page, "#card-title", "Sign in to continue in AskRelay");
+  await says(page, "#continue-text", `You are signed in here as ${NAME} (${EMAIL}).`);
+  check(page.url() === BASE + "/" && !await page.isVisible("#tabs") && !await page.isVisible("#si-email"), "only the question is on the page");
+  await shot(page, "app-continue-light");
+  await page.click("#continue-go");
+  const sheetCode = await returned("state-one");
+  await shot(page, "app-return-light");
+  const noVerifier = await post("/v1/auth/exchange", { code: sheetCode });
+  check(noVerifier.status === 403 && noVerifier.body.code === "code_invalid", "without the verifier the code opens nothing");
+  check((await post("/v1/auth/exchange", { code: sheetCode, verifier: VERIFIER })).status === 403, "and that try used the code up");
+
+  step("the app's sign-in page, signed out: sign in with the passkey, and the code needs the right verifier");
+  await page.evaluate(() => localStorage.removeItem("askrelay.token"));
+  await page.reload(); await visible(page, "#si-email");
+  await page.goto(appLink("state-two"));   // a link opened in a tab that already shows the page
+  await visible(page, "#form-signin"); await says(page, "#card-title", "Sign in to continue in AskRelay");
+  check(!await page.isVisible("#token-details") && !await page.isVisible("#continue-as"), "no token field for the app, nobody to continue as");
+  await page.click("#passkey-signin");
+  const passkeyCode = await returned("state-two");
+  const wrong = await post("/v1/auth/exchange", { code: passkeyCode, verifier: VERIFIER + "x" });
+  check(wrong.status === 403 && wrong.body.code === "code_invalid", "a wrong verifier is refused");
+  await page.goto(appLink("state-three"));
+  await visible(page, "#continue-as"); await page.click("#continue-go");
+  const right = await post("/v1/auth/exchange", { code: await returned("state-three"), verifier: VERIFIER });
+  check(right.status === 200 && right.body.account.email === EMAIL && right.body.account.methods.join() === "password,passkey", "the right verifier signs the app in");
+
+  step("an app link that is not whole says so");
+  await page.goto(`${BASE}/#app_challenge=short&app_state=x`);
+  await says(page, "#card-notice", "This sign-in link is not complete.");
+
+  // ------------------------------------------------------------------ remove the passkey
+  step("remove the passkey: it no longer signs in");
+  await page.goto(BASE + "/"); await visible(page, "#practice");
+  await page.click("#tab-account");
+  await page.click("#passkey-list button");
+  await says(page, "#passkey-list", "No passkey yet.");
+  await page.waitForFunction(() => document.querySelector("#acc-methods").textContent === "Password");
+  await page.click("#sign-out"); await visible(page, "#passkey-signin");
+  await page.click("#passkey-signin");
+  await says(page, "#pk-error", "This passkey was not accepted.");
+
+  // ------------------------------------------------------------------ sign out everywhere
+  step("sign out everywhere: the old token is refused");
+  await signIn(page); await visible(page, "#practice");
+  await page.click("#tab-account"); await visible(page, "#sign-out-all");
+  await page.click("#sign-out-all");
+  await visible(page, "#login"); await says(page, "#card-notice", "Signed out everywhere");
+  check(await stored(page) === null, "this browser is signed out too");
+  check(await me(firstToken) === 401, "the old token is refused");
+
+  step("forgot password: a reset code printed on the Mac sets a new one");
+  const printed = execFileSync(cfg.python, ["-m", "app.account", "reset", EMAIL], { cwd: cfg.relayDir, encoding: "utf8" });
+  const resetCode = /: ([0-9A-Z]{5}-[0-9A-Z]{5})\n/.exec(printed)[1];
+  secrets.push(resetCode);
+  await page.fill("#si-email", EMAIL);
+  await page.click("#go-forgot");
+  await visible(page, "#form-forgot"); await says(page, "#card-title", "Reset the password");
+  check((await page.textContent("#form-forgot")).includes("uv run python -m app.account reset"), "the command that prints the code");
+  check(await page.inputValue("#fp-email") === EMAIL && await page.getAttribute("#fp-code", "autocomplete") === "off", "the email is carried over");
+  await page.fill("#fp-code", "AAAAA-AAAAA"); await page.fill("#fp-password", NEW_PASSWORD);
+  await page.press("#fp-password", "Enter");
+  await says(page, "#fp-error", "This reset code no longer works");
+  await page.fill("#fp-code", resetCode.toLowerCase());   // typed in lower case: forgiven
+  await page.press("#fp-password", "Enter");
+  await visible(page, "#practice");
+  const account = await stored(page);
+  secrets.push(account, account.split(".")[1]);
+  check((await post("/v1/auth/email/login", { email: EMAIL, password: PASSWORD })).status === 401, "the old password is gone");
+
+  // ------------------------------------------------------------------ the practice link of app.pair
+  step("the practice link /#t=<token> of a user made by app.pair still works: practice, history, account");
+  const paired = await open();
+  await paired.goto(`${BASE}/#t=${cfg.pairToken}`);
+  await visible(paired, "#practice");
+  check(paired.url() === BASE + "/", "the token is out of the address bar");
+  check(await stored(paired) === cfg.pairToken, "and kept for the next visit");
+  await paired.click("#next");
+  await says(paired, "#q-text", cfg.question);
+  await paired.click("#q-choices button");
+  await visible(paired, "#feedback");
+  await paired.click("#tab-history");
+  await says(paired, "#list", cfg.question);
+  await paired.click("#tab-account");
+  await says(paired, "#acc-name", cfg.pairName); await says(paired, "#acc-methods", "A pairing token only");
+  check(!await paired.isVisible("#passkeys-card") && !await paired.isVisible("#acc-email") && await paired.isVisible("#qr-show"), "a name and Connect an iPhone, no passkeys");
+  await shot(paired, "account-paired-light");
+  step("a token that the relay refuses goes back to the card, in the token field's words");
+  await paired.goto(`${BASE}/#t=${"0".repeat(32)}.${"0".repeat(64)}`);
+  await says(paired, "#login-error", "This token was not accepted.");
+  check(await paired.isVisible("#token-input"), "the token field is open");
+  await paired.context().close();
+
+  // ------------------------------------------------------------------ French
+  step("French");
+  await page.click("#lang-toggle");
+  await says(page, "#tab-account", "Compte"); await says(page, "#tab-practice", "Entraînement");
+  check(await page.getAttribute("html", "lang") === "fr", "the document says it is French");
+  await page.click("#tab-account");
+  await says(page, "#acc-methods", "Mot de passe"); await says(page, "#sign-out-all", "Se déconnecter partout");
+  await page.click("#qr-show"); await visible(page, "#qr-img");
+  await says(page, "#qr-where", `L'iPhone se connectera à ${PUBLIC}.`);
+  await shot(page, "qr-fr");
+  await page.click("#sign-out");
+  await says(page, "#card-title", "Se connecter"); await says(page, "#card-notice", "Vous êtes déconnecté sur ce navigateur.");
+  await signIn(page, "pas-le-bon");
+  await says(page, "#si-error", "E-mail ou mot de passe incorrect.");
+  await shot(page, "signin-fr");
+  await page.click("#mode-create");
+  await says(page, "#form-create", "Aucun e-mail n'est jamais envoyé.");
+  await shot(page, "create-fr");
+  check(await page.evaluate(() => localStorage.getItem("askrelay.ui")) === "fr", "the language is remembered");
+  await page.click("#mode-signin"); await signIn(page, NEW_PASSWORD);
+  await visible(page, "#practice"); await page.click("#tab-account"); await says(page, "#acc-name", NAME);
+  await shot(page, "account-fr");
+
+  // ------------------------------------------------------------------ what a human should look at
+  step("screenshots: dark, and a 390-pixel-wide phone");
+  for (const [suffix, options] of [["dark", { colorScheme: "dark" }],
+                                   ["phone", { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true }],
+                                   ["phone-dark", { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, colorScheme: "dark" }]]) {
+    const view = await open(options);
+    await view.goto(BASE + "/"); await visible(view, "#si-email");
+    await shot(view, "signin-" + suffix);
+    await view.goto(`${BASE}/#t=${account}`); await visible(view, "#practice");   // #t= works for an account's token too
+    await view.click("#tab-account"); await says(view, "#acc-email", EMAIL);
+    const overflow = await view.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(overflow <= 0, `nothing is wider than the screen (${suffix}: ${overflow}px)`);
+    await shot(view, "account-" + suffix);
+    await view.click("#qr-show"); await visible(view, "#qr-img");
+    await view.locator("#qr-img").scrollIntoViewIfNeeded();
+    await shot(view, "qr-" + suffix);
+    await view.context().close();
+  }
+
+  await browser.close();
+  check(failures.length === 0, "no script error on the page: " + failures.join(" | "));
+}
+
+main().then(
+  () => { console.log(JSON.stringify({ ok: true, steps, secrets })); },
+  error => { console.log(JSON.stringify({ ok: false, failed_at: steps[steps.length - 1], error: String(error && error.stack || error), steps })); process.exit(1); });

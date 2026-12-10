@@ -166,6 +166,12 @@ async def find_code(code_hash: str, kind: str) -> dict | None:
     )
 
 
+async def consume_code(code_hash: str, kind: str) -> dict | None:
+    """Use a one-time code up: its row (email, user_id, challenge) exactly once, None from then on
+    and for a code that is unknown or expired."""
+    return await _one(_CONSUME_CODE, (code_hash, kind))
+
+
 async def create_account(*, email: str | None, display_name: str | None, password_hash: str | None,
                          invite_hash: str, identity: tuple[str, str] | None = None) -> UUID | str:
     """One transaction: the invite is consumed and the account written, or neither, so a signup
@@ -266,6 +272,56 @@ async def delete_user(user_id: UUID) -> list[UUID]:
             "delete from auth_codes where kind = 'reset' and email = (select email from users where id = %s)", (user_id,))
         await conn.execute("delete from users where id = %s", (user_id,))
     return sessions
+
+
+async def expire_app_codes(user_id: UUID) -> None:
+    """Signing out everywhere (rotate, a new password): the user's app codes not yet exchanged die too."""
+    await _run("update auth_codes set used_at = now() where kind = 'app' and user_id = %s and used_at is null", (user_id,))
+
+
+async def passkey(credential_id: str) -> dict | None:
+    """A stored passkey with what an assertion is checked against."""
+    return await _one(
+        "select credential_id, user_id, rp_id, public_key, alg, sign_count from passkeys where credential_id = %s",
+        (credential_id,),
+    )
+
+
+async def insert_passkey(user_id: UUID, credential_id: str, rp_id: str, public_key: bytes, alg: int,
+                         sign_count: int, name: str, limit: int) -> str:
+    """Add a passkey to a user: 'ok', or what refused it: 'exists' (this credential is already
+    registered, here or on another account) | 'too_many' (the user has `limit`) | 'gone' (no such user)."""
+    async with pool.connection() as conn, conn.transaction():
+        # The row lock: two additions at once count each other.
+        cur = await conn.execute("select 1 from users where id = %s for update", (user_id,))
+        if await cur.fetchone() is None:
+            return "gone"
+        cur = await conn.execute("select count(*) as n from passkeys where user_id = %s", (user_id,))
+        if (await cur.fetchone())["n"] >= limit:
+            return "too_many"
+        cur = await conn.execute(
+            "insert into passkeys (credential_id, user_id, rp_id, public_key, alg, sign_count, name) "
+            "values (%s, %s, %s, %s, %s, %s, %s) on conflict do nothing returning credential_id",
+            (credential_id, user_id, rp_id, public_key, alg, sign_count, name))
+        return "ok" if await cur.fetchone() else "exists"
+
+
+async def passkey_used(credential_id: str, sign_count: int) -> bool:
+    """Remember a sign-in with this passkey: its counter and the moment. ONE statement that also
+    holds the counter rule, so of two requests bringing the same assertion one gets False."""
+    row = await _one(
+        "update passkeys set sign_count = %(n)s, last_used_at = now() where credential_id = %(id)s "
+        "and (sign_count < %(n)s or (sign_count = 0 and %(n)s = 0)) returning credential_id",
+        {"id": credential_id, "n": sign_count},
+    )
+    return row is not None
+
+
+async def delete_passkey(user_id: UUID, credential_id: str) -> bool:
+    """Remove a passkey of this user. False: the user has no such passkey."""
+    row = await _one("delete from passkeys where credential_id = %s and user_id = %s returning credential_id",
+                     (credential_id, user_id))
+    return row is not None
 
 
 async def delete_expired_codes() -> int:

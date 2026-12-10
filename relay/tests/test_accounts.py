@@ -24,10 +24,13 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import qrcode
+import qrcode.image.svg
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 
 from test_api import JPEG, ask, events, new_session, run
 
@@ -126,14 +129,14 @@ def refused(response, status: int, code: str):
     return response
 
 
-def signed_in(response, status: int = 200, created: bool = False) -> SimpleNamespace:
+def signed_in(response, status: int = 200, created: bool = False, passkeys: int = 0) -> SimpleNamespace:
     """An AuthResult, checked field for field."""
     assert response.status_code == status, response.text
     body = response.json()
     assert set(body) == {"token", "account", "created"} and body["created"] is created
     account = body["account"]
     assert set(account) == {"id", "name", "email", "methods", "passkeys", "created_at"}
-    assert uuid.UUID(account["id"]) and STAMP.fullmatch(account["created_at"]) and account["passkeys"] == []
+    assert uuid.UUID(account["id"]) and STAMP.fullmatch(account["created_at"]) and len(account["passkeys"]) == passkeys
     assert re.fullmatch(r"[0-9a-f]{32}\.[0-9a-f]{64}", body["token"]) and body["token"].startswith(uuid.UUID(account["id"]).hex)
     secret(body["token"])
     secret(body["token"].split(".")[1])
@@ -1725,6 +1728,671 @@ def test_purge_deletes_the_codes_that_expired_more_than_a_day_ago(client):
     assert rows_left(client, user.id, kept_session)["sessions"] == 1 and photo_exists(client, kept_session.photo)
 
 
+# -------------------------------------------------------------------------------- passkeys
+
+PASSKEY_OPTIONS, PASSKEY_LOGIN, EXCHANGE = "/v1/auth/passkey/options", "/v1/auth/passkey/login", "/v1/auth/exchange"
+NEW_PASSKEY, MY_PASSKEYS, APP_CODE = "/v1/me/passkeys/options", "/v1/me/passkeys", "/v1/me/app-code"
+LOCAL = "http://localhost:8000"  # where the browser on the Mac has the page
+UP, UV, AT = 0x01, 0x04, 0x40  # authenticator flags: user present, user verified, credential data attached
+SPKI = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+RSA_PASSKEY = rsa.generate_private_key(65537, 2048)
+
+
+def unb64url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+class Authenticator:
+    """A passkey authenticator in software: what the browser and Touch ID hand the page, built
+    by hand with a real key and a real signature, so a test can get exactly one thing wrong."""
+
+    def __init__(self, origin: str = LOCAL, key=None, counts: bool = True) -> None:
+        self.origin, self.key, self.counts = origin, key or ec.generate_private_key(ec.SECP256R1()), counts
+        self.id, self.count, self.user_handle = uuid.uuid4().bytes + uuid.uuid4().bytes, 0, None
+
+    @property
+    def credential_id(self) -> str:
+        return b64url(self.id)
+
+    @property
+    def alg(self) -> int:
+        return -7 if isinstance(self.key, ec.EllipticCurvePrivateKey) else -257
+
+    def sign(self, message: bytes) -> bytes:
+        if self.alg == -7:
+            return self.key.sign(message, ec.ECDSA(hashes.SHA256()))
+        return self.key.sign(message, padding.PKCS1v15(), hashes.SHA256())
+
+    def client_data(self, kind: str, challenge: str, origin: str | None) -> bytes:
+        return json.dumps({"type": kind, "challenge": challenge, "origin": origin or self.origin, "crossOrigin": False},
+                          separators=(",", ":")).encode()
+
+    def data(self, flags: int, rp_id: str | None, count: int | None, attested: bytes | None = None) -> bytes:
+        rp_id = rp_id or re.fullmatch(r"https?://([^:/]+)(:\d+)?", self.origin)[1]
+        head = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + (self.count if count is None else count).to_bytes(4, "big")
+        if attested is None:
+            return head
+        return head + bytes(16) + len(attested).to_bytes(2, "big") + attested + b"\xa5 the COSE key: not read"
+
+    def create(self, options: dict, name: str = "Touch ID", **wrong) -> dict:
+        """The body of route 17 for the options of route 16. `wrong` replaces one part: type,
+        challenge, origin, rp_id, flags, inner_id, authenticator_data, public_key, alg, id."""
+        self.user_handle, self.count = unb64url(options["user"]["id"]), int(self.counts)
+        client = self.client_data(wrong.get("type", "webauthn.create"), wrong.get("challenge", options["challenge"]),
+                                  wrong.get("origin"))
+        data = self.data(wrong.get("flags", UP | UV | AT), wrong.get("rp_id"), None, wrong.get("inner_id", self.id))
+        return {"name": name, "id": wrong.get("id", self.credential_id), "client_data_json": b64url(client),
+                "authenticator_data": b64url(wrong.get("authenticator_data", data)),
+                "public_key": b64url(wrong.get("public_key", self.key.public_key().public_bytes(*SPKI))),
+                "public_key_alg": wrong.get("alg", self.alg)}
+
+    def get(self, options: dict, **wrong) -> dict:
+        """The body of route 9 for the options of route 8. `wrong` replaces one part: type,
+        challenge, origin, rp_id, flags, count, signer, signature (a function of the right one),
+        after_signing (a function of the authenticator data), user_handle, id."""
+        self.count += int(self.counts)
+        client = self.client_data(wrong.get("type", "webauthn.get"), wrong.get("challenge", options["challenge"]),
+                                  wrong.get("origin"))
+        data = self.data(wrong.get("flags", UP | UV), wrong.get("rp_id"), wrong.get("count"))
+        signature = wrong.get("signer", self).sign(data + hashlib.sha256(client).digest())
+        body = {"id": wrong.get("id", self.credential_id), "client_data_json": b64url(client),
+                "authenticator_data": b64url(wrong.get("after_signing", bytes)(data)),
+                "signature": b64url(wrong.get("signature", bytes)(signature))}
+        handle = wrong.get("user_handle", self.user_handle)
+        return body if handle is DROP else body | {"user_handle": handle if handle is None else b64url(handle)}
+
+
+def new_passkey_options(client, user, *, origin: str | None = LOCAL, password: str | None = None):
+    return client.post(NEW_PASSKEY, json={"current_password": user.password if password is None else password},
+                       headers=user.headers | ({"Origin": origin} if origin else {}))
+
+
+def register_challenge(client, user) -> dict:
+    options = new_passkey_options(client, user)
+    assert options.status_code == 200, options.text
+    secret(options.json()["challenge"])
+    return options.json()
+
+
+def send_passkey(client, user, body: dict, origin: str | None = LOCAL):
+    return client.post(MY_PASSKEYS, json=body, headers=user.headers | ({"Origin": origin} if origin else {}))
+
+
+def with_passkey(client, user=None, **device) -> tuple[SimpleNamespace, Authenticator]:
+    """A user with one passkey on a new authenticator."""
+    user, key = user or signup(client), Authenticator(**device)
+    added = send_passkey(client, user, key.create(register_challenge(client, user)), key.origin)
+    assert added.status_code == 201, added.text
+    return user, key
+
+
+def passkey_challenge(client, origin: str = LOCAL) -> dict:
+    options = client.post(PASSKEY_OPTIONS, headers={"Origin": origin})
+    assert options.status_code == 200, options.text
+    secret(options.json()["challenge"])
+    return options.json()
+
+
+def passkey_login(client, body: dict):
+    return client.post(PASSKEY_LOGIN, json=body)
+
+
+def passkey_row(client, key: Authenticator) -> dict | None:
+    return one(client, "select * from passkeys where credential_id = %s", (key.credential_id,))
+
+
+def test_passkeys_work_at_public_url_and_at_localhost_and_nowhere_else(client, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://My-Mac.tail1234.ts.net/")
+    assert signin.public_origin() == "https://my-mac.tail1234.ts.net"
+    allowed = {"https://my-mac.tail1234.ts.net": "my-mac.tail1234.ts.net", "https://my-mac.tail1234.ts.net:443": "my-mac.tail1234.ts.net",
+               "http://localhost": "localhost", LOCAL: "localhost", "http://localhost:51234": "localhost"}
+    for origin, rp_id in allowed.items():
+        options = client.post(PASSKEY_OPTIONS, headers={"Origin": origin})
+        assert options.status_code == 200 and options.headers["cache-control"] == "no-store", origin
+        body = options.json()
+        assert set(body) == {"challenge", "rp_id", "timeout_ms"} and body["rp_id"] == rp_id and body["timeout_ms"] == 120_000
+        assert len(body["challenge"]) == 54 and signin.challenge_ok(secret(body["challenge"]), "passkey")
+    nowhere = [None, "", "null", "http://127.0.0.1:8000", "http://[::1]:8000", "https://localhost", "https://localhost:8000",
+               "http://my-mac.tail1234.ts.net", "https://my-mac.tail1234.ts.net:8443", "https://evil.example",
+               "https://my-mac.tail1234.ts.net.evil.example", "http://localhost.evil.example:8000", LOCAL + "/",
+               LOCAL + "/page", "http://user@localhost:8000", "http://evil.example#http://localhost", "localhost:8000",
+               "http://my-mac.local:8000", "https://" + "a" * 120 + ".example"]
+    for origin in nowhere:
+        assert signin.passkey_rp_id(origin) is None, origin
+        said = refused(client.post(PASSKEY_OPTIONS, headers={"Origin": origin} if origin is not None else {}),
+                       403, "origin_not_allowed").json()["detail"]
+        assert "https://my-mac.tail1234.ts.net" in said, origin  # the address that works is always named
+    # The sentence a person reads in the Tailscale case: the page is open at an https address
+    # that PUBLIC_URL does not name yet. It says which line to change.
+    said = refused(client.post(PASSKEY_OPTIONS, headers={"Origin": "https://other-mac.tail1234.ts.net"}),
+                   403, "origin_not_allowed").json()["detail"]
+    assert said == ("Passkeys are tied to one address. This page is open at https://other-mac.tail1234.ts.net and this "
+                    "relay's PUBLIC_URL is https://my-mac.tail1234.ts.net. To use passkeys here, set "
+                    "PUBLIC_URL=https://other-mac.tail1234.ts.net in .env on the Mac and restart the Python relay.")
+    # An Origin that is not an origin is not repeated, and http anywhere but localhost is not offered as a fix.
+    for origin in ("https://evil.example/<script>", "http://my-mac.local:8000"):
+        said = refused(client.post(PASSKEY_OPTIONS, headers={"Origin": origin}), 403, "origin_not_allowed").json()["detail"]
+        assert origin not in said and "set PUBLIC_URL=" not in said
+
+    monkeypatch.setattr(config, "PUBLIC_URL", "http://my-mac.local:8000")  # the default: plain http on the Wi-Fi
+    assert client.post(PASSKEY_OPTIONS, headers={"Origin": LOCAL}).json()["rp_id"] == "localhost"
+    refused(client.post(PASSKEY_OPTIONS, headers={"Origin": "https://my-mac.tail1234.ts.net"}), 403, "origin_not_allowed")
+
+
+@pytest.mark.parametrize("kind", ["P-256", "RSA 2048"])
+def test_a_passkey_is_added_with_the_password_and_then_signs_in_alone(client, kind):
+    user = signup(client)
+    key = Authenticator(key=RSA_PASSKEY if kind == "RSA 2048" else None)
+    options = register_challenge(client, user)
+    assert options == {
+        "challenge": options["challenge"], "rp": {"id": "localhost", "name": "AskRelay"},
+        "user": {"id": b64url(uuid.UUID(user.id).bytes), "name": user.email, "display_name": "Ada Lovelace"},
+        "pub_key_cred_params": [{"type": "public-key", "alg": -7}, {"type": "public-key", "alg": -257}],
+        "exclude_credentials": [], "timeout_ms": 120_000}
+    assert len(options["challenge"]) == 54 and signin.challenge_ok(options["challenge"], "register:" + uuid.UUID(user.id).hex)
+
+    added = send_passkey(client, user, key.create(options, name="  Touch ID on the Mac "))
+    assert added.status_code == 201 and added.headers["cache-control"] == "no-store", added.text
+    account = added.json()
+    listed, = account["passkeys"]
+    assert listed == {"id": key.credential_id, "name": "Touch ID on the Mac", "created_at": listed["created_at"], "last_used_at": None}
+    assert STAMP.fullmatch(listed["created_at"]) and account["methods"] == ["password", "passkey"]
+    assert account == user.account | {"methods": account["methods"], "passkeys": [listed]} == me(client, user.token).json()
+    row = passkey_row(client, key)
+    assert (row["rp_id"], row["alg"], row["sign_count"], bytes(row["public_key"]), str(row["user_id"])) == (
+        "localhost", key.alg, 1, key.key.public_key().public_bytes(*SPKI), user.id)
+    assert register_challenge(client, user)["exclude_credentials"] == [key.credential_id]
+
+    # Signing in: no email, no password, and the token is the account's ordinary one.
+    back = signed_in(passkey_login(client, key.get(passkey_challenge(client))), passkeys=1)
+    assert back.token == user.token and back.id == user.id
+    used, = back.account["passkeys"]
+    assert STAMP.fullmatch(used["last_used_at"]) and used | {"last_used_at": None} == listed
+    assert passkey_row(client, key)["sign_count"] == 2
+    # user_handle is optional: absent, or null. When it is there it is this user.
+    signed_in(passkey_login(client, key.get(passkey_challenge(client), user_handle=DROP)), passkeys=1)
+    signed_in(passkey_login(client, key.get(passkey_challenge(client), user_handle=None)), passkeys=1)
+    assert passkey_row(client, key)["sign_count"] == 4
+    assert f"INFO relay.accounts auth route=passkey_login status=200 user={user.id}" in LOG
+    assert not any(key.credential_id in line for line in LOG)
+
+
+def other_key(kind: str) -> bytes:
+    key = {"P-384": lambda: ec.generate_private_key(ec.SECP384R1()), "Ed25519": ed25519.Ed25519PrivateKey.generate,
+           "RSA 1024": lambda: SMALL_KEY, "RSA 2048": lambda: RSA_PASSKEY}[kind]()
+    return key.public_key().public_bytes(*SPKI)
+
+
+def test_a_registration_that_does_not_verify_adds_nothing_and_burns_nothing(client, monkeypatch):
+    user, other = signup(client), signup(client)
+    key = Authenticator()
+    options = register_challenge(client, user)
+    hex_id = uuid.UUID(user.id).hex
+    with monkeypatch.context() as patch:
+        patch.setattr(signin, "CHALLENGE_TTL_S", -1)
+        expired = signin.new_challenge("register:" + hex_id)
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "RELAY_SECRET", "another-relay-" + "y" * 32)
+        foreign = signin.new_challenge("register:" + hex_id)
+    spent = signin.new_challenge("register:" + hex_id)
+    assert signin.spend_challenge(spent, "register:" + hex_id)
+    good = key.data(UP | UV | AT, None, 1, key.id)
+    cases = {
+        "the type of a sign-in": {"type": "webauthn.get"},
+        "no type": {"type": None},
+        "a challenge nobody issued": {"challenge": b64url(uuid.uuid4().bytes * 2 + bytes(8))},
+        "a sign-in challenge": {"challenge": signin.new_challenge("passkey")},
+        "an Apple / Google nonce": {"challenge": signin.new_challenge("signin")},
+        "the registration challenge of another user": {"challenge": register_challenge(client, other)["challenge"]},
+        "an expired challenge": {"challenge": expired},
+        "a spent challenge": {"challenge": spent},
+        "the challenge of another relay": {"challenge": foreign},
+        "a challenge that is not text": {"challenge": 5},
+        "made at another site": {"origin": "https://evil.example"},
+        "made at the numeric address": {"origin": "http://127.0.0.1:8000"},
+        "made at a look-alike": {"origin": "http://localhost.evil.example:8000"},
+        "the hash of another host": {"rp_id": "evil.example"},
+        "user not present": {"flags": UV | AT},
+        "user not verified": {"flags": UP | AT},
+        "no credential data": {"flags": UP | UV},
+        "another credential id inside": {"inner_id": uuid.uuid4().bytes * 2},
+        "a longer credential id inside": {"inner_id": key.id + b"x"},
+        "an id that is not the credential": {"id": b64url(uuid.uuid4().bytes * 2)},
+        "an empty id": {"id": "", "inner_id": b""},
+        "authenticator data cut after the flags": {"authenticator_data": good[:33]},
+        "authenticator data cut inside the credential id": {"authenticator_data": good[:60]},
+        "authenticator data that is not base64url": {"authenticator_data": b"\xff" * 80, "_raw": ("authenticator_data", "+/+/" * 20)},
+        "client data that is not JSON": {"_raw": ("client_data_json", b64url(b"webauthn.create"))},
+        "client data that is a list": {"_raw": ("client_data_json", b64url(b'["webauthn.create"]'))},
+        "a P-384 key": {"public_key": other_key("P-384")},
+        "an Ed25519 key": {"public_key": other_key("Ed25519"), "alg": -8},
+        "an RSA key of 1024 bits": {"public_key": other_key("RSA 1024"), "alg": -257},
+        "a P-256 key called RS256": {"alg": -257},
+        "an RSA key called ES256": {"public_key": other_key("RSA 2048"), "alg": -7},
+        "an algorithm nobody offered": {"alg": -8},
+        "something that is not a key": {"public_key": b"not a key"},
+        "no key": {"public_key": b""},
+    }
+    for case, wrong in cases.items():
+        raw = wrong.pop("_raw", None)
+        body = key.create(options, **wrong)
+        if raw:
+            body[raw[0]] = raw[1]
+        refused(send_passkey(client, user, body), 401, "passkey_invalid")
+        assert me(client, user.token).json()["passkeys"] == [], case
+    assert one(client, "select count(*) as n from passkeys where user_id = %s", (user.id,))["n"] == 0
+    # Someone else's token with this user's challenge: the challenge is the user's, not the bearer's.
+    refused(send_passkey(client, other, key.create(options)), 401, "passkey_invalid")
+
+    # None of that spent the challenge: the real thing still goes through, once.
+    body = key.create(options)
+    assert send_passkey(client, user, body).status_code == 201
+    refused(send_passkey(client, user, body), 401, "passkey_invalid")  # the same registration again: its challenge is spent
+    refused(send_passkey(client, user, key.create(register_challenge(client, user))), 409, "passkey_exists")
+    # A credential belongs to one account: the same one offered to another account is refused there too.
+    refused(send_passkey(client, other, key.create(register_challenge(client, other))), 409, "passkey_exists")
+    assert [p["id"] for p in me(client, user.token).json()["passkeys"]] == [key.credential_id]
+    assert me(client, other.token).json()["passkeys"] == []
+    key.user_handle = uuid.UUID(user.id).bytes
+    assert signed_in(passkey_login(client, key.get(passkey_challenge(client))), passkeys=1).id == user.id
+
+
+def test_adding_a_passkey_needs_the_current_password_an_allowed_page_and_a_name(client, providers):
+    user = signup(client)
+    for path in (NEW_PASSKEY, MY_PASSKEYS, APP_CODE):
+        denied = client.post(path, json={"current_password": user.password}, headers={"Origin": LOCAL})
+        assert denied.status_code == 401 and denied.content == DENIED  # the token first, and its old 401
+    assert client.delete(f"{MY_PASSKEYS}/abc").content == DENIED
+
+    # The page: asked before the password, so a page at the wrong address costs no guess.
+    for origin in (None, "http://127.0.0.1:8000", "https://evil.example"):
+        refused(new_passkey_options(client, user, origin=origin, password="wrong-" + new_password()), 403, "origin_not_allowed")
+    assert signin._attempts == {}
+    options = register_challenge(client, user)
+    key = Authenticator()
+    for origin in (None, "http://127.0.0.1:8000", "https://evil.example"):
+        refused(send_passkey(client, user, key.create(options), origin), 403, "origin_not_allowed")
+
+    # The name
+    for name in ("", "   ", "n" * 81, "two\nlines"):
+        refused(send_passkey(client, user, key.create(options, name=name)), 422, "invalid_name")
+    for alg in (None, "-7", -7.5, True, [-7], DROP):
+        body = key.create(options) | {"public_key_alg": alg}
+        refused(send_passkey(client, user, {name: value for name, value in body.items() if value is not DROP}), 422, "invalid_request")
+    assert me(client, user.token).json()["passkeys"] == []
+
+    # The password: the token alone adds no way to sign in. Five wrong ones lock this user.
+    refused(client.post(NEW_PASSKEY, json={}, headers=user.headers | {"Origin": LOCAL}), 422, "invalid_request")
+    for _ in range(5):
+        refused(new_passkey_options(client, user, password=new_password()), 403, "wrong_password")
+    locked = refused(new_passkey_options(client, user), 429, "too_many_attempts")  # even the right one, now
+    assert 0 < int(locked.headers["retry-after"]) <= 900
+    refused(change_password(client, user.token, user.password, new_password()), 429, "too_many_attempts")  # one count per user
+    signin._attempts.clear()
+    assert send_passkey(client, user, key.create(register_challenge(client, user), name="n" * 80)).status_code == 201
+    assert signin._attempts == {}  # the right password cleared the count
+
+    # An account without a password has nothing to prove itself with: 409, whatever is sent.
+    nonce = fresh_nonce(client)
+    google = signed_in(sign_in_with(client, "google", id_token(make_claims("google", nonce)), nonce,
+                                    invite_code=invite(client)), created=True)
+    google.password = "anything at all"
+    refused(new_passkey_options(client, google), 409, "no_password")
+    paired = SimpleNamespace(headers=auth_headers(client, "pair-" + uuid.uuid4().hex[:8]), password="anything at all")
+    refused(new_passkey_options(client, paired), 409, "no_password")
+
+
+def auth_headers(client, name: str) -> dict:
+    """A user made the way app.pair makes one: a name and a token, no email, no password."""
+    row = run(client, store.upsert_user, name)
+    token = secret(config.make_token(row["id"], row["token_version"]))
+    secret(token.split(".")[1])
+    return bearer(token)
+
+
+def test_ten_passkeys_and_not_one_more(client):
+    user = signup(client)
+    early = register_challenge(client, user)  # asked for while there was room
+    keys = [with_passkey(client, user)[1] for _ in range(10)]
+    account = me(client, user.token).json()
+    assert [p["id"] for p in account["passkeys"]] == [key.credential_id for key in keys]  # oldest first
+    refused(new_passkey_options(client, user), 409, "too_many_passkeys")
+    eleventh = Authenticator()
+    body = eleventh.create(early)
+    refused(send_passkey(client, user, body), 409, "too_many_passkeys")
+    # The statement that writes the row counts too (two additions at once must count each other).
+    made = signin.new_passkey(uuid.UUID(user.id), body["id"], body["client_data_json"], body["authenticator_data"],
+                              body["public_key"], body["public_key_alg"])
+    insert = partial(store.insert_passkey, uuid.UUID(user.id), body["id"], made.rp_id, made.public_key, made.alg, 1, "x")
+    assert run(client, insert, 10) == "too_many" and run(client, partial(store.insert_passkey, uuid.uuid4(), "x", "localhost", b"", -7, 0, "x"), 10) == "gone"
+    assert len(me(client, user.token).json()["passkeys"]) == 10
+
+    # Removing one makes room, and the challenge that was refused for "too many" was not spent.
+    removed = client.delete(f"{MY_PASSKEYS}/{keys[0].credential_id}", headers=user.headers)
+    assert removed.status_code == 200 and len(removed.json()["passkeys"]) == 9
+    assert send_passkey(client, user, body).status_code == 201
+    assert [p["id"] for p in me(client, user.token).json()["passkeys"]] == [key.credential_id for key in (*keys[1:], eleventh)]
+
+
+def test_a_sign_in_that_does_not_verify_is_refused_and_burns_nothing(client, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://relay.example")
+    user, key = with_passkey(client)
+    other, other_passkey = with_passkey(client)
+    stranger = Authenticator()
+    options = passkey_challenge(client)
+    with monkeypatch.context() as patch:
+        patch.setattr(signin, "CHALLENGE_TTL_S", -1)
+        expired = signin.new_challenge("passkey")
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "RELAY_SECRET", "another-relay-" + "y" * 32)
+        foreign = signin.new_challenge("passkey")
+    spent = signin.new_challenge("passkey")
+    assert signin.spend_challenge(spent, "passkey")
+
+    def flipped(at: int):
+        return lambda data: data[:at] + bytes([data[at] ^ 1]) + data[at + 1:]
+
+    cases = {
+        "the type of a registration": {"type": "webauthn.create"},
+        "a challenge nobody issued": {"challenge": b64url(uuid.uuid4().bytes * 2 + bytes(8))},
+        "an Apple / Google nonce": {"challenge": signin.new_challenge("signin")},
+        "a registration challenge": {"challenge": register_challenge(client, user)["challenge"]},
+        "an expired challenge": {"challenge": expired},
+        "a spent challenge": {"challenge": spent},
+        "the challenge of another relay": {"challenge": foreign},
+        "signed at another site": {"origin": "https://evil.example"},
+        "signed at the numeric address": {"origin": "http://127.0.0.1:8000"},
+        # An allowed address, with its own rp id hash, but not the one this passkey was made at.
+        "signed at the relay's other address": {"origin": "https://relay.example", "rp_id": "relay.example"},
+        "the hash of another host": {"rp_id": "relay.example"},
+        "user not present": {"flags": UV},
+        "user not verified": {"flags": UP},
+        "no flags": {"flags": 0},
+        "a signature changed at its end": {"signature": flipped(-1)},
+        "a signature changed in the middle": {"signature": flipped(20)},
+        "a signature cut short": {"signature": lambda signature: signature[:-4]},
+        "no signature": {"signature": lambda signature: b""},
+        "the signature of another key": {"signer": stranger},
+        "authenticator data changed after signing": {"after_signing": flipped(36)},
+        "authenticator data cut short": {"after_signing": lambda data: data[:36]},
+        "a credential nobody registered": {"id": stranger.credential_id},
+        "the credential of someone else": {"id": other_passkey.credential_id},
+        "the user handle of someone else": {"user_handle": uuid.UUID(other.id).bytes},
+        "an empty user handle": {"user_handle": b""},
+        "the counter of the registration again": {"count": 1},
+        "a counter at zero": {"count": 0},
+    }
+    for case, wrong in cases.items():
+        refused(passkey_login(client, key.get(options, **wrong)), 401, "passkey_invalid")
+        row = passkey_row(client, key)
+        assert row["sign_count"] == 1 and row["last_used_at"] is None, case
+    assert "INFO relay.accounts auth route=passkey_login status=401 user=- code=passkey_invalid" in LOG
+
+    # None of that spent the challenge. The real assertion signs in, once.
+    body = key.get(options)
+    assert signed_in(passkey_login(client, body), passkeys=1).id == user.id
+    refused(passkey_login(client, body), 401, "passkey_invalid")  # replayed: the challenge is spent
+    stored = passkey_row(client, key)["sign_count"]
+    assert stored == key.count
+    # A new challenge, and a counter that did not grow: a copy of the authenticator.
+    for count in (stored, stored - 1, 1, 0):
+        refused(passkey_login(client, key.get(passkey_challenge(client), count=count)), 401, "passkey_invalid")
+    assert signed_in(passkey_login(client, key.get(passkey_challenge(client), count=stored + 40)), passkeys=1).id == user.id
+    assert passkey_row(client, key)["sign_count"] == stored + 40
+
+
+def test_a_passkey_that_does_not_count_keeps_working(client):
+    # Passkeys that sync through iCloud Keychain report a counter of zero, always.
+    user, key = with_passkey(client, counts=False)
+    for _ in range(3):
+        body = key.get(passkey_challenge(client))
+        assert signed_in(passkey_login(client, body), passkeys=1).id == user.id
+        refused(passkey_login(client, body), 401, "passkey_invalid")  # still once per challenge
+    assert passkey_row(client, key)["sign_count"] == 0
+    # The rule as the database holds it, for two requests that bring the same assertion at once.
+    used = partial(run, client, store.passkey_used, key.credential_id)
+    assert [used(0), used(0), used(7), used(7), used(6), used(0), used(8)] == [True, True, True, False, False, False, True]
+    assert run(client, store.passkey_used, "no such credential", 1) is False
+    # Once it has counted, zero is going backwards.
+    refused(passkey_login(client, key.get(passkey_challenge(client))), 401, "passkey_invalid")
+
+
+def test_a_passkey_of_a_disabled_account_is_told_so_only_after_it_verified(client):
+    user, key = with_passkey(client)
+    assert run(client, store.set_disabled, user.email, "", True)["id"] == uuid.UUID(user.id)
+    options = passkey_challenge(client)
+    refused(passkey_login(client, key.get(options, signer=Authenticator())), 401, "passkey_invalid")  # nothing, without the key
+    refused(passkey_login(client, key.get(options)), 403, "account_disabled")
+    assert f"INFO relay.accounts auth route=passkey_login status=403 user={user.id} code=account_disabled" in LOG
+    run(client, store.set_disabled, user.email, "", False)
+    back = signed_in(passkey_login(client, key.get(passkey_challenge(client))), passkeys=1)
+    assert back.token != user.token and me(client, back.token).status_code == 200 and me(client, user.token).status_code == 401
+
+
+def test_removing_a_passkey_needs_only_the_token_and_only_removes_ones_own(client):
+    user, key = with_passkey(client)
+    other, other_passkey = with_passkey(client)
+    for unknown in (other_passkey.credential_id, b64url(uuid.uuid4().bytes), "x"):
+        gone = refused(client.delete(f"{MY_PASSKEYS}/{unknown}", headers=user.headers), 404, "not_found")
+        assert gone.headers["cache-control"] == "no-store"
+    assert len(me(client, other.token).json()["passkeys"]) == 1 == len(me(client, user.token).json()["passkeys"])
+
+    removed = client.delete(f"{MY_PASSKEYS}/{key.credential_id}", headers=user.headers)
+    assert removed.status_code == 200 and removed.json() == user.account == me(client, user.token).json()  # methods: password only
+    refused(client.delete(f"{MY_PASSKEYS}/{key.credential_id}", headers=user.headers), 404, "not_found")
+    refused(passkey_login(client, key.get(passkey_challenge(client))), 401, "passkey_invalid")
+    assert signed_in(passkey_login(client, other_passkey.get(passkey_challenge(client))), passkeys=1).id == other.id
+    # A deleted account takes its passkeys with it.
+    assert delete_account(client, other.token, other.password).status_code == 204
+    assert passkey_row(client, other_passkey) is None
+    refused(passkey_login(client, other_passkey.get(passkey_challenge(client))), 401, "passkey_invalid")
+
+
+# ------------------------------------------------------------------------------- app codes
+
+RFC7636_VERIFIER, RFC7636_CHALLENGE = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+
+def app_code(client, headers: dict, challenge=DROP) -> dict:
+    made = client.post(APP_CODE, headers=headers, json=None if challenge is DROP else {"challenge": challenge})
+    assert made.status_code == 201 and made.headers["cache-control"] == "no-store", made.text
+    secret(made.json()["code"])
+    return made.json()
+
+
+def exchange(client, code: str, verifier=DROP):
+    return client.post(EXCHANGE, json={"code": code} | ({} if verifier is DROP else {"verifier": verifier}))
+
+
+def app_code_row(client, code: str) -> dict | None:
+    return one(client, "select *, extract(epoch from expires_at - created_at) as ttl from auth_codes where code_hash = %s",
+               (hashlib.sha256(code.encode()).hexdigest(),))
+
+
+def test_pkce_vector_shared_with_the_swift_tests():
+    # RFC 7636, appendix B: the same pair is in the app's tests.
+    assert b64url(hashlib.sha256(RFC7636_VERIFIER.encode()).digest()) == RFC7636_CHALLENGE
+    assert signin.pkce_ok(RFC7636_VERIFIER, RFC7636_CHALLENGE) is True
+    for verifier in (None, "", RFC7636_VERIFIER + "x", RFC7636_VERIFIER[:-1], RFC7636_CHALLENGE, RFC7636_VERIFIER.lower()):
+        assert signin.pkce_ok(verifier, RFC7636_CHALLENGE) is False, verifier
+    assert signin.pkce_ok(None, None) and signin.pkce_ok("anything", None)  # a code made without a challenge asks for none
+    assert signin.pkce_challenge_ok(RFC7636_CHALLENGE)
+    for challenge in ("", RFC7636_CHALLENGE[:-1], RFC7636_CHALLENGE + "A", RFC7636_CHALLENGE[:-1] + "N",  # N: spare bits set
+                      RFC7636_CHALLENGE.replace("-", "+"), RFC7636_CHALLENGE + "=", "é" * 43, " " + RFC7636_CHALLENGE[1:]):
+        assert not signin.pkce_challenge_ok(challenge), challenge
+    assert len(signin.new_app_code()) == 43 and signin.new_app_code() != signin.new_app_code()
+
+
+def test_the_qr_code_carries_one_sign_in_to_the_phone(client, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_URL", "http://My-Mac.local:8000/")
+    user = signup(client)
+    made = app_code(client, user.headers)
+    assert set(made) == {"code", "expires_in", "link", "qr_svg"} and made["expires_in"] == 120
+    code = made["code"]
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", code)
+    # The link the Camera app opens: built like app.pair's, from PUBLIC_URL, never from the request.
+    assert made["link"] == f"askrelay://account?url=http%3A%2F%2Fmy-mac.local%3A8000&code={code}"
+    assert parse_qs(urlsplit(made["link"]).query) == {"url": ["http://my-mac.local:8000"], "code": [code]}
+    assert made["qr_svg"] == qrcode.make(made["link"], image_factory=qrcode.image.svg.SvgPathImage, border=2).to_string().decode()
+    assert made["qr_svg"].startswith("<svg ") and 'viewBox="0 0 ' in made["qr_svg"] and "<script" not in made["qr_svg"]
+    row = app_code_row(client, code)  # stored hashed: the code itself is nowhere in the row
+    assert (row["kind"], str(row["user_id"]), row["challenge"], row["email"], row["used_at"], float(row["ttl"])) == (
+        "app", user.id, None, None, None, 120.0)
+    assert code not in str(row)
+
+    phone = signed_in(exchange(client, code))
+    assert phone.token == user.token and phone.account == user.account  # the same account, its ordinary token
+    assert app_code_row(client, code)["used_at"] is not None
+    refused(exchange(client, code), 403, "code_invalid")  # once
+    for junk in ("", "x", code[:-1], code.lower(), code + " ", signin.new_app_code()):
+        refused(exchange(client, junk), 403, "code_invalid")
+    assert f"INFO relay.accounts auth route=exchange status=200 user={user.id}" in LOG
+
+    # No challenge, or a null one: the same thing. Such a code asks for no verifier and ignores one.
+    again = app_code(client, user.headers, None)
+    assert set(again) == {"code", "expires_in", "link", "qr_svg"} and again["code"] != code
+    signed_in(exchange(client, again["code"], RFC7636_VERIFIER))
+    signed_in(exchange(client, app_code(client, user.headers)["code"], None))
+    # A user made by app.pair has no email and no password: the QR code is how a second phone joins it.
+    paired = auth_headers(client, "pair-" + uuid.uuid4().hex[:8])
+    joined = exchange(client, app_code(client, paired)["code"])
+    assert joined.status_code == 200 and bearer(joined.json()["token"]) == paired and joined.json()["account"]["methods"] == []
+
+
+def test_a_code_for_the_apps_sign_in_sheet_needs_its_verifier(client):
+    user = signup(client)
+
+    def sheet_code() -> str:
+        made = app_code(client, user.headers, RFC7636_CHALLENGE)
+        assert made == {"code": made["code"], "expires_in": 60}  # no link, no QR code: the app is already there
+        row = app_code_row(client, made["code"])
+        assert row["challenge"] == RFC7636_CHALLENGE and float(row["ttl"]) == 60.0
+        return made["code"]
+
+    assert signed_in(exchange(client, sheet_code(), RFC7636_VERIFIER)).token == user.token
+    # A wrong verifier burns the code: whoever stole it gets one try, and the app's own try then fails loudly.
+    for wrong in ("wrong-" + RFC7636_VERIFIER, "", None, DROP, RFC7636_CHALLENGE):
+        code = sheet_code()
+        refused(exchange(client, code, wrong), 403, "code_invalid")
+        assert app_code_row(client, code)["used_at"] is not None
+        refused(exchange(client, code, RFC7636_VERIFIER), 403, "code_invalid")
+
+    for challenge in ("", "x", RFC7636_CHALLENGE[:-1], RFC7636_CHALLENGE + "A", RFC7636_CHALLENGE[:-1] + "N",
+                      RFC7636_CHALLENGE.replace("-", "+"), "plain-" + "a" * 37):
+        refused(client.post(APP_CODE, headers=user.headers, json={"challenge": challenge}), 422, "invalid_request")
+    for challenge in (5, True, [RFC7636_CHALLENGE], {"S256": RFC7636_CHALLENGE}):
+        refused(client.post(APP_CODE, headers=user.headers, json={"challenge": challenge}), 422, "invalid_request")
+    assert one(client, "select count(*) as n from auth_codes where user_id = %s and used_at is null", (user.id,))["n"] == 0
+
+
+def test_an_app_code_dies_with_time_with_the_account_and_with_every_sign_out(client):
+    user = signup(client)
+    # Time: 120 s for the QR code, 60 s for the sheet.
+    for challenge, verifier in ((DROP, DROP), (RFC7636_CHALLENGE, RFC7636_VERIFIER)):
+        code = app_code(client, user.headers, challenge)["code"]
+        assert one(client, "update auth_codes set expires_at = now() - interval '1 second' where code_hash = %s returning kind",
+                   (hashlib.sha256(code.encode()).hexdigest(),))
+        refused(exchange(client, code, verifier), 403, "code_invalid")
+        assert app_code_row(client, code)["used_at"] is None  # refused for its age, not consumed
+
+    # A disabled account: told so only to whoever holds a good code, and the code is used up.
+    code = app_code(client, user.headers)["code"]
+    run(client, store.set_disabled, user.email, "", True)
+    refused(exchange(client, signin.new_app_code()), 403, "code_invalid")
+    refused(exchange(client, code), 403, "account_disabled")
+    run(client, store.set_disabled, user.email, "", False)
+    refused(exchange(client, code), 403, "code_invalid")
+    password = user.password
+    user = signed_in(login(client, user.email, password))  # disabling moved the version: a new token
+
+    # Sign out everywhere: the phone's token dies, and so does a QR code still on the screen.
+    phone = signed_in(exchange(client, app_code(client, user.headers)["code"]))
+    pending = app_code(client, user.headers)["code"]
+    fresh = signed_in(client.post(ROTATE, headers=user.headers))
+    assert me(client, phone.token).status_code == 401 and me(client, fresh.token).status_code == 200
+    refused(exchange(client, pending), 403, "code_invalid")
+    again = signed_in(exchange(client, app_code(client, fresh.headers)["code"]))
+    assert again.token == fresh.token  # a code made after it carries the new token
+    # A new password does the same.
+    pending = app_code(client, fresh.headers, RFC7636_CHALLENGE)["code"]
+    changed = signed_in(change_password(client, fresh.token, password, new_password()))
+    refused(exchange(client, pending, RFC7636_VERIFIER), 403, "code_invalid")
+    # And a reset.
+    pending, new = app_code(client, changed.headers)["code"], new_password()
+    after_reset = signed_in(reset(client, user.email, stored_code(client, "reset", email=user.email), new))
+    refused(exchange(client, pending), 403, "code_invalid")
+    # The account deleted: its codes go with the row.
+    code = app_code(client, after_reset.headers)["code"]
+    assert delete_account(client, after_reset.token, new).status_code == 204
+    assert app_code_row(client, code) is None
+    refused(exchange(client, code), 403, "code_invalid")
+
+
+def test_one_app_code_exchanged_twice_at_the_same_moment_signs_in_once(client, monkeypatch):
+    user = signup(client)
+    code, real, arrived = app_code(client, user.headers)["code"], store.consume_code, []
+
+    async def together(*args):
+        arrived.append(args)
+        while len(arrived) < 2:  # both requests are at the statement before either runs it
+            await asyncio.sleep(0.005)
+        return await real(*args)
+
+    monkeypatch.setattr(store, "consume_code", together)
+    with ThreadPoolExecutor(2) as threads:
+        both = sorted((threads.submit(exchange, client, code) for _ in range(2)), key=lambda reply: reply.result().status_code)
+    signed_in(both[0].result())
+    refused(both[1].result(), 403, "code_invalid")
+
+
+PASSKEY_BODIES = {  # route -> (text fields, whole-number fields, optional text fields)
+    PASSKEY_LOGIN: (("id", "client_data_json", "authenticator_data", "signature"), (), ("user_handle",)),
+    EXCHANGE: (("code",), (), ("verifier",)),
+    NEW_PASSKEY: (("current_password",), (), ()),
+    MY_PASSKEYS: (("name", "id", "client_data_json", "authenticator_data", "public_key"), ("public_key_alg",), ()),
+    APP_CODE: ((), (), ("challenge",)),
+}
+
+
+@pytest.mark.parametrize("path", list(PASSKEY_BODIES))
+def test_the_passkey_and_code_routes_refuse_a_body_they_cannot_read(client, path):
+    user = signup(client)
+    texts, numbers, optional = PASSKEY_BODIES[path]
+    good = dict.fromkeys(texts, "x") | dict.fromkeys(numbers, -7)
+
+    def send(content, headers=JSON):
+        return client.post(path, content=content, headers={**user.headers, "Origin": LOCAL, **headers})
+
+    def not_about_the_body(response):
+        assert response.status_code not in (413, 415) and response.json().get("code") != "invalid_request", response.text
+
+    refused(send(b" " * (16 * 1024 + 1)), 413, "too_large")
+    refused(send(iter([b" " * 9000, b" " * 9000])), 413, "too_large")
+    for kind in ({}, {"Content-Type": "text/plain"}):
+        refused(send(json.dumps(good).encode(), kind), 415, "unsupported_media_type")
+    for content in (b"not JSON", b"[]", b"null", b"{", json.dumps([good]).encode()):
+        refused(send(content), 422, "invalid_request")
+    for name in texts:
+        refused(send(json.dumps({key: value for key, value in good.items() if key != name}).encode()), 422, "invalid_request")
+        for wrong in (None, 5, True, ["x"], "\ud800"):
+            refused(send(json.dumps(good | {name: wrong}).encode()), 422, "invalid_request")
+    for name in numbers:
+        for wrong in (DROP, None, "-7", -7.0, 1.5, True, [-7]):
+            body = {key: value for key, value in (good | {name: wrong}).items() if value is not DROP}
+            refused(send(json.dumps(body).encode()), 422, "invalid_request")
+    for name in optional:
+        for wrong in (5, False, ["x"], "\ud800"):
+            refused(send(json.dumps(good | {name: wrong}).encode()), 422, "invalid_request")
+        not_about_the_body(send(json.dumps(good | {name: None}).encode()))
+    not_about_the_body(send(json.dumps(good | {"unknown": [1, 2]}).encode()))
+    if not texts:  # route 19: an empty body means {}, with or without a Content-Type
+        for empty in (send(b"", {}), send(b"", {"Content-Type": "text/plain"}), send(b"{}")):
+            assert empty.status_code == 201
+    refused(client.post(PASSKEY_OPTIONS, content=b" " * 20_000, headers={"Origin": LOCAL}), 413, "too_large")
+    assert client.post(PASSKEY_OPTIONS, content=b"{}", headers={"Origin": LOCAL, **JSON}).status_code == 200
+    assert me(client, user.token).json() == user.account  # none of it added a passkey
+
+
 # ---------------------------------------------------------------------------------- the log
 
 
@@ -1738,6 +2406,11 @@ def test_the_log_of_the_whole_run_holds_none_of_the_secrets(client, providers):
     google = signed_in(sign_in_with(client, "google", id_token(make_claims("google", nonce)), nonce,
                                     invite_code=invite(client)), created=True)
     signed_in(client.post(ROTATE, headers=google.headers))
+    _, key = with_passkey(client, user)
+    secret(key.credential_id)
+    signed_in(passkey_login(client, key.get(passkey_challenge(client))), passkeys=1)
+    signed_in(exchange(client, app_code(client, user.headers)["code"]), passkeys=1)
+    signed_in(exchange(client, app_code(client, user.headers, RFC7636_CHALLENGE)["code"], secret(RFC7636_VERIFIER)), passkeys=1)
     assert delete_account(client, user.token, user.password).status_code == 204
 
     text = "\n".join(LOG)
