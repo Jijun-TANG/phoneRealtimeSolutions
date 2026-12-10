@@ -178,7 +178,7 @@ struct RelayLinkTests {
 
     @Test func theLinkOfTheAppCodeSampleParses() throws {
         let sample = try Wire.decoder.decode(AppCode.self, from: Data(Samples.appCodeForQR.utf8))
-        #expect(link(try #require(sample.link)) == .appCode(url: url("http://mac.local:8000"), code: sample.code))
+        #expect(link(try #require(sample.link)) == .appCode(url: url("http://my-mac.local:8000"), code: sample.code))
     }
 
     @Test(arguments: [

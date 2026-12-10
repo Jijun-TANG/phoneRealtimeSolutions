@@ -1,0 +1,992 @@
+//  LiveRelayTests.swift — the app's Core against relays that are really running: the real AppModel
+//  over a real URLSession, an in-memory secret store, a UserDefaults of its own.
+//
+//  Linux only, and every test is disabled unless ASKRELAY_LIVE_URL is set: Xcode and the ordinary
+//  `swift test` never run them. `ios/Tools/live-test.sh` starts the relays (fake model, a database
+//  of their own), makes the invite and reset codes with the relay's command line, and runs this
+//  file once through the Rust front door and once against the Python relay alone.
+
+#if canImport(FoundationNetworking)
+import Foundation
+import FoundationNetworking
+import Observation
+import Testing
+@testable import AskRelay
+
+// MARK: - What the script hands over
+
+enum Live {
+    private static let environment = ProcessInfo.processInfo.environment
+
+    /// The relay under test: `http://127.0.0.1:8810` (the Rust front door) or `:8811` (Python alone).
+    static let url = environment["ASKRELAY_LIVE_URL"].flatMap(URL.init(string:))
+    static var isOn: Bool { url != nil }
+    static var base: URL { url ?? URL(fileURLWithPath: "/") }
+    /// What a user types on the welcome screen for it: no scheme.
+    static var address: String { base.absoluteString.replacingOccurrences(of: "http://", with: "") }
+    static let kind = environment["ASKRELAY_LIVE_KIND"] ?? "rust"  // "rust" | "python": who answers the ask path
+    static let run = environment["ASKRELAY_LIVE_RUN"] ?? "manual"
+    static var tag: String { "Live run \(run) \(kind)" }
+    static let resetEmail = environment["ASKRELAY_LIVE_RESET_EMAIL"] ?? ""
+    static let resetCode = environment["ASKRELAY_LIVE_RESET_CODE"] ?? ""
+    /// Something that answers HTTP and is not a relay (the photo store), as a user would type it.
+    static let notARelay = (environment["ASKRELAY_LIVE_NOT_A_RELAY"] ?? "http://127.0.0.1:9000").replacingOccurrences(of: "http://", with: "")
+
+    private static let invites = Locked((environment["ASKRELAY_LIVE_INVITES"] ?? "").split(separator: ",").map(String.init))
+
+    /// The next unused invite code made by `app.account invite`.
+    static func invite() throws -> String {
+        let code = invites.take()
+        return try #require(code, "the script made too few invite codes (ASKRELAY_LIVE_INVITES)")
+    }
+
+    static func email(_ who: String) -> String {
+        "live-\(UUID().uuidString.prefix(8).lowercased())-\(run)-\(kind)-\(who)@example.org"
+    }
+
+    static func password() -> String {
+        "pw \(UUID().uuidString)"
+    }
+
+    /// The photo every ask sends: the file the script mounts, or the bytes of `samples/q.jpg`.
+    static let photo: Data = environment["ASKRELAY_LIVE_PHOTO"].flatMap { FileManager.default.contents(atPath: $0) }
+        ?? Data(base64Encoded: "/9j/4HNhbXBsZS1pbWFnZS1ieXRlcy1zYW1wbGUtaW1hZ2UtYnl0ZXM=") ?? Data()
+    /// A second, different page.
+    static var secondPhoto: Data { photo + Data("second page".utf8) }
+
+    static let fakeAnswers: Set<String> = ["B", "Au", "C", "Molière"]
+}
+
+private extension Locked {
+    func take<Element>() -> Element? where Value == [Element] {
+        var first: Element?
+        mutate { if !$0.isEmpty { first = $0.removeFirst() } }
+        return first
+    }
+
+    func mutate(_ change: (inout Value) -> Void) {
+        var copy = value
+        change(&copy)
+        value = copy
+    }
+}
+
+// MARK: - The transport: URLSession on Linux
+
+/// `HTTPTransport` over FoundationNetworking's URLSession. The ask stream really streams: a data
+/// delegate cuts the body into lines as the bytes arrive and feeds them to an AsyncThrowingStream
+/// (empty lines dropped, as `URLSession.AsyncBytes.lines` drops them on a device).
+/// It also keeps what was sent and what came back, and can break the connection of an ask stream
+/// after a few lines, which is how a test loses the network.
+final class LiveTransport: NSObject, HTTPTransport, URLSessionDataDelegate, @unchecked Sendable {
+    /// One request as it left, and the status that came back (nil: no answer).
+    struct Exchange: Sendable {
+        let method: String
+        let path: String
+        let authorization: String?
+        let idempotencyKey: String?
+        let contentType: String?
+        let body: Data
+        var status: Int?
+
+        var bodyText: String { String(decoding: body, as: UTF8.self) }
+
+        /// A text field of a multipart body.
+        func field(_ name: String) -> String? {
+            guard let start = bodyText.range(of: "name=\"\(name)\"\r\n\r\n"),
+                  let end = bodyText.range(of: "\r\n--", range: start.upperBound..<bodyText.endIndex) else { return nil }
+            return String(bodyText[start.upperBound..<end.lowerBound])
+        }
+
+        var json: [String: String]? {
+            (try? JSONSerialization.jsonObject(with: body)) as? [String: String]
+        }
+    }
+
+    private typealias Head = CheckedContinuation<(HTTPURLResponse, AsyncThrowingStream<String, Error>), Error>
+
+    private struct OpenStream {
+        var head: Head?
+        let stream: AsyncThrowingStream<String, Error>
+        let lines: AsyncThrowingStream<String, Error>.Continuation
+        let exchange: Int
+        var buffer = Data()
+        var delivered = 0
+        var cutAfter: Int?
+        var isCut = false
+    }
+
+    /// A task that a `@Sendable` closure may cancel.
+    private final class Running: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        private var cancelled = false
+
+        func set(_ task: URLSessionTask) {
+            let cancelNow = lock.withLock { () -> Bool in
+                self.task = task
+                return cancelled
+            }
+            if cancelNow { task.cancel() }
+        }
+
+        func cancel() {
+            let task = lock.withLock { () -> URLSessionTask? in
+                cancelled = true
+                return self.task
+            }
+            task?.cancel()
+        }
+    }
+
+    private let lock = NSLock()
+    private var exchanges: [Exchange] = []
+    private var open: [Int: OpenStream] = [:]
+    private var cuts = 0
+    private let plain = URLSession(configuration: .ephemeral)
+    private var streaming: URLSession?
+
+    override init() {
+        super.init()
+        streaming = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+    }
+
+    /// Everything sent so far, in order.
+    var sent: [Exchange] {
+        lock.withLock { exchanges }
+    }
+
+    func sent(_ method: String, _ path: String) -> [Exchange] {
+        sent.filter { $0.method == method && $0.path == path }
+    }
+
+    /// The next `count` ask streams lose their connection after `lines` lines (4: `accepted` and `answer`).
+    func cutNextStreams(_ count: Int) {
+        lock.withLock { cuts = count }
+    }
+
+    private func record(_ request: URLRequest) -> Int {
+        let exchange = Exchange(method: request.httpMethod ?? "GET", path: request.url?.path ?? "",
+                                authorization: request.value(forHTTPHeaderField: "Authorization"),
+                                idempotencyKey: request.value(forHTTPHeaderField: "Idempotency-Key"),
+                                contentType: request.value(forHTTPHeaderField: "Content-Type"), body: request.httpBody ?? Data())
+        return lock.withLock {
+            exchanges.append(exchange)
+            return exchanges.count - 1
+        }
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let index = record(request)
+        let running = Running()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = plain.dataTask(with: request) { [weak self] data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let http = response as? HTTPURLResponse {
+                        self?.lock.withLock { self?.exchanges[index].status = http.statusCode }
+                        continuation.resume(returning: (data ?? Data(), http))
+                    } else {
+                        continuation.resume(throwing: URLError(.badServerResponse))
+                    }
+                }
+                running.set(task)
+                task.resume()
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    func lines(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<String, Error>) {
+        guard let streaming else { throw URLError(.unknown) }
+        let index = record(request)
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: String.self)
+        let task = streaming.dataTask(with: request)
+        let running = Running()
+        running.set(task)
+        continuation.onTermination = { _ in running.cancel() }  // the reader went away: so does the connection
+        let identifier = task.taskIdentifier
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (head: Head) in
+                lock.withLock {
+                    var state = OpenStream(head: head, stream: stream, lines: continuation, exchange: index)
+                    if cuts > 0 {
+                        cuts -= 1
+                        state.cutAfter = 4
+                    }
+                    open[identifier] = state
+                }
+                task.resume()
+            }
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    /// The response head goes to the caller with the first bytes of the body (or at the end, for a body-less reply).
+    private func deliverHead(_ state: inout OpenStream, of task: URLSessionTask) {
+        guard let head = state.head else { return }
+        state.head = nil
+        if let http = task.response as? HTTPURLResponse {
+            exchanges[state.exchange].status = http.statusCode
+            head.resume(returning: (http, state.stream))
+        } else {
+            head.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        var cancel = false
+        lock.withLock {
+            guard var state = open[dataTask.taskIdentifier], !state.isCut else { return }
+            deliverHead(&state, of: dataTask)
+            state.buffer.append(data)
+            while let newline = state.buffer.firstIndex(of: 0x0A) {
+                var line = state.buffer[state.buffer.startIndex..<newline]
+                state.buffer = Data(state.buffer[state.buffer.index(after: newline)...])
+                if line.last == 0x0D { line = line.dropLast() }
+                guard !line.isEmpty else { continue }
+                state.lines.yield(String(decoding: line, as: UTF8.self))
+                state.delivered += 1
+                if state.delivered == state.cutAfter {
+                    state.isCut = true
+                    state.lines.finish(throwing: URLError(.networkConnectionLost))
+                    cancel = true
+                    break
+                }
+            }
+            open[dataTask.taskIdentifier] = state
+        }
+        if cancel { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        lock.withLock {
+            guard var state = open.removeValue(forKey: task.taskIdentifier) else { return }
+            if let head = state.head, let error {
+                state.head = nil
+                head.resume(throwing: error)
+                return
+            }
+            deliverHead(&state, of: task)
+            guard !state.isCut else { return }
+            if !state.buffer.isEmpty { state.lines.yield(String(decoding: state.buffer, as: UTF8.self)) }
+            if let error {
+                state.lines.finish(throwing: error)
+            } else {
+                state.lines.finish()
+            }
+        }
+    }
+}
+
+// MARK: - One phone
+
+/// A phone with the app freshly installed: the real model, nothing stored.
+@MainActor
+final class Phone {
+    let transport = LiveTransport()
+    let secrets = MemorySecrets()
+    let scratch = ScratchDefaults()
+    let spoken = Locked<[String]>([])
+    let model: AppModel
+
+    init() {
+        var timing = AppModel.Timing()
+        timing.warmInterval = .seconds(3600)  // one warm request per prepare(), not a loop that outlives the test
+        timing.firstContactRetry = .milliseconds(50)
+        timing.askRetryDelays = [.milliseconds(50), .milliseconds(100)]
+        let environment = AppEnvironment(transport: transport, secrets: secrets, defaults: scratch.defaults,
+                                         deviceLabel: "Live test iPhone", speak: { [spoken] text in spoken.value = spoken.value + [text] })
+        model = AppModel(environment: environment, timing: timing)
+    }
+
+    var relay: RelayProfile? { model.activeRelay }
+    var token: String? { model.activeRelay.flatMap { model.tokens[$0.id] } }
+    var storedToken: String? { model.activeRelay.flatMap { secrets.get(StoredState.tokenKey(for: $0.id)) } }
+
+    /// Welcome screen → the relay's sign-in screen.
+    func connect() async {
+        await model.connect(to: Live.address).value
+    }
+
+    /// A new account on the relay under test, made with an invite code from the command line.
+    @discardableResult
+    func signUp(_ who: String, name: String = "Ada Lovelace") async throws -> (email: String, password: String) {
+        let email = Live.email(who), password = Live.password()
+        await connect()
+        try #require(model.signIn?.config != nil, "the relay did not say what it offers: \(String(describing: model.notice))")
+        await model.signUp(name: name, email: email, password: password, inviteCode: try Live.invite()).value
+        try #require(model.route == .tabs, "sign-up failed: \(String(describing: model.signIn?.error)) \(String(describing: model.notice))")
+        return (email, password)
+    }
+
+    /// One ask, sent the way the screen sends it, awaited to its end. Returns its item.
+    @discardableResult
+    func ask(pages: [Data] = [Live.photo]) async throws -> AskItem {
+        let before = Set(model.asks.map(\.id))
+        var sending: Task<Void, Never>?
+        for (index, page) in pages.enumerated() {
+            if index > 0 { model.addPage() }
+            try #require(model.shutter(), "the shutter did nothing (page \(index + 1))")
+            let task = model.photoTaken(page)
+            if !model.settings.confirmBeforeSending { sending = task }
+        }
+        if model.settings.confirmBeforeSending { sending = model.sendPages() }
+        await sending?.value
+        let item = try #require(model.asks.first { !before.contains($0.id) }, "no ask was started: \(String(describing: model.notice))")
+        return try await finished(item.id)
+    }
+
+    /// The item once its stream is over (the answer frees the slot before the review has arrived).
+    func finished(_ id: UUID) async throws -> AskItem {
+        _ = await eventually {
+            guard let item = self.model.asks.first(where: { $0.id == id }) else { return true }
+            if case .failed = item.phase { return true }
+            return item.phase == .done
+        }
+        return try #require(model.asks.first { $0.id == id })
+    }
+}
+
+/// Polls the main actor until `condition` holds; false when it never did within `seconds`.
+@MainActor
+func eventually(_ seconds: Double = 30, _ condition: @MainActor () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .milliseconds(Int(seconds * 1000))
+    while ContinuousClock.now < end {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+}
+
+/// What the relay's web page would send: plain HTTP, outside the app.
+func web(_ method: String, _ path: String, token: String? = nil, json: [String: String]? = nil) async throws -> (status: Int, body: Data) {
+    var request = URLRequest(url: Live.base.appending(path: path))
+    request.httpMethod = method
+    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    if let json {
+        request.httpBody = try JSONSerialization.data(withJSONObject: json)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let (data, http) = try await LiveTransport().data(for: request)
+    return (http.statusCode, data)
+}
+
+func jsonText(_ data: Data, _ key: String) -> String? {
+    ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?[key] as? String
+}
+
+// MARK: - The journeys
+
+@Suite(.serialized, .enabled(if: Live.isOn, "set ASKRELAY_LIVE_URL (ios/Tools/live-test.sh does)"))
+@MainActor
+struct LiveRelayTests {
+    // MARK: a. First contact
+
+    @Test func theSignInScreenShowsWhatTheRelayOffers() async throws {
+        let phone = Phone(), model = phone.model
+        #expect(model.route == .welcome)
+        let fired = watchRoute(model)
+        await phone.connect()
+        let state = try #require(model.signIn, "no sign-in state: \(String(describing: model.notice))")
+        #expect(fired.isSet && model.route == .signIn && model.notice == nil && model.pendingContact == nil && !model.isConnecting)
+        #expect(state.relayURL == Live.base && state.name == "Live Relay" && state.kind == "mac" && state.host == "127.0.0.1")
+        #expect(state.config == AuthConfig(providers: ["email", "passkey"], googleClientId: nil, signup: "invite"))
+        #expect(!state.pairingOnly && state.offersEmail && !state.offersApple && !state.offersGoogle && state.challenge == nil)
+        // Plain http: the passkey button gives way to its note, and the password field gets its warning.
+        #expect(state.isPlainHTTP && !state.offersPasskey && state.passkeyNote != nil && state.httpWarning != nil)
+        #expect(state.missingProvidersNote != nil && state.pairingNote == nil && state.error == nil && !state.isBusy)
+        #expect(phone.transport.sent.map { "\($0.method) \($0.path) \($0.status ?? 0)" } == ["GET /healthz 200", "GET /v1/auth/config 200"])
+        #expect(phone.transport.sent.allSatisfy { $0.authorization == nil })
+        #expect(model.relays.isEmpty && phone.secrets.all.isEmpty)  // nothing is stored before a sign-in
+    }
+
+    @Test func aWrongAddressSaysSoAndKeepsTheAttemptForRetry() async throws {
+        let phone = Phone(), model = phone.model
+        // Nothing listens there: the relays are bound to 127.0.0.1.
+        await model.connect(to: "127.0.0.2:\(Live.base.port ?? 8000)").value
+        let wrong = try #require(URL(string: "http://127.0.0.2:\(Live.base.port ?? 8000)"))
+        #expect(model.notice == .unreachable(relay: wrong, reason: .noAnswer))
+        #expect(model.notice?.text.hasPrefix("127.0.0.2 does not answer on port \(Live.base.port ?? 8000).") == true)
+        #expect(model.signIn == nil && model.route == .welcome && model.canRetryContact && !model.isConnecting)
+        #expect(phone.transport.sent("GET", "/healthz").count == 2)  // the first try and the one automatic retry
+        await model.retryContact().value
+        #expect(phone.transport.sent("GET", "/healthz").count == 3 && model.canRetryContact)
+
+        await model.connect(to: "not an address").value
+        #expect(model.notice == .invalidAddress)
+    }
+
+    @Test func anAddressThatIsNotARelaySaysSo() async throws {
+        let phone = Phone(), model = phone.model
+        await model.connect(to: Live.notARelay).value  // the photo store: it answers HTTP, not as a relay
+        #expect(model.notice == .notARelay(host: "127.0.0.1"))
+        #expect(model.signIn == nil && model.route == .welcome && !model.canRetryContact)
+        // The relay's own page is not `/healthz` either: a path typed after the address is dropped, the relay is found.
+        await model.connect(to: Live.address + "/v1/nothing").value
+        #expect(model.signIn?.relayURL == Live.base && model.notice == nil)
+    }
+
+    // MARK: b. Create the account
+
+    @Test func anInviteFromTheCommandLineMakesTheAccount() async throws {
+        let phone = Phone(), model = phone.model
+        await phone.connect()
+        let email = Live.email("ada"), password = Live.password(), invite = try Live.invite()
+
+        // Refused on the phone, before any request.
+        await model.signUp(name: "Ada Lovelace", email: email, password: "short", inviteCode: invite).value
+        #expect(model.signIn?.error == .weakPassword && phone.transport.sent("POST", "/v1/auth/email/signup").isEmpty)
+        // A code nobody issued.
+        await model.signUp(name: "Ada Lovelace", email: email, password: password, inviteCode: "AAAAA-AAAAA").value
+        #expect(model.signIn?.error == .inviteInvalid && model.route == .signIn && model.signIn?.isBusy == false)
+
+        let fired = watchRoute(model)
+        await model.signUp(name: "  Ada Lovelace ", email: email.uppercased(), password: password, inviteCode: " \(invite.lowercased()) ").value
+        #expect(fired.isSet && model.route == .tabs && model.signIn == nil && model.notice == nil)
+        let relay = try #require(model.activeRelay)
+        #expect(model.relays == [relay] && relay.name == "Live Relay" && relay.kind == "mac" && relay.baseURL == Live.base)
+        // The token: in the model, and the same one in the secret store under the relay's key.
+        let token = try #require(model.tokens[relay.id])
+        #expect(phone.secrets.all == [StoredState.tokenKey(for: relay.id): token])
+        let account = try #require(model.account)
+        #expect(token.hasPrefix(account.id.uuidString.lowercased().replacingOccurrences(of: "-", with: "") + ".") && token.count == 97)
+        #expect(account.name == "Ada Lovelace" && account.email == email && account.methods == ["password"] && account.hasPassword)
+        #expect(account.passkeys.isEmpty && abs(account.createdAt.date.timeIntervalSinceNow) < 120)
+        // The session was opened with the new token.
+        #expect(model.status.isOnline && model.provider == "fake" && model.isDemoModel && model.llmNote != nil)
+        #expect(model.deadlines == [5, 10, 30, 60] && model.profiles == ["5": "fake", "10": "fake", "30": "fake", "60": "fake"])
+        #expect(model.sessionID != nil && phone.transport.sent("POST", "/v1/sessions").last?.status == 201)
+        #expect(phone.transport.sent("POST", "/v1/sessions").last?.authorization == "Bearer \(token)")
+        #expect(model.practicePageURL?.absoluteString == Live.base.absoluteString + "/#t=" + token)
+        let signup = try #require(phone.transport.sent("POST", "/v1/auth/email/signup").last)
+        #expect(signup.status == 201 && signup.authorization == nil && signup.contentType == "application/json")
+        #expect(signup.json == ["name": "Ada Lovelace", "email": email, "password": password, "invite_code": invite.lowercased()])
+
+        // The relay knows the account: GET /v1/me says the same.
+        model.account = nil
+        await model.refreshAccount().value
+        #expect(model.account == account && model.notice == nil)
+
+        // The invite worked once. A sign-up that fails for another reason does not burn its invite.
+        let second = Phone(), spare = try Live.invite()
+        await second.connect()
+        await second.model.signUp(name: "Eve", email: Live.email("eve"), password: Live.password(), inviteCode: invite).value
+        #expect(second.model.signIn?.error == .inviteInvalid && second.model.route == .signIn && second.secrets.all.isEmpty)
+        await second.model.signUp(name: "Eve", email: email, password: Live.password(), inviteCode: spare).value
+        #expect(second.model.signIn?.error == .emailInUse)
+        await second.model.signUp(name: "Eve", email: Live.email("eve"), password: Live.password(), inviteCode: spare).value
+        #expect(second.model.route == .tabs && second.model.account?.name == "Eve")
+    }
+
+    // MARK: c. Answer mode
+
+    @Test func aPhotoBecomesAnAnswerAndAReview() async throws {
+        let phone = Phone(), model = phone.model
+        try await phone.signUp("answer")
+        let session = try #require(model.sessionID)
+        let asksPath = "/v1/sessions/\(session.uuidString.lowercased())/asks"
+        // Answer mode keeps the relay's connection to the model warm (its own task: it outlives prepare()).
+        #expect(await eventually(5) { phone.transport.sent("POST", "/v1/warm").first?.status == 204 })
+
+        // Confirmation ON (the default): the photo waits for Send.
+        #expect(model.settings.confirmBeforeSending && model.capture.phase == .aiming)
+        #expect(model.shutter() && model.capture.phase == .capturing)
+        await model.photoTaken(Live.photo).value
+        #expect(model.capture.phase == .reviewing && model.capture.pages == [Live.photo] && model.asks.isEmpty && !model.isAsking)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(phone.transport.sent("POST", asksPath).isEmpty)  // nothing left the phone
+
+        let sending = model.sendPages()
+        let id = try #require(model.asks.first?.id)
+        #expect(model.isAsking && model.asks.first?.phase == .waiting && model.capture.phase == .aiming && model.capture.pages.isEmpty)
+        // The phases, as a screen would see them: the answer first, the review later, the slot free in between.
+        var phases: [AskItem.Phase] = [], seenAt: [ContinuousClock.Instant] = [], answeredBeforeReview = false, freeBeforeReview = false
+        _ = await eventually {
+            guard let item = model.asks.first(where: { $0.id == id }) else { return true }
+            if phases.last != item.phase {
+                phases.append(item.phase)
+                seenAt.append(.now)
+            }
+            if item.phase == .answered, item.questions.isEmpty {
+                answeredBeforeReview = true
+                if !model.isAsking { freeBeforeReview = true }
+            }
+            if case .failed = item.phase { return true }
+            return item.phase == .done
+        }
+        await sending.value
+        #expect(phases == [.waiting, .answered, .done], "the stream did not arrive event by event")
+        #expect(answeredBeforeReview && freeBeforeReview)
+        // The script's fake model sends the review 0.8 s after the answer: a transport that handed
+        // the whole body over at the end would show both at the same moment.
+        if seenAt.count == 3 { #expect(seenAt[2] - seenAt[1] > .milliseconds(400), "the answer did not arrive before the review") }
+        let item = try #require(model.asks.first { $0.id == id })
+        #expect(item.answers.count == 1 && Live.fakeAnswers.contains(item.answers.first?.answer ?? "") && item.answers.first?.index == 1)
+        #expect(item.questions.count == 1 && item.questions.first?.answer == item.answers.first?.answer && item.issues.isEmpty)
+        #expect(item.questions.first?.questionText.isEmpty == false && item.questions.first?.explanation.isEmpty == false)
+        #expect(item.model == "fake" && !item.late && !item.timedOut && item.deadline == 10 && item.jpegs.isEmpty)
+        #expect((item.ttfaMs ?? 0) >= 150 && (item.clientMs ?? 0) >= 150 && (item.clientMs ?? 0) < 10_000)
+        #expect(!model.isAsking && model.notice == nil && model.status.isOnline)
+        let first = try #require(phone.transport.sent("POST", asksPath).first)
+        #expect(phone.transport.sent("POST", asksPath).count == 1 && first.status == 200)
+        #expect(first.idempotencyKey == id.uuidString.lowercased() && first.authorization == "Bearer \(phone.token ?? "")")
+        #expect(first.contentType?.hasPrefix("multipart/form-data; boundary=") == true)
+        #expect(first.field("deadline_s") == "10" && first.field("note") == nil)
+
+        // Confirmation OFF: sent the moment it is taken. The picker says 30 seconds.
+        model.settings.confirmBeforeSending = false
+        model.settings.deadline = 30
+        #expect(model.shutter())
+        let direct = model.photoTaken(Live.photo)
+        #expect(model.isAsking && model.asks.count == 2 && model.capture.phase == .aiming)
+        #expect(!model.shutter())  // one ask at a time when photos are sent at once
+        await direct.value
+        let second = try await phone.finished(try #require(model.asks.first?.id))
+        #expect(second.phase == .done && second.deadline == 30 && second.id != id)
+        #expect(phone.transport.sent("POST", asksPath).last?.field("deadline_s") == "30")
+
+        // A second page: one ask, two photos, two answers.
+        model.settings.confirmBeforeSending = true
+        model.settings.deadline = 60
+        let both = try await phone.ask(pages: [Live.photo, Live.secondPhoto])
+        #expect(both.phase == .done && both.answers.map(\.index) == [1, 2] && both.questions.count == 2 && both.deadline == 60)
+        #expect(both.answers.allSatisfy { Live.fakeAnswers.contains($0.answer) })
+        let twoPages = try #require(phone.transport.sent("POST", asksPath).last)
+        #expect(twoPages.bodyText.components(separatedBy: "name=\"images\"; filename=").count == 3)
+
+        // The network drops after the answer: the same key is sent again, by itself, and the relay
+        // carries on with the same ask.
+        model.settings.deadline = 5
+        phone.transport.cutNextStreams(1)
+        let rejoined = try await phone.ask()
+        let attempts = phone.transport.sent("POST", asksPath).filter { $0.idempotencyKey == rejoined.id.uuidString.lowercased() }
+        #expect(rejoined.phase == .done && rejoined.questions.count == 1 && attempts.count == 2 && attempts.allSatisfy { $0.status == 200 })
+        #expect(attempts.first?.body == attempts.last?.body)
+
+        // It drops three times: the ask fails with its photo kept. Retry sends the same key; the
+        // relay answers the ask it already has.
+        phone.transport.cutNextStreams(3)
+        let lost = try await phone.ask()
+        guard case .failed = lost.phase else {
+            Issue.record("the ask should have failed: \(lost.phase)")
+            return
+        }
+        #expect(lost.jpegs == [Live.photo] && !model.isAsking && model.status == .offline && lost.answers.count == 1)
+        await model.retry(lost.id).value
+        let retried = try await phone.finished(lost.id)
+        let again = phone.transport.sent("POST", asksPath).filter { $0.idempotencyKey == lost.id.uuidString.lowercased() }
+        #expect(retried.phase == .done && retried.questions.count == 1 && retried.jpegs.isEmpty && again.count == 4)
+        #expect(retried.answers == lost.answers && retried.clientMs == lost.clientMs)  // a replayed answer does not restart the clock
+        #expect(model.status.isOnline && !model.isAsking)
+
+        // What the relay received: five asks (never one per attempt), each with the deadline of the picker.
+        await model.loadSession(session).value
+        let detail = try #require(model.history.details[session], "no detail: \(String(describing: model.history.detailFailures[session]))")
+        #expect(detail.asks.map { $0.questions?.map(\.id) ?? [] } == [item, second, both, rejoined, retried].map { $0.questions.map(\.id) })
+        #expect(detail.asks.map(\.deadlineS) == [10, 30, 60, 5, 5] && detail.asks.allSatisfy { $0.status == "answered" })
+        #expect(detail.asks.map { $0.questions?.count ?? 0 } == [1, 1, 2, 1, 1])
+    }
+
+    // MARK: d. History
+
+    @Test func historyListsDetailsPhotoAndSearch() async throws {
+        let phone = Phone(), model = phone.model
+        try await phone.signUp("history")
+        let session = try #require(model.sessionID)
+
+        // A session that was opened and never used is not history.
+        await model.reloadHistory().value
+        #expect(model.history.isLoaded && !model.history.isLoading && model.history.sessions.isEmpty && model.history.failure == nil)
+        #expect(model.history.message == "No questions yet. Your sessions appear here after your first photo.")
+
+        model.settings.confirmBeforeSending = false
+        let first = try await phone.ask()
+        let second = try await phone.ask(pages: [Live.secondPhoto])
+        #expect(first.phase == .done && second.phase == .done)
+
+        await model.reloadHistory().value
+        let row = try #require(model.history.sessions.first, "no session: \(String(describing: model.history.failure))")
+        #expect(model.history.sessions.count == 1 && row.id == session && row.deviceLabel == "Live test iPhone" && row.subject == nil)
+        #expect(row.asks == 2 && row.questions == 2 && row.insideDeadline == 2 && row.endedAt == nil && model.history.message == nil)
+        #expect((row.p50TtfaMs ?? 0) >= 150 && row.p50OverheadMs != nil && abs(row.startedAt.date.timeIntervalSinceNow) < 300)
+
+        await model.loadSession(session).value
+        let detail = try #require(model.history.details[session], "no detail: \(String(describing: model.history.detailFailures[session]))")
+        #expect(detail.session.id == session && detail.session.deviceLabel == "Live test iPhone" && detail.session.endedAt == nil)
+        #expect(detail.session.startedAt == row.startedAt && detail.session.locale?.isEmpty == false)
+        #expect(detail.asks.count == 2 && detail.asks.allSatisfy { $0.status == "answered" && $0.deadlineS == 10 && $0.model == "fake" })
+        #expect(detail.asks.allSatisfy { ($0.createdAt?.date.timeIntervalSinceNow ?? -1000) > -300 && $0.ttfaMs != nil && $0.totalMs != nil })
+        #expect(detail.asks.map { $0.questions ?? [] } == [first.questions, second.questions])  // oldest first, as the stream gave them
+
+        // The photo of a question is the photo that was sent (the first page of its ask).
+        let question = try #require(first.questions.first), other = try #require(second.questions.first)
+        #expect(await model.photo(for: question.id) == Live.photo)
+        #expect(await model.photo(for: other.id) == Live.secondPhoto)
+        #expect(await model.photo(for: UUID()) == nil)
+
+        // Search: the question's own words find it, once the relay has embedded it.
+        var found = false
+        for _ in 0..<100 where !found {
+            await model.search("  \(question.questionText) ").value
+            found = model.history.hits.contains { $0.id == question.id }
+            if !found { try await Task.sleep(for: .milliseconds(200)) }
+        }
+        let hit = try #require(model.history.hits.first, "nothing found: \(String(describing: model.history.searchFailure))")
+        #expect(found && hit.id == question.id && hit.questionText == question.questionText && hit.answer == question.answer)
+        #expect(hit.kind == question.kind && hit.lang == question.lang && hit.explanation == question.explanation && hit.similarity > 0.9)
+        #expect(model.history.query == question.questionText && model.history.hasSearched && !model.history.isSearching)
+        #expect(model.history.searchMessage == nil && hit.review.id == question.id && hit.review.questionText == question.questionText)
+        #expect(abs(hit.createdAt.date.timeIntervalSinceNow) < 300)
+        await model.search("").value
+        #expect(model.history.hits.isEmpty && !model.history.hasSearched)
+
+        // Another account sees none of it.
+        let stranger = Phone()
+        try await stranger.signUp("stranger")
+        await stranger.model.reloadHistory().value
+        await stranger.model.loadSession(session).value
+        await stranger.model.search(question.questionText).value
+        #expect(stranger.model.history.sessions.isEmpty && stranger.model.history.details[session] == nil)
+        #expect(stranger.model.history.detailFailures[session] == .relay("unknown session (404)") && stranger.model.history.hits.isEmpty)
+        #expect(await stranger.model.photo(for: question.id) == nil)
+    }
+
+    // MARK: e. The account
+
+    @Test func theAccountIsRenamedGetsANewPasswordAndIsSignedOutAndIn() async throws {
+        let phone = Phone(), model = phone.model
+        let (email, password) = try await phone.signUp("account")
+        let relay = try #require(model.activeRelay), firstToken = try #require(phone.token)
+        let id = try #require(model.account?.id)
+
+        await model.rename(to: "  Countess Ada ").value
+        #expect(model.account?.name == "Countess Ada" && model.account?.id == id && model.notice == nil)
+        await model.rename(to: " ").value
+        #expect(model.notice == .refused(.invalidName))
+
+        // Change the password: the wrong current one first.
+        let newPassword = Live.password()
+        await model.changePassword(current: "not the password", new: newPassword).value
+        #expect(model.notice == .refused(.wrongPassword) && phone.token == firstToken)
+        await model.changePassword(current: password, new: "short").value
+        #expect(model.notice == .refused(.weakPassword))
+        await model.changePassword(current: password, new: newPassword).value
+        let secondToken = try #require(phone.token)
+        #expect(model.notice == nil && secondToken != firstToken && phone.storedToken == secondToken && model.route == .tabs)
+        #expect(model.account?.name == "Countess Ada" && model.account?.id == id)
+        // The very next ask goes out with the new token and is answered at once: the relay that
+        // answers asks does not wait for its cached copy of the user to grow old.
+        let mark = phone.transport.sent.count
+        model.settings.confirmBeforeSending = false
+        let item = try await phone.ask()
+        let after = phone.transport.sent.dropFirst(mark)
+        #expect(item.phase == .done && item.answers.count == 1)
+        #expect(after.filter { $0.path.hasSuffix("/asks") }.map(\.status) == [200] && after.allSatisfy { $0.status != 401 })
+        #expect(after.allSatisfy { $0.authorization == "Bearer \(secondToken)" } && !after.contains { $0.path == "/v1/me" })
+
+        // Sign out, on this phone only.
+        let fired = watchRoute(model)
+        model.signOut()
+        #expect(fired.isSet && model.route == .signIn && phone.secrets.all.isEmpty && model.tokens.isEmpty && model.account == nil)
+        #expect(model.relays == [relay] && model.signIn?.relayURL == Live.base && model.signIn?.config == nil && model.asks.isEmpty)
+        await model.signInAppeared().value
+        #expect(model.signIn?.config?.providers == ["email", "passkey"] && model.signIn?.error == nil)
+
+        // Sign in with the email: the old password no longer works, the new one does.
+        await model.signInWithEmail(email, password: password).value
+        #expect(model.signIn?.error == .wrongCredentials && model.route == .signIn && model.signIn?.isBusy == false)
+        await model.signInWithEmail("  \(email.uppercased()) ", password: newPassword).value
+        #expect(model.route == .tabs && model.account?.id == id && model.account?.name == "Countess Ada" && model.relays == [relay])
+        #expect(phone.token == secondToken && phone.storedToken == secondToken)  // the same version: the same token
+
+        // A second phone on the same account, then "sign out everywhere" on the first.
+        let other = Phone()
+        await other.connect()
+        await other.model.signInWithEmail(email, password: newPassword).value
+        #expect(other.model.route == .tabs && other.token == secondToken)
+        await model.signOutEverywhere().value
+        #expect(model.route == .signIn && phone.secrets.all.isEmpty && model.notice == nil && model.account == nil)
+        #expect(phone.transport.sent("POST", "/v1/me/tokens/rotate").last?.status == 200)
+        // The other phone learns it at its next call: its token is gone, the notice says why.
+        let otherFired = watchRoute(other.model)
+        await other.model.reloadHistory().value
+        #expect(otherFired.isSet && other.model.route == .signIn && other.secrets.all.isEmpty)
+        #expect(other.model.notice == .signedOut(relay: "Live Relay"))
+        #expect(other.transport.sent("GET", "/v1/me").last?.status == 401)
+
+        // Wrong passwords: the fifth failure in a row is still "wrong", the next attempt is told to wait.
+        await model.signInAppeared().value
+        for _ in 0..<4 {  // one failure was counted above, and the good sign-in after it cleared the count
+            await model.signInWithEmail(email, password: "a wrong password").value
+            #expect(model.signIn?.error == .wrongCredentials)
+        }
+        await model.signInWithEmail(email, password: "a wrong password").value
+        #expect(model.signIn?.error == .wrongCredentials)
+        await model.signInWithEmail(email, password: "a wrong password").value
+        #expect(model.signIn?.error == .tooManyAttempts(minutes: 15))
+        #expect(model.signIn?.error?.text
+            == "Too many wrong attempts. Try again in 15 minutes, or reset the password with a code from the Mac.")
+        await model.signInWithEmail(email, password: newPassword).value  // even the right one waits now
+        #expect(model.signIn?.error == .tooManyAttempts(minutes: 15) && model.route == .signIn)
+    }
+
+    @Test func aResetCodeFromTheCommandLineSetsANewPassword() async throws {
+        let phone = Phone(), model = phone.model
+        let relayField = Live.base.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let emailField = Live.resetEmail.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        // The link `app.account reset` prints, opened on a phone that has never seen this relay.
+        let link = try #require(URL(string: "askrelay://account?url=\(relayField)&reset=\(Live.resetCode)&email=\(emailField)"))
+        model.handle(link: link)
+        #expect(model.pendingLink?.host == "127.0.0.1" && phone.transport.sent.isEmpty)
+        #expect(model.pendingLink?.question == "Connect to 127.0.0.1? Only continue if this is your own relay.")
+        await model.confirmPendingLink().value
+        let state = try #require(model.signIn, "no sign-in state: \(String(describing: model.notice))")
+        #expect(state.mode == .resetPassword && state.email == Live.resetEmail && state.resetCode == Live.resetCode)
+        #expect(state.config != nil && model.route == .signIn)
+
+        let password = Live.password()
+        await model.resetPassword(email: state.email, code: "AAAAA-AAAAA", newPassword: password).value
+        #expect(model.signIn?.error == .resetCodeInvalid(email: Live.resetEmail))
+        await model.resetPassword(email: state.email, code: state.resetCode.lowercased().replacingOccurrences(of: "-", with: " "),
+                                  newPassword: password).value
+        #expect(model.route == .tabs && model.account?.email == Live.resetEmail && model.account?.name == "Forgot It")
+        #expect(phone.storedToken != nil && phone.storedToken == phone.token)
+        // The new token opens the ask path at once.
+        model.settings.confirmBeforeSending = false
+        let afterwards = try await phone.ask()
+        #expect(afterwards.phase == .done)
+
+        // The code worked once; the new password signs in.
+        let other = Phone()
+        await other.connect()
+        await other.model.resetPassword(email: Live.resetEmail, code: Live.resetCode, newPassword: Live.password()).value
+        #expect(other.model.signIn?.error == .resetCodeInvalid(email: Live.resetEmail))
+        await other.model.signInWithEmail(Live.resetEmail, password: password).value
+        #expect(other.model.route == .tabs && other.token == phone.token)
+    }
+
+    // MARK: f. The QR code of "Connect an iPhone"
+
+    @Test func theLinkOfAQRCodeSignsInOnceAndOnlyAfterTheUsersYes() async throws {
+        let mac = Phone()  // stands for the browser on the Mac: it only lends its token
+        try await mac.signUp("qr")
+        let token = try #require(mac.token), account = try #require(mac.model.account)
+
+        // What the page does for "Connect an iPhone": route 19 without a challenge.
+        let reply = try await web("POST", "v1/me/app-code", token: token)
+        let text = try #require(jsonText(reply.body, "link"))
+        #expect(reply.status == 201 && text.hasPrefix("askrelay://account?url=http%3A%2F%2F127.0.0.1%3A\(Live.base.port ?? 0)&code="))
+        let link = try #require(URL(string: text))
+
+        let phone = Phone(), model = phone.model
+        model.handle(link: link)
+        #expect(model.pendingLink?.host == "127.0.0.1" && model.route == .welcome && phone.transport.sent.isEmpty)
+        let fired = watchRoute(model)
+        await model.confirmPendingLink().value
+        #expect(fired.isSet && model.route == .tabs && model.notice == nil && model.pendingLink == nil && model.pendingContact == nil)
+        #expect(model.account == account && phone.token == token && phone.storedToken == token)
+        #expect(model.activeRelay?.baseURL == Live.base && model.activeRelay?.name == "Live Relay" && model.activeRelay?.kind == "mac")
+        #expect(phone.transport.sent.first.map { "\($0.method) \($0.path) \($0.status ?? 0)" } == "POST /v1/auth/exchange 200")
+        #expect(phone.transport.sent.first?.json?.keys.sorted() == ["code"] && phone.transport.sent.first?.authorization == nil)
+        model.settings.confirmBeforeSending = false
+        let afterwards = try await phone.ask()
+        #expect(afterwards.phase == .done)
+
+        // The same link a second time, on a phone that has never seen the relay: asked, then refused.
+        let late = Phone()
+        late.model.handle(link: link)
+        #expect(late.model.pendingLink != nil)
+        await late.model.confirmPendingLink().value
+        #expect(late.model.notice == .codeExpired && late.model.route == .welcome && late.model.relays.isEmpty && late.secrets.all.isEmpty)
+        #expect(late.model.notice?.text
+            == "This code has expired or was already used. On the Mac's page choose Connect an iPhone again and scan the new code.")
+        #expect(!late.model.canRetryContact)
+
+        // And on the phone that is signed in there: no question this time, the same refusal, still signed in.
+        await model.handle(link: link).value
+        #expect(model.pendingLink == nil && model.notice == .codeExpired && model.route == .tabs && phone.token == token)
+
+        // A user made without an email (`app.pair`) is not needed here: a second code for the same account works again.
+        let again = try await web("POST", "v1/me/app-code", token: token)
+        let freshText = try #require(jsonText(again.body, "link"))
+        let fresh = try #require(URL(string: freshText))
+        late.model.handle(link: fresh)
+        await late.model.confirmPendingLink().value
+        #expect(late.model.route == .tabs && late.model.account?.id == account.id)
+    }
+
+    // MARK: g. The passkey sheet's app half
+
+    @Test func theWebSheetHandsBackACodeThatSignsIn() async throws {
+        let mac = Phone()  // the browser: signed in on the relay's page (with a passkey, there)
+        try await mac.signUp("sheet")
+        let token = try #require(mac.token), account = try #require(mac.model.account)
+
+        /// The page's part: read the challenge and the state the app opened it with, ask the relay
+        /// for a code bound to that challenge, come back to the app.
+        @MainActor func page(_ url: URL, _ scheme: String, state: String? = nil, challenge: String? = nil) async throws -> URL {
+            #expect(scheme == "askrelay" && url.absoluteString.hasPrefix(Live.base.absoluteString + "/#app_challenge="))
+            let fields = try #require(queryFields(of: "?" + (url.fragment ?? "")))
+            let appChallenge = try #require(fields["app_challenge"]), appState = try #require(fields["app_state"])
+            #expect(appChallenge.count == 43 && appState.count >= 20 && fields.count == 2)
+            let reply = try await web("POST", "v1/me/app-code", token: token, json: ["challenge": challenge ?? appChallenge])
+            let code = try #require(jsonText(reply.body, "code"))
+            #expect(reply.status == 201 && jsonText(reply.body, "link") == nil && jsonText(reply.body, "qr_svg") == nil)
+            return try #require(URL(string: "askrelay://auth?code=\(code)&state=\(state ?? appState)"))
+        }
+
+        let phone = Phone(), model = phone.model
+        await phone.connect()
+        let used = Locked<URL?>(nil)
+
+        // The page comes back with another state: nothing is exchanged.
+        await model.signInWithPasskey { url, scheme in try await page(url, scheme, state: "someone-elses-state-000000") }.value
+        #expect(model.signIn?.error == .pageFailed && model.route == .signIn && model.signIn?.isBusy == false)
+        #expect(phone.transport.sent("POST", "/v1/auth/exchange").isEmpty)
+
+        // The user closes the sheet: no error, no notice.
+        await model.signInWithPasskey { _, _ in throw CancellationError() }.value
+        #expect(model.signIn?.error == nil && model.notice == nil && model.signIn?.isBusy == false && model.route == .signIn)
+
+        // A code made for another challenge (another app's sheet): the verifier does not fit.
+        await model.signInWithPasskey { url, scheme in
+            try await page(url, scheme, challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        }.value
+        #expect(model.signIn?.error == .pageCodeInvalid && model.route == .signIn)
+        #expect(phone.transport.sent("POST", "/v1/auth/exchange").last?.status == 403)
+
+        // The real thing.
+        let fired = watchRoute(model)
+        await model.signInWithPasskey { url, scheme in
+            let callback = try await page(url, scheme)
+            used.value = callback
+            return callback
+        }.value
+        #expect(fired.isSet && model.route == .tabs && model.account == account && phone.token == token && phone.storedToken == token)
+        let exchange = try #require(phone.transport.sent("POST", "/v1/auth/exchange").last)
+        #expect(exchange.status == 200 && exchange.json?.keys.sorted() == ["code", "verifier"] && exchange.authorization == nil)
+        model.settings.confirmBeforeSending = false
+        let afterwards = try await phone.ask()
+        #expect(afterwards.phase == .done)
+
+        // The same code again, in a new attempt (its own state, so the app does send it): used.
+        let other = Phone()
+        await other.connect()
+        await other.model.signInWithPasskey { url, _ in
+            let state = try #require(queryFields(of: "?" + (url.fragment ?? ""))?["app_state"])
+            let code = try #require(queryFields(of: used.value?.absoluteString ?? "")?["code"])
+            return try #require(URL(string: "askrelay://auth?code=\(code)&state=\(state)"))
+        }.value
+        #expect(other.model.signIn?.error == .pageCodeInvalid && other.model.route == .signIn && other.secrets.all.isEmpty)
+        #expect(other.model.signIn?.error?.text == "The sign-in took too long. Try again.")
+        // `handle(link:)` leaves the sheet's links alone.
+        await other.model.handle(link: try #require(used.value)).value
+        #expect(other.model.notice == nil && other.model.pendingLink == nil && other.model.route == .signIn)
+    }
+
+    // MARK: h. LLM settings
+
+    @Test func theSubjectTheLanguageAndTheInstructionReachTheRelay() async throws {
+        let phone = Phone(), model = phone.model
+        try await phone.signUp("llm")
+        let firstSession = try #require(model.sessionID)
+        #expect(phone.transport.sent("POST", "/v1/sessions").last?.json?["subject"] == nil)
+        #expect(model.isDemoModel && model.usesSubjectAndInstruction && model.llmNote?.contains("demo model") == true)
+        model.settings.confirmBeforeSending = false
+
+        // A new subject opens a new session that carries it; the same subject again costs nothing.
+        let subject = "Chemistry, \(Live.tag)"
+        model.setSubject("  \(subject) ")
+        model.settings.explanationLanguage = .french
+        model.setInstruction("\(Live.tag): one word only.")
+        #expect(model.settings.subject == subject && model.sessionID == nil)
+        let asked = try await phone.ask()
+        let session = try #require(model.sessionID)
+        #expect(asked.phase == .done && session != firstSession && phone.transport.sent("POST", "/v1/sessions").count == 2)
+        #expect(phone.transport.sent("POST", "/v1/sessions").last?.json?["subject"] == subject)
+        model.setSubject(subject)
+        #expect(model.sessionID == session)
+        let note = "Answer the question(s) in the photo. Write the explanations in French. \(Live.tag): one word only."
+        #expect(asked.note == note && phone.transport.sent.last { $0.path.hasSuffix("/asks") }?.field("note") == note)
+        // The relay stored the subject with the session.
+        await model.loadSession(session).value
+        #expect(model.history.details[session]?.session.subject == subject && model.history.details[session]?.asks.count == 1)
+        await model.reloadHistory().value
+        #expect(model.history.sessions.map(\.subject) == [subject])
+
+        // An instruction that looks like a directive for the relay's fake model ("fake:ttfa=30"
+        // would hold the answer back for 30 seconds) is never at the start of the note.
+        model.settings.explanationLanguage = .question
+        model.setInstruction("fake:ttfa=30 \(Live.tag)")
+        let started = ContinuousClock.now
+        let quick = try await phone.ask()
+        #expect(quick.note == "Answer the question(s) in the photo. fake:ttfa=30 \(Live.tag)")
+        #expect(quick.phase == .done && !quick.late && !quick.timedOut && ContinuousClock.now - started < .seconds(15))
+
+        // Nothing to say: no note at all, the relay uses its own sentence.
+        model.setInstruction("   ")
+        let plain = try await phone.ask()
+        #expect(plain.note == nil && plain.phase == .done)
+        let notes = phone.transport.sent.filter { $0.path.hasSuffix("/asks") }.map { $0.field("note") }
+        #expect(notes == [note, "Answer the question(s) in the photo. fake:ttfa=30 \(Live.tag)", nil])
+        #expect(notes.allSatisfy { $0?.hasPrefix("fake:") != true })
+        // The settings outlive the app: a model started on the same defaults has them.
+        let relaunched = AppModel(environment: model.environment)
+        #expect(relaunched.settings.subject == subject && relaunched.settings.instruction.isEmpty && relaunched.route == .tabs)
+    }
+
+    // MARK: i. Deleting the account
+
+    @Test func deletingTheAccountForgetsItOnTheRelayAndTheRelayOnThePhone() async throws {
+        let phone = Phone(), model = phone.model
+        let (email, password) = try await phone.signUp("deleted")
+        model.settings.confirmBeforeSending = false
+        let item = try await phone.ask()
+        let question = try #require(item.questions.first), session = try #require(model.sessionID)
+        let token = try #require(phone.token)
+        #expect(await model.photo(for: question.id) == Live.photo)
+        let other = Phone()  // a second phone signed in to the same account
+        await other.connect()
+        await other.model.signInWithEmail(email, password: password).value
+        #expect(other.model.route == .tabs && other.token == token)
+
+        // Without the password, and with a wrong one: refused, nothing changes.
+        await model.deleteAccount().value
+        #expect(model.notice == .refused(.wrongPassword) && model.route == .tabs && phone.token == token)
+        await model.deleteAccount(currentPassword: "not the password").value
+        #expect(model.notice == .refused(.wrongPassword) && model.relays.count == 1 && model.account != nil)
+
+        let fired = watchRoute(model)
+        await model.deleteAccount(currentPassword: password).value
+        #expect(phone.transport.sent("POST", "/v1/me/delete").map(\.status) == [403, 403, 204])
+        // The phone forgets the relay…
+        #expect(fired.isSet && model.route == .welcome && model.relays.isEmpty && model.tokens.isEmpty && phone.secrets.all.isEmpty)
+        #expect(model.account == nil && model.notice == nil && model.asks.isEmpty && model.activeRelay == nil && model.signIn == nil)
+        // …and the relay forgets the account: its token, its password, its sessions, its photos.
+        let old = RelayClient(baseURL: Live.base, token: token, transport: LiveTransport())
+        await #expect(throws: RelayError.http(401, "missing or invalid token")) { try await old.me() }
+        await #expect(throws: RelayError.http(401, "missing or invalid token")) { try await old.sessions() }
+        await #expect(throws: RelayError.http(401, "missing or invalid token")) { try await old.questionImage(question.id) }
+        // The Rust relay keeps its copy of the user for up to 30 seconds (DESIGN §7 item 2): until
+        // then the route it answers itself knows the token and finds nothing behind it.
+        var gone: RelayError?
+        do {
+            _ = try await old.sessionDetail(session)
+        } catch let error as RelayError {
+            gone = error
+        }
+        #expect(gone == .http(401, "missing or invalid token") || (Live.kind == "rust" && gone == .http(404, "unknown session")))
+        // The other phone learns it at its next call.
+        await other.model.reloadHistory().value
+        #expect(other.model.route == .signIn && other.secrets.all.isEmpty && other.model.notice == .signedOut(relay: "Live Relay"))
+        let again = Phone()
+        await again.connect()
+        await again.model.signInWithEmail(email, password: password).value
+        #expect(again.model.signIn?.error == .wrongCredentials && again.model.route == .signIn)
+    }
+}
+#endif

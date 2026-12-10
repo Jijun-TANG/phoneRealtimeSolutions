@@ -141,16 +141,18 @@ struct RelayClientTests {
 
     @Test func theAccountRoutesSendTheTokenAndTheirFields() async throws {
         transport.on("GET", "/v1/me", .json(Samples.account))
-        transport.on("PATCH", "/v1/me", .json(Samples.account))
-        transport.on("POST", "/v1/me/password", .json(Samples.authResult))
-        transport.on("POST", "/v1/me/tokens/rotate", .json(Samples.authResult))
+        transport.on("PATCH", "/v1/me", .json(Samples.mePatch))
+        transport.on("POST", "/v1/me/password", .json(Samples.mePassword))
+        transport.on("POST", "/v1/me/tokens/rotate", .json(Samples.meTokensRotate))
         transport.on("POST", "/v1/me/delete", .status(204))
         transport.on("POST", "/v1/me/app-code", .json(Samples.appCode, status: 201), .json(Samples.appCodeForQR, status: 201))
 
-        #expect(try await client().me().email == "ada@example.com")
-        #expect(try await client().rename(to: "Ada Lovelace").name == "Ada Lovelace")
-        #expect(try await client().changePassword(current: "correct horse", new: "battery staple").token == Samples.token)
-        #expect(try await client().rotateToken().account.methods == ["password", "passkey"])
+        #expect(try await client().me().email == "ada.cf77f4@example.org")
+        #expect(try await client().rename(to: "Countess Ada").name == "Countess Ada")
+        let changed = try await client().changePassword(current: "correct horse", new: "battery staple").token
+        let rotated = try await client().rotateToken()
+        #expect(changed.hasSuffix(".00f55990310e1e33f4aafefc7618d62cf90324ecf1434d2ea9c03284940a0566") && changed != Samples.token)
+        #expect(rotated.token != changed && rotated.token != Samples.token && rotated.account.methods == ["password"])
         try await client().deleteAccount(currentPassword: "battery staple")
         try await client().deleteAccount()
         #expect(try await client().appCode(challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").expiresIn == 60)
@@ -163,7 +165,7 @@ struct RelayClientTests {
             "POST /v1/me/delete", "POST /v1/me/delete", "POST /v1/me/app-code", "POST /v1/me/app-code",
         ])
         #expect(sent[0].httpBody == nil)
-        #expect(sent[1].jsonBody == ["name": "Ada Lovelace"])
+        #expect(sent[1].jsonBody == ["name": "Countess Ada"])
         #expect(sent[2].jsonBody == ["current_password": "correct horse", "new_password": "battery staple"])
         #expect(sent[3].jsonBody == [:])
         #expect(sent[4].jsonBody == ["current_password": "battery staple"])

@@ -2,6 +2,9 @@
 //  what the relays really sent (Samples.swift).
 
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import AskRelay
 
@@ -119,6 +122,17 @@ struct WireDateTests {
     }
 }
 
+/// One real AuthResult and what it must decode to.
+struct AuthReply: Sendable, CustomTestStringConvertible {
+    let name: String
+    let json: String
+    let signature: String  // the first 8 hex digits of the token's signature
+    let created: Bool
+    let who: String
+    let methods: [String]
+    var testDescription: String { name }
+}
+
 struct AccountWireTests {
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try Wire.decoder.decode(type, from: Data(json.utf8))
@@ -197,51 +211,187 @@ struct AccountWireTests {
         #expect(done.status == "answered" && done.totalMs == 121 && done.questions == nil)
     }
 
-    // MARK: Accounts, from the contract
+    @Test func thePythonRelaysStreamDecodesToo() {
+        // Its JSON has a space after every separator; the app reads the same four events.
+        var parser = SSEParser()
+        let lines = Samples.askStreamPython.split(separator: "\n").map(String.init)
+        let events = lines.compactMap { parser.feed($0) }.compactMap { AskEvent.decode(name: $0.name, data: $0.data) }
+        guard events.count == 4, case .accepted(let accepted) = events[0], case .answer(let answer) = events[1],
+              case .review(let review) = events[2], case .done(let done) = events[3] else {
+            Issue.record("unexpected events: \(events.count)")
+            return
+        }
+        #expect(accepted.askId == UUID(uuidString: "15f6ac2e-ee46-4be7-b764-81363bad80b4") && accepted.deadlineS == 10 && accepted.model == "fake")
+        #expect(answer.answers == [QuickAnswer(index: 1, answer: "B", confidence: 0.9)] && answer.ttfaMs == 214 && !answer.late)
+        #expect(review.questions.first?.choices.map(\.label) == ["A", "B", "C", "D"] && review.issues.isEmpty)
+        #expect(done.askId == accepted.askId && done.status == "answered" && done.totalMs == 1015 && done.overheadMs == 14)
+    }
+
+    @Test func aReplayedAskDecodesWithItsExtraDate() {
+        // The Rust relay replays a stored ask for a key it has seen: `deadline_s` is `10`, and `done` has `created_at`.
+        var parser = SSEParser()
+        let lines = Samples.askReplayRust.split(separator: "\n").map(String.init)
+        let events = lines.compactMap { parser.feed($0) }.compactMap { AskEvent.decode(name: $0.name, data: $0.data) }
+        guard events.count == 4, case .accepted(let accepted) = events[0], case .answer(let answer) = events[1],
+              case .review(let review) = events[2], case .done(let done) = events[3] else {
+            Issue.record("unexpected events: \(events.count)")
+            return
+        }
+        #expect(accepted.askId == UUID(uuidString: "5fc44c43-edc0-41a4-9339-f188ec062129") && accepted.deadlineS == 10)
+        #expect(answer.answers.map(\.answer) == ["B"] && answer.ttfaMs == 201 && !answer.late)
+        #expect(review.questions.first?.choices[1] == Choice(label: "B", text: "Canberra", keyError: ""))
+        #expect(done.status == "answered" && done.deadlineS == 10 && done.totalMs == 1002 && done.issues.isEmpty)
+    }
+
+    // MARK: Accounts: what the Python relay really sent
 
     @Test func authConfigDecodes() throws {
         let full = try decode(AuthConfig.self, Samples.authConfig)
         #expect(full.providers == ["email", "passkey", "apple", "google"] && full.signup == "invite")
-        #expect(full.googleClientId == "1234567890-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com")
+        #expect(full.googleClientId == "1234567890-abcdef0123456789.apps.googleusercontent.com")
         let small = try decode(AuthConfig.self, Samples.authConfigEmailOnly)
-        #expect(small.providers == ["email", "passkey"] && small.googleClientId == nil)
-        // The key may be missing instead of null.
+        #expect(small.providers == ["email", "passkey"] && small.googleClientId == nil && small.signup == "invite")
+        // The relay always sends the key (null); a client still takes a body without it.
         #expect(try decode(AuthConfig.self, #"{"providers": ["email"], "signup": "invite"}"#).googleClientId == nil)
     }
 
     @Test func authChallengeDecodes() throws {
         let challenge = try decode(AuthChallenge.self, Samples.authChallenge)
-        #expect(challenge.nonce.count == 54 && challenge.expiresIn == 600)
+        #expect(challenge.nonce == "YvO3isSN1QSky91z6rIqgQAAAABrGee_mIO84SEmvSFkDGiSDk6k1A" && challenge.nonce.count == 54)
+        #expect(challenge.expiresIn == 600)
     }
 
     @Test func accountDecodes() throws {
-        let account = try decode(Account.self, Samples.account)
-        #expect(account.id == UUID(uuidString: "5f0c1e6a-9b7d-4c3e-8a2f-1b0c9d8e7f6a") && account.name == "Ada Lovelace")
-        #expect(account.email == "ada@example.com" && account.methods == ["password", "passkey"] && account.hasPassword)
-        #expect(account.createdAt.text == "2026-12-09T10:11:12.123456Z")
-        #expect(account.passkeys.map(\.id) == ["kZ3vX0mQpL7sT2uW9yB4cA", "Qm9iJ3MgaVBob25l"])
-        #expect(account.passkeys[0].name == "MacBook Touch ID" && account.passkeys[0].lastUsedAt == nil)
-        #expect(account.passkeys[0].createdAt.text == "2026-12-09T10:12:00.000001Z")
-        #expect(account.passkeys[1].lastUsedAt?.text == "2026-12-09T11:05:30.250000Z")
+        let account = try decode(Account.self, Samples.me)
+        #expect(account.id == UUID(uuidString: "b0d78ef6-cc37-4617-9909-1610179a641f") && account.name == "Ada Lovelace")
+        #expect(account.email == "ada.cf77f4@example.org" && account.methods == ["password"] && account.hasPassword)
+        #expect(account.passkeys.isEmpty && account.createdAt.text == "2026-12-09T23:33:59.470481Z")
+        let renamed = try decode(Account.self, Samples.mePatch)
+        #expect(renamed.id == account.id && renamed.name == "Countess Ada" && renamed.createdAt == account.createdAt)
     }
 
     @Test func aPairedUserHasNoEmailAndNoWayIn() throws {
-        let account = try decode(Account.self, Samples.accountOfAPairedUser)
-        #expect(account.name == "me" && account.email == nil && account.methods.isEmpty && account.passkeys.isEmpty)
-        #expect(!account.hasPassword)
+        let account = try decode(Account.self, Samples.mePairUser)
+        #expect(account.id == UUID(uuidString: "b70c8dff-0194-4c7b-b519-12df17cf77a4") && account.name == "pair-cf77f4")
+        #expect(account.email == nil && account.methods.isEmpty && account.passkeys.isEmpty && !account.hasPassword)
+        #expect(account.createdAt.text == "2026-12-09T23:34:03.372993Z")
     }
 
-    @Test func authResultDecodes() throws {
-        let result = try decode(AuthResult.self, Samples.authResult)
-        #expect(result.token == Samples.token && result.created && result.account.email == "ada@example.com")
+    @Test func passkeysDecodeUsedAndNeverUsed() throws {
+        let added = try decode(Account.self, Samples.mePasskeys)
+        #expect(added.methods == ["password", "passkey"] && added.email == "u58b1c1fb59234e@example.org")
+        let fresh = try #require(added.passkeys.first)
+        #expect(added.passkeys.count == 1 && fresh.id == "Y0rTR-DpQou5Rgrcpxi8hskG03EK60qUpAj5EjY2vBg" && fresh.name == "Touch ID on the Mac")
+        #expect(fresh.createdAt.text == "2026-12-10T00:00:31.572253Z" && fresh.lastUsedAt == nil)  // `null` on the wire
+        let used = try #require(try decode(AuthResult.self, Samples.authPasskeyLogin).account.passkeys.first)
+        #expect(used.id == fresh.id && used.lastUsedAt?.text == "2026-12-10T00:00:31.588311Z")
+        let left = try decode(Account.self, Samples.mePasskeysDelete)
+        #expect(left.passkeys.map(\.id) == ["uZKLzSvNR9e7t78zEPYeWi7X3f6PeEool0X2J9UVAiY"] && left.passkeys.first?.name == "Touch ID")
+        #expect(left.passkeys.first?.createdAt.text == "2026-12-10T00:00:31.667570Z" && left.methods == ["password", "passkey"])
+    }
+
+    @Test(arguments: [
+        AuthReply(name: "emailSignup", json: Samples.emailSignup, signature: "…a4b9598b", created: true, who: "Ada Lovelace", methods: ["password"]),
+        AuthReply(name: "emailLogin", json: Samples.emailLogin, signature: "…a4b9598b", created: false, who: "Ada Lovelace", methods: ["password"]),
+        AuthReply(name: "emailReset", json: Samples.emailReset, signature: "…ab1d4649", created: false, who: "Countess Ada", methods: ["password"]),
+        AuthReply(name: "mePassword", json: Samples.mePassword, signature: "…00f55990", created: false, who: "Countess Ada", methods: ["password"]),
+        AuthReply(name: "meTokensRotate", json: Samples.meTokensRotate, signature: "…1259f577", created: false, who: "Countess Ada", methods: ["password"]),
+        AuthReply(name: "googleNewAccount", json: Samples.googleNewAccount, signature: "…3057b491", created: true, who: "acct-d7581887", methods: ["google"]),
+        AuthReply(name: "google", json: Samples.google, signature: "…3057b491", created: false, who: "acct-d7581887", methods: ["google"]),
+        AuthReply(name: "appleNewAccount", json: Samples.appleNewAccount, signature: "…661d8bfc", created: true, who: "Grace Hopper", methods: ["apple"]),
+        AuthReply(name: "apple", json: Samples.apple, signature: "…661d8bfc", created: false, who: "Grace Hopper", methods: ["apple"]),
+        AuthReply(name: "authExchange", json: Samples.authExchange, signature: "…d4e3bc86", created: false, who: "Ada Lovelace", methods: ["password", "passkey"]),
+        AuthReply(name: "authExchangePKCE", json: Samples.authExchangePKCE, signature: "…d4e3bc86", created: false, who: "Ada Lovelace", methods: ["password", "passkey"]),
+        AuthReply(name: "authPasskeyLogin", json: Samples.authPasskeyLogin, signature: "…d4e3bc86", created: false, who: "Ada Lovelace", methods: ["password", "passkey"]),
+    ])
+    func everyAuthResultDecodes(reply: AuthReply) throws {
+        let result = try decode(AuthResult.self, reply.json)
+        // A token is the user id without dashes, a dot, 64 hex digits of signature.
+        let parts = result.token.split(separator: ".").map(String.init)
+        #expect(parts.count == 2 && parts[0] == result.account.id.uuidString.lowercased().replacingOccurrences(of: "-", with: ""))
+        #expect(parts.last?.count == 64 && "…" + (parts.last?.prefix(8) ?? "") == reply.signature)
+        #expect(result.created == reply.created && result.account.name == reply.who && result.account.methods == reply.methods)
+        #expect(result.account.email?.hasSuffix("@example.org") == true && result.account.createdAt.text.hasPrefix("2026-12-"))
+    }
+
+    @Test func theTokenChangesWhenTheVersionMoves() throws {
+        let first = try decode(AuthResult.self, Samples.emailSignup).token
+        let again = try decode(AuthResult.self, Samples.emailLogin).token
+        #expect(first == Samples.token && first == again)
+        let later = try [Samples.mePassword, Samples.meTokensRotate, Samples.emailReset].map { try decode(AuthResult.self, $0).token }
+        #expect(Set(later + [first]).count == 4)  // same user id, four signatures
+        #expect(later.allSatisfy { $0.hasPrefix("b0d78ef6cc37461799091610179a641f.") })
     }
 
     @Test func appCodeDecodesWithAndWithoutTheQR() throws {
-        let short = try decode(AppCode.self, Samples.appCode)
-        #expect(short.code.count == 43 && short.expiresIn == 60 && short.link == nil && short.qrSvg == nil)
-        let qr = try decode(AppCode.self, Samples.appCodeForQR)
-        #expect(qr.expiresIn == 120 && qr.qrSvg?.hasPrefix("<svg") == true)
-        #expect(qr.link == "askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&code=\(qr.code)")
+        let short = try decode(AppCode.self, Samples.meAppCodePKCE)
+        #expect(short.code == "Ipf2z7SLuikHsFHH_0qNae6qM7CODcXT-kWHc3u_yTY" && short.expiresIn == 60)
+        #expect(short.link == nil && short.qrSvg == nil)  // the keys are absent, not null
+        let qr = try decode(AppCode.self, Samples.meAppCode)
+        #expect(qr.code.count == 43 && qr.expiresIn == 120)
+        #expect(qr.link == "askrelay://account?url=http%3A%2F%2Fmy-mac.local%3A8000&code=\(qr.code)")
+        #expect(qr.qrSvg?.hasPrefix(#"<svg width="45mm" height="45mm""#) == true && qr.qrSvg?.hasSuffix("</svg>") == true)
+        // And the link is one the app opens.
+        let text = try #require(qr.link)
+        let link = try #require(URL(string: text)), relay = try #require(URL(string: "http://my-mac.local:8000"))
+        #expect(RelayLink(link) == .appCode(url: relay, code: qr.code))
+    }
+
+    // MARK: Refusals
+
+    private func response(_ refusal: Samples.Refusal) throws -> HTTPURLResponse {
+        let url = try #require(URL(string: "http://mac.local:8000/v1/x"))
+        return try #require(HTTPURLResponse(url: url, statusCode: refusal.status, httpVersion: "HTTP/1.1",
+                                            headerFields: refusal.retryAfter.map { ["Retry-After": $0] } ?? [:]))
+    }
+
+    @Test(arguments: Samples.refusals)
+    func everyRefusalOfAnAccountRouteNamesItself(refusal: Samples.Refusal) throws {
+        let error = RelayClient.refusal(try response(refusal), body: Data(refusal.body.utf8))
+        guard case .api(let status, let code, let detail, let retryAfter) = error else {
+            Issue.record("\(refusal.name) lost its code: \(error)")
+            return
+        }
+        #expect(status == refusal.status && "error_" + code == refusal.name.replacingOccurrences(of: "_delete", with: "")
+            .replacingOccurrences(of: "_exchange", with: "").replacingOccurrences(of: "_challenge", with: "")
+            .replacingOccurrences(of: "_http", with: ""))
+        #expect(!detail.isEmpty && detail == error.errorDescription && error.status == refusal.status && error.code == code)
+        #expect(retryAfter == refusal.retryAfter.flatMap(Int.init))
+        #expect(!SignInError(error).text.isEmpty)
+    }
+
+    @Test func theTwoRefusalsWithRetryAfterSayWhenToComeBack() throws {
+        let busy = try #require(Samples.refusals.first { $0.name == "error_busy" })
+        let throttled = try #require(Samples.refusals.first { $0.name == "error_too_many_attempts" })
+        let wait = RelayClient.refusal(try response(busy), body: Data(busy.body.utf8))
+        #expect(wait == .api(status: 429, code: "busy", detail: "The relay is busy: try again in a moment.", retryAfter: 2))
+        let error = RelayClient.refusal(try response(throttled), body: Data(throttled.body.utf8))
+        #expect(error == .api(status: 429, code: "too_many_attempts", detail: "Too many failed attempts: try again later.", retryAfter: 899))
+        #expect(SignInError(error) == .tooManyAttempts(minutes: 15))
+    }
+
+    @Test(arguments: Samples.refusalsWithoutCode)
+    func aRefusalWithoutCodeKeepsItsStatusAndItsSentence(refusal: Samples.Refusal) throws {
+        let error = RelayClient.refusal(try response(refusal), body: Data(refusal.body.utf8))
+        guard case .http(let status, let detail) = error else {
+            Issue.record("\(refusal.name) should have no code: \(error)")
+            return
+        }
+        #expect(status == refusal.status && error.status == refusal.status && error.code == nil)
+        // FastAPI's own 422 has a list under `detail`: no sentence to show, only the status.
+        let isList = refusal.body.hasPrefix(#"{"detail":["#)
+        #expect(detail.isEmpty == isList)
+        #expect(error.errorDescription == (isList ? "The relay answered 422." : "\(detail) (\(refusal.status))"))
+    }
+
+    @Test func theTokenChecksRefusalAndTheFrontDoorsAreWhatTheModelBranchesOn() throws {
+        let named = Dictionary(uniqueKeysWithValues: Samples.refusalsWithoutCode.map { ($0.name, $0) })
+        let badToken = try #require(named["error_bad_token"]), down = try #require(named["front_door_502"])
+        let refused = RelayClient.refusal(try response(badToken), body: Data(badToken.body.utf8))
+        let noPython = RelayClient.refusal(try response(down), body: Data(down.body.utf8))
+        #expect(refused == .http(401, "missing or invalid token"))
+        #expect(noPython == .http(502, "the Python relay does not answer at http://127.0.0.1:8811"))
+        #expect(SignInError(noPython) == .accountServiceDown)
     }
 
     @Test func aMissingFieldIsAnErrorNotAHalfFilledValue() {
@@ -251,10 +401,12 @@ struct AccountWireTests {
     }
 
     @Test func theDTOsEncodeBackToTheSnakeCaseContract() throws {
-        let account = try decode(Account.self, Samples.account)
+        let account = try decode(Account.self, Samples.mePasskeys)
         let json = String(decoding: try Wire.encoder.encode(AuthResult(token: "t", account: account, created: false)), as: UTF8.self)
-        #expect(json.contains(#""created_at":"2026-12-09T10:11:12.123456Z""#) && json.contains(#""last_used_at""#))
+        #expect(json.contains(#""created_at":"2026-12-10T00:00:31.551731Z""#) && json.contains(#""created_at":"2026-12-10T00:00:31.572253Z""#))
         #expect(try decode(AuthResult.self, json) == AuthResult(token: "t", account: account, created: false))
+        let used = try decode(AuthResult.self, Samples.authExchange)
+        #expect(String(decoding: try Wire.encoder.encode(used), as: UTF8.self).contains(#""last_used_at":"2026-12-10T00:00:31.588311Z""#))
         let summary = try #require(try decode([SessionSummary].self, Samples.sessionsList).first)
         let again = String(decoding: try Wire.encoder.encode(summary), as: UTF8.self)
         #expect(again.contains(#""p50_ttfa_ms":61"#) && again.contains(#""inside_deadline":1"#) && again.contains(#""device_label""#))

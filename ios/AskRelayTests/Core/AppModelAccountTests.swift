@@ -14,9 +14,9 @@ struct AppModelAccountTests {
 
     @Test func theAccountIsFetchedWithTheToken() async {
         let (model, _) = bench.signedIn()
-        bench.transport.on("GET", "/v1/me", .json(Samples.account))
+        bench.transport.on("GET", "/v1/me", .json(Samples.mePasskeys))
         await model.refreshAccount().value
-        #expect(model.account?.email == "ada@example.com" && model.account?.passkeys.count == 2 && model.account?.hasPassword == true)
+        #expect(model.account?.email == "u58b1c1fb59234e@example.org" && model.account?.passkeys.count == 1 && model.account?.hasPassword == true)
         #expect(bench.bearer(bench.sent("GET", "/v1/me").first) == "Bearer tok-1")
     }
 

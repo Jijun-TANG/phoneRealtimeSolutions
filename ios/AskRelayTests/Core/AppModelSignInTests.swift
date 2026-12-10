@@ -426,8 +426,8 @@ struct AppModelSignInTests {
 
         let page = try #require(queryFields(of: shown.value[0]))
         #expect(shown.value[0].hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?"))
-        #expect(shown.value[1] == "com.googleusercontent.apps.1234567890-abcdefghijklmnopqrstuvwxyz012345")
-        let nonce = "f0YsOfrJgeVEEX66JLWz7mAomQN2AtPmxhiMywCgq04tcRZCtyawRA"  // Samples.authChallenge
+        #expect(shown.value[1] == "com.googleusercontent.apps.1234567890-abcdef0123456789")
+        let nonce = "YvO3isSN1QSky91z6rIqgQAAAABrGee_mIO84SEmvSFkDGiSDk6k1A"  // Samples.authChallenge
         #expect(page["nonce"] == SignInSupport.nonceHash(nonce) && page["scope"] == "openid email profile")
 
         let exchange = try #require(bench.sent("POST", "/token").first)

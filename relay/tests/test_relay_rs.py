@@ -15,9 +15,11 @@ import httpx
 import pytest
 
 from test_contract import (  # helpers only: the tests of that module stay there
-    JPEG, ONLY_FOR_THE_RELAY, RELAY_ENV, ROOT, RUST_RELAY, _free_port, _schema, ask, db, events, model_calls,
+    JPEG, ONLY_FOR_THE_RELAY, RELAY_ENV, ROOT, RUST_RELAY, _free_port, _schema, ask, config, db, events, model_calls,
     new_session, start_pair, start_relay, stop_relay, token,
 )
+
+from app import signin  # noqa: E402  (after test_contract: it sets the environment the app reads)
 
 pytestmark = pytest.mark.skipif(not RUST_RELAY.exists(), reason="relay-rs is not built: cd relay-rs && cargo build --release")
 
@@ -205,3 +207,81 @@ def test_the_relay_refuses_a_configuration_that_cannot_work():
     assert "ASKS_VIA must be rust or python" in refused_to_start({"ASKS_VIA": "sideways"})
     assert "needs ANTHROPIC_API_KEY" in refused_to_start({"LLM_PROVIDER": "anthropic"})
     assert "LLM_STRUCTURED must be schema or prompt" in refused_to_start({"LLM_STRUCTURED": "maybe"})
+
+
+# ------------------------------------------------- a new token works at once (DESIGN §7 item 1)
+# What a password change, a reset or "sign out everywhere" does on the Python relay is, for this
+# relay, one `token_version` bump in the row it caches.
+
+def bumped(name: str) -> dict:
+    """The token the Python relay hands out after a password change, a reset or a rotation."""
+    (user_id, version), = db("update users set token_version = token_version + 1 where name = %s returning id, token_version", (name,))
+    return {"Authorization": "Bearer " + config.make_token(user_id, version)}
+
+
+def warm(relay, headers: dict) -> int:
+    return httpx.post(f"{relay.base}/v1/warm", headers=headers).status_code
+
+
+def test_a_new_token_works_at_once_and_ends_the_old_one(rust):
+    old = token("rs-rotate")
+    session_id = new_session(rust, old)  # this relay has just read the user row: its copy is milliseconds old
+    new = bumped("rs-rotate")
+    done = events(ask(rust, new, session_id))[-1][1]  # at once, on the route this relay answers itself
+    assert done["status"] == "answered"
+    assert "db_before_model=1" in log_line(rust, f"ask={done['ask_id']}")  # the one read that learned the new version
+    assert ask(rust, old, session_id).status_code == 401  # the old token died the moment the new one was used here
+    again = events(ask(rust, new, session_id))[-1][1]
+    assert "db_before_model=0" in log_line(rust, f"ask={again['ask_id']}")  # one read, once: asks stay free of lookups
+
+
+def test_a_refused_token_costs_one_read_a_second(rust):
+    good = token("rs-flood")
+    assert warm(rust, good) == 204
+    value = good["Authorization"]
+    assert warm(rust, {"Authorization": value[:-4] + ("0000" if not value.endswith("0000") else "1111")}) == 401  # this second's read
+    new = bumped("rs-flood")
+    assert warm(rust, new) == 401  # the same second: the relay does not go back to the database, so it cannot know yet
+    time.sleep(1.1)
+    assert warm(rust, new) == 204  # the next second's read
+
+
+def test_an_account_enabled_again_does_not_wait_for_the_cache(rust):
+    headers = token("rs-enable")
+    db("update users set revoked_at = now() where name = 'rs-enable' returning 1")
+    assert warm(rust, headers) == 401  # read and cached as disabled
+    db("update users set revoked_at = null where name = 'rs-enable' returning 1")
+    assert warm(rust, headers) == 204
+
+
+def test_an_account_made_through_the_front_door_asks_and_its_rotated_token_works_at_once():
+    _schema()
+    rust = start_pair()
+    try:
+        code, email, password = signin.new_code(), f"rs-{uuid.uuid4().hex[:12]}@example.com", "pw-" + uuid.uuid4().hex
+        db("insert into auth_codes (code_hash, kind, expires_at) values (%s, 'invite', now() + interval '1 hour') returning 1",
+           (signin.hash_code(signin.normalize_code(code)),))  # what `app.account invite` stores
+        signed_up = httpx.post(f"{rust.base}/v1/auth/email/signup",  # an account route: passed to Python
+                               json={"email": email, "password": password, "name": "Rust Door", "invite_code": code})
+        assert signed_up.status_code == 201, signed_up.text
+        old = {"Authorization": "Bearer " + signed_up.json()["token"]}
+        session_id = new_session(rust, old)
+        done = events(ask(rust, old, session_id))[-1][1]
+        assert done["status"] == "answered"
+        assert "ask user=acct-" in log_line(rust, f"ask={done['ask_id']}")  # answered in Rust, and logged without the email
+        assert done["ask_id"] not in rust.behind.log.read_text()
+
+        rotated = httpx.post(f"{rust.base}/v1/me/tokens/rotate", headers=old)  # Python bumps the version
+        assert rotated.status_code == 200, rotated.text
+        new = {"Authorization": "Bearer " + rotated.json()["token"]}
+        assert new != old
+        created = httpx.post(f"{rust.base}/v1/sessions", headers=new, json={"device_label": "after rotate"})
+        assert created.status_code == 201, created.text  # the NEW token at once, on a route Rust answers itself
+        assert httpx.post(f"{rust.base}/v1/sessions", headers=old, json={}).status_code == 401  # and the old one is dead here
+        assert events(ask(rust, new, created.json()["session_id"]))[-1][1]["status"] == "answered"
+        for log in (rust.log, rust.behind.log):  # neither relay writes what was typed or handed out
+            text = log.read_text()
+            for secret in (email, password, code, signed_up.json()["token"], rotated.json()["token"]):
+                assert secret not in text
+    finally:
+        stop_relay(rust)
