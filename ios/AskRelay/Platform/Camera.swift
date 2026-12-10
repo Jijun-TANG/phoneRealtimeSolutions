@@ -6,11 +6,20 @@ import CoreImage
 import SwiftUI
 import UIKit
 
+/// What answer mode shows in place of the live picture, and whether the shutter works.
+enum CameraState: Equatable, Sendable {
+    case starting  // not asked yet, or on its way
+    case ready
+    case noCamera  // the simulator: the demo question stands in
+    case denied  // camera access is off in Settings
+}
+
 final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "askrelay.camera")
     private let lock = NSLock()
     private var latest: CVPixelBuffer?  // guarded by `lock`
+    private var wanted = false  // guarded by `lock`: the last of start() / stop() that was called
     private let context = CIContext(options: [.cacheIntermediates: false])
 
     /// True when this device has a back camera (false in the simulator).
@@ -18,25 +27,71 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil
     }
 
-    /// Asks for permission if needed, configures once, starts. Returns false when there is no usable camera.
-    func start() async -> Bool {
-        guard Self.hasCamera, await AVCaptureDevice.requestAccess(for: .video) else { return false }
+    /// False on a device whose back camera has no light (some iPads): answer mode then shows no light button.
+    static var hasTorch: Bool {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)?.hasTorch ?? false
+    }
+
+    /// Asks for permission if needed, configures once, starts. `.ready` when frames are on their way.
+    /// A `stop()` that arrives while this still waits (for the permission alert, for the queue) wins:
+    /// the session is not started and the answer is `.starting`.
+    func start() async -> CameraState {
+        guard Self.hasCamera else { return .noCamera }
+        setWanted(true)
+        guard await AVCaptureDevice.requestAccess(for: .video) else { return .denied }
         return await withCheckedContinuation { continuation in
             queue.async {
-                if self.session.inputs.isEmpty, !self.configure() {
-                    continuation.resume(returning: false)
+                guard self.isWanted() else {
+                    continuation.resume(returning: .starting)
                     return
                 }
-                if !self.session.isRunning { self.session.startRunning() }
-                continuation.resume(returning: true)
+                if self.session.inputs.isEmpty, !self.configure() {
+                    continuation.resume(returning: .noCamera)
+                    return
+                }
+                if !self.session.isRunning {
+                    self.clearLatest()  // never hand out a frame from before the pause
+                    self.session.startRunning()
+                }
+                continuation.resume(returning: .ready)
             }
         }
     }
 
     func stop() {
+        setWanted(false)
         queue.async {
+            _ = self.setTorch(false)
             if self.session.isRunning { self.session.stopRunning() }
+            self.clearLatest()
         }
+    }
+
+    /// Switches the back camera's light. Returns whether it is on now.
+    func setTorch(_ on: Bool) -> Bool {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+              device.hasTorch, device.isTorchAvailable, (try? device.lockForConfiguration()) != nil else { return false }
+        device.torchMode = on ? .on : .off
+        device.unlockForConfiguration()
+        return on
+    }
+
+    private func setWanted(_ value: Bool) {
+        lock.lock()
+        wanted = value
+        lock.unlock()
+    }
+
+    private func isWanted() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return wanted
+    }
+
+    private func clearLatest() {
+        lock.lock()
+        latest = nil
+        lock.unlock()
     }
 
     private func configure() -> Bool {

@@ -1,58 +1,59 @@
-//  AskRelayApp.swift — entry point. Pairing deep link, and the Scanner / Relay role switch.
+//  AskRelayApp.swift — entry point and root view: which screen the app is on, links that open the
+//  app, the question before a link adds a relay, and the banner every screen shares.
 
+import Accessibility
 import SwiftUI
 
 @main
 struct AskRelayApp: App {
-    @State private var model = AppModel()
+    @State private var model = AppModel(environment: .live())
 
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
-                .onOpenURL { model.handlePairingLink($0) }  // askrelay://pair?url=…&token=…&name=…&kind=…
         }
     }
 }
 
 struct RootView: View {
     @Bindable var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        switch model.role {
-        case .relay:
-            RelayModeView(model: model)
-        case .scanner:
-            if model.relays.isEmpty {
-                PairingHelpView(model: model)
-            } else {
-                ScannerView(model: model)
+        screen
+            .safeAreaInset(edge: .top, spacing: 0) { NoticeBanner(model: model) }
+            // askrelay://pair, invite, reset, app-code. The web sign-in sheet receives its own
+            // askrelay://auth answer; the model ignores that one if it ever comes here.
+            .onOpenURL { model.handle(link: $0) }
+            .onChange(of: scenePhase) { _, phase in
+                // The moment iOS's local-network alert closes: a first request it failed is sent again.
+                if phase == .active { model.sceneBecameActive() }
             }
+            .onChange(of: model.notice) { _, notice in
+                if let notice { AccessibilityNotification.Announcement(notice.text).post() }
+            }
+            .alert("New relay", isPresented: isAskingAboutLink, presenting: model.pendingLink) { _ in
+                Button("Continue") { model.confirmPendingLink() }
+                Button("Cancel", role: .cancel) { model.dismissPendingLink() }
+            } message: { link in
+                Text(link.question)
+            }
+    }
+
+    /// The one place a screen is chosen. Every case is named: a new route does not compile until it has a screen.
+    @ViewBuilder private var screen: some View {
+        switch model.route {
+        case .relayMode: RelayModeView(model: model)
+        case .signIn: SignInView(model: model)
+        case .tabs: MainTabs(model: model)
+        case .welcome: WelcomeView(model: model)
         }
     }
-}
 
-/// First launch: no relay yet.
-struct PairingHelpView: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Image(systemName: "qrcode.viewfinder").font(.system(size: 52)).foregroundStyle(.tint)
-            Text("Pair with a relay").font(.largeTitle.bold())
-            Text("AskRelay sends the question you photograph to a relay, which asks the AI model and sends the answer back.")
-                .foregroundStyle(.secondary)
-            Label("On the Mac, run “uv run python -m app.pair” and scan the QR code with the Camera app.",
-                  systemImage: "desktopcomputer")
-            Label("Or open AskRelay on an iPad, switch it to Relay mode, and scan the code it shows.",
-                  systemImage: "ipad")
-            if let banner = model.banner {
-                Label(banner, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            Spacer()
-            Button("Use this device as a relay") { model.role = .relay }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .frame(maxWidth: .infinity)
-        }
-        .padding(28)
+    /// True while a link to an unknown relay waits for the user's yes. Each button says what happens
+    /// to the link, so closing the alert changes nothing by itself: whichever of the two SwiftUI
+    /// does first (reset this, call the button), the answer is the same.
+    private var isAskingAboutLink: Binding<Bool> {
+        Binding(get: { @MainActor in model.pendingLink != nil }, set: { @MainActor _ in })
     }
 }
