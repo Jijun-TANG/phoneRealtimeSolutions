@@ -24,6 +24,24 @@ from .users import User, _user_cache, current_user  # noqa: F401  (_user_cache: 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("relay")
 WEB = Path(__file__).parent / "web" / "index.html"
+# The page is never shown inside another site's frame, where a click could be steered.
+PAGE_HEADERS = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
+
+
+class NoQueryInAccessLog(logging.Filter):
+    """uvicorn's access line carries the request target as it came, and what follows `?` can be
+    the words of a search (GET /v1/search?q=…). Question text is never logged: the line keeps
+    the method, the path and the status. Installed on the logger itself, so it holds however
+    uvicorn is started and whatever handlers its log configuration sets."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # uvicorn's arguments: client address, method, path with query, HTTP version, status.
+        if isinstance(record.args, tuple):
+            record.args = tuple(arg.partition("?")[0] if isinstance(arg, str) else arg for arg in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(NoQueryInAccessLog())
 
 _tasks: set[asyncio.Task] = set()
 
@@ -481,4 +499,4 @@ async def practice_attempt(body: AttemptIn, user: User = Depends(current_user)) 
 
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
-    return FileResponse(WEB, media_type="text/html")
+    return FileResponse(WEB, media_type="text/html", headers=PAGE_HEADERS)

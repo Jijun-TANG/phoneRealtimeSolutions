@@ -148,6 +148,7 @@
         <label for="fp-password" data-i18n="new_password"></label>
         <input type="password" id="fp-password" autocomplete="new-password" minlength="8" maxlength="128" required>
         <p class="hint" data-i18n="password_rule"></p>
+        <p class="hint" data-i18n="reset_effect"></p>
         <button class="primary" id="fp-submit" data-i18n="set_password"></button>
         <p class="error" id="fp-error" role="alert"></p>
         <p class="foot"><button type="button" class="link" id="back-signin" data-i18n="back_signin"></button></p>
@@ -309,6 +310,7 @@ const T = {
         forgot_help: "No email is sent. On the Mac, in a terminal opened in the project's “relay” folder, run this with your email, then type the code it prints (valid 1 hour):",
         reset_code: "Reset code", new_password: "New password", set_password: "Set the new password",
         password_rule: "8 characters or more, and not your email.",
+        reset_effect: "The new password signs every device out and removes this account's passkeys: add them again afterwards, under Account.",
         create_help: "An account needs an invite code. On the Mac that runs the relay, open a terminal in the project's “relay” folder and run:",
         invite_code: "Invite code", your_name: "Your name", choose_password: "Choose a password",
         no_email_sent: "No email is ever sent. This is only the name you sign in with; a forgotten password is reset with a code printed on the Mac.",
@@ -394,6 +396,7 @@ const T = {
         forgot_help: "Aucun e-mail n'est envoyé. Sur le Mac, dans un terminal ouvert dans le dossier « relay » du projet, lancez ceci avec votre e-mail, puis tapez le code affiché (valable 1 heure) :",
         reset_code: "Code de réinitialisation", new_password: "Nouveau mot de passe", set_password: "Enregistrer le nouveau mot de passe",
         password_rule: "8 caractères ou plus, et pas votre e-mail.",
+        reset_effect: "Le nouveau mot de passe déconnecte tous les appareils et supprime les clés d'accès de ce compte : ajoutez-les de nouveau ensuite, dans Compte.",
         create_help: "Un compte demande un code d'invitation. Sur le Mac qui fait tourner le relais, ouvrez un terminal dans le dossier « relay » du projet et lancez :",
         invite_code: "Code d'invitation", your_name: "Votre nom", choose_password: "Choisissez un mot de passe",
         no_email_sent: "Aucun e-mail n'est jamais envoyé. C'est seulement le nom avec lequel vous vous connectez ; un mot de passe oublié se réinitialise avec un code affiché sur le Mac.",

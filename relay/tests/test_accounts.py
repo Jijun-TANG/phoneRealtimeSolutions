@@ -1040,20 +1040,36 @@ def test_one_reset_code_used_twice_at_the_same_moment_resets_once(client, monkey
     assert one(client, "select token_version from users where id = %s", (user.id,))["token_version"] == 2  # bumped once
 
 
-def test_five_wrong_reset_codes_lock_the_email(client):
+def test_a_locked_email_is_still_reset_with_its_code_and_wrong_codes_lock_nothing(client):
+    """The lock's own sentence sends the user here ("…or reset the password with a code from the
+    Mac"), and anyone who knows an address can lock it: the reset code must stay the way out."""
+    user = signup(client)
+    for _ in range(5):
+        refused(login(client, user.email, new_password()), 401, "invalid_credentials")
+    refused(login(client, user.email, user.password), 429, "too_many_attempts")  # locked, even for the right password
+    for _ in range(6):  # wrong codes are refused one by one and never counted: 50 random bits are not guessed
+        refused(reset(client, user.email, secret(signin.new_code()), new_password()), 403, "code_invalid")
+    code, new = stored_code(client, "reset", email=user.email), new_password()
+    assert code_row(client, code)["used_at"] is None
+    done = signed_in(reset(client, user.email, code, new))  # the code from the Mac works through the lock
+    assert done.id == user.id and user.email not in signin._attempts  # and lifts it
+    signed_in(login(client, user.email, new))
+
+    other = signup(client)  # wrong reset codes lock nobody out of the password either
+    for _ in range(6):
+        refused(reset(client, other.email, secret(signin.new_code()), new_password()), 403, "code_invalid")
+    signed_in(login(client, other.email, other.password))
+    assert other.email not in signin._attempts
+
+
+def test_a_reset_meets_a_full_hash_queue_with_busy(client, monkeypatch):
     user = signup(client)
     code = stored_code(client, "reset", email=user.email)
-    for _ in range(5):
-        refused(reset(client, user.email, secret(signin.new_code()), new_password()), 403, "code_invalid")
-    locked = refused(reset(client, user.email, code, new_password()), 429, "too_many_attempts")  # even the right code
-    assert 895 <= int(locked.headers["retry-after"]) <= 900
-    refused(login(client, user.email, user.password), 429, "too_many_attempts")  # one count per email
-    assert code_row(client, code)["used_at"] is None
-    signin._attempts.clear()
-    for _ in range(4):
-        refused(reset(client, user.email, secret(signin.new_code()), new_password()), 403, "code_invalid")
-    signed_in(reset(client, user.email, code, new_password()))  # the right code clears the count
-    assert user.email not in signin._attempts
+    monkeypatch.setattr(signin, "_hashing", signin.HASH_WORKERS + signin.HASH_QUEUE)
+    busy = refused(reset(client, user.email, code, new_password()), 429, "busy")
+    assert busy.headers["retry-after"] == "2" and code_row(client, code)["used_at"] is None
+    monkeypatch.setattr(signin, "_hashing", 0)
+    signed_in(reset(client, user.email, code, new_password()))
 
 
 def test_a_reset_code_does_not_open_a_disabled_account(client):
@@ -2157,6 +2173,38 @@ def test_a_passkey_that_does_not_count_keeps_working(client):
     refused(passkey_login(client, key.get(passkey_challenge(client))), 401, "passkey_invalid")
 
 
+def test_a_reset_removes_the_passkeys_the_old_password_let_in(client):
+    """A passkey is added with the current password. Whoever knew the password that a reset
+    replaces (someone who made the account under another person's address, or read the password
+    on the way) must not keep a way in: the reset from the Mac ends every one of them."""
+    user, key = with_passkey(client)
+    bystander, their_key = with_passkey(client)
+    signed_in(passkey_login(client, key.get(passkey_challenge(client))), passkeys=1)
+    refused(reset(client, user.email, "ZZZZZ-ZZZZZ", new_password()), 403, "code_invalid")
+    assert passkey_row(client, key) is not None  # a reset that is refused removes nothing
+    done = signed_in(reset(client, user.email, stored_code(client, "reset", email=user.email), new := new_password()))
+    assert done.account["methods"] == ["password"] and passkey_row(client, key) is None
+    refused(passkey_login(client, key.get(passkey_challenge(client))), 401, "passkey_invalid")
+    assert passkey_row(client, their_key) is not None  # nobody else's
+    signed_in(passkey_login(client, their_key.get(passkey_challenge(client))), passkeys=1)
+    # with the new password the owner adds a passkey again
+    done.password = new
+    with_passkey(client, done)
+    assert signed_in(login(client, user.email, new), passkeys=1).account["methods"] == ["password", "passkey"]
+
+
+def test_a_passkey_id_no_database_holds_is_refused_like_any_other(client):
+    """An id with a NUL in it passes every check before the lookup (anyone gets a challenge),
+    and Postgres takes no such text: that must be the ordinary refusal, never a 500."""
+    key = Authenticator()
+    for odd in ("\u0000", "abc\u0000def", key.credential_id + "\u0000"):
+        refused(passkey_login(client, key.get(passkey_challenge(client), id=odd, user_handle=DROP)), 401, "passkey_invalid")
+    user, _ = with_passkey(client)
+    refused(client.delete(f"{MY_PASSKEYS}/%00", headers=user.headers), 404, "not_found")
+    refused(client.delete(f"{MY_PASSKEYS}/a%00b", headers=user.headers), 404, "not_found")
+    assert len(me(client, user.token).json()["passkeys"]) == 1
+
+
 def test_a_passkey_of_a_disabled_account_is_told_so_only_after_it_verified(client):
     user, key = with_passkey(client)
     assert run(client, store.set_disabled, user.email, "", True)["id"] == uuid.UUID(user.id)
@@ -2330,12 +2378,16 @@ def test_an_app_code_dies_with_time_with_the_account_and_with_every_sign_out(cli
 
 def test_one_app_code_exchanged_twice_at_the_same_moment_signs_in_once(client, monkeypatch):
     user = signup(client)
-    code, real, arrived = app_code(client, user.headers)["code"], store.consume_code, []
+    code, real, arrived, both_here = app_code(client, user.headers)["code"], store.consume_code, [], asyncio.Event()
 
     async def together(*args):
+        # Both requests are at the statement before either runs it, and they start it in the same
+        # turn of the event loop: a consume made of a select and then an update lets both through
+        # (seen with the code broken that way; a wait that polls let the first one finish alone).
         arrived.append(args)
-        while len(arrived) < 2:  # both requests are at the statement before either runs it
-            await asyncio.sleep(0.005)
+        if len(arrived) == 2:
+            both_here.set()
+        await both_here.wait()
         return await real(*args)
 
     monkeypatch.setattr(store, "consume_code", together)
@@ -2394,6 +2446,47 @@ def test_the_passkey_and_code_routes_refuse_a_body_they_cannot_read(client, path
 
 
 # ---------------------------------------------------------------------------------- the log
+
+
+def test_the_access_log_drops_the_query_however_uvicorn_sets_up_its_logging():
+    """uvicorn's access line carries the request target, and the query of GET /v1/search is the
+    words someone typed. The filter is on the logger: it holds when uvicorn configured logging
+    before it imported the app (the command line) and when it does so afterwards (uvicorn.run(app))."""
+    import logging.config
+
+    import uvicorn.config
+
+    logger, seen = logging.getLogger("uvicorn.access"), []
+
+    class Seen(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record.getMessage())
+
+    def access(target: str) -> None:  # the call uvicorn makes for every request (h11_impl, httptools_impl)
+        logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:50000", "GET", target, "1.1", 200)
+
+    before = logger.handlers[:], logger.propagate, logger.level
+    try:
+        for configure in (lambda: None, lambda: logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)):
+            configure()
+            handler = Seen()
+            logger.addHandler(handler)
+            logger.setLevel(logging.INFO)
+            access("/v1/search?q=la+capitale+de+l%27Australie&k=5")
+            access("/v1/sessions")
+            logger.removeHandler(handler)
+    finally:
+        logger.handlers[:], logger.propagate = before[0], before[1]
+        logger.setLevel(before[2])
+    assert seen == ['127.0.0.1:50000 - "GET /v1/search HTTP/1.1" 200', '127.0.0.1:50000 - "GET /v1/sessions HTTP/1.1" 200'] * 2
+
+
+def test_the_page_is_never_shown_in_a_frame(client):
+    """Inside another site's frame a click can be steered (sign out everywhere, remove a passkey)."""
+    page = client.get("/")
+    assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+    assert page.headers["x-frame-options"] == "DENY"
+    assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
 
 
 def test_the_log_of_the_whole_run_holds_none_of_the_secrets(client, providers):

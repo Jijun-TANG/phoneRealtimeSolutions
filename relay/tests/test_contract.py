@@ -319,3 +319,25 @@ def test_users_cannot_see_each_other(relay):
     assert ask(relay, bob, session_id).status_code == 404
     assert httpx.post(f"{relay.base}/v1/sessions/{session_id}/end", headers=bob).status_code == 404
     assert httpx.get(f"{relay.base}/v1/sessions/{session_id}", headers=alice).json()["session"]["ended_at"] is None
+
+
+def test_the_words_of_a_search_are_in_no_log(relay):
+    """Never log question text. The words of a search travel in the query of GET /v1/search,
+    which uvicorn's access line would repeat: the Python relay drops the query from that line."""
+    python = relay.behind or relay
+    if python.kind != "python":
+        pytest.skip("the search is the Python relay's: the Rust relay alone has nobody to pass it to")
+    headers = token("contract-alice")
+    words = f"zebrafish quasar {uuid.uuid4().hex}"
+    found = httpx.get(f"{relay.base}/v1/search", params={"q": words, "k": 3}, headers=headers)
+    assert found.status_code == 200, found.text
+    line = '"GET /v1/search HTTP/1.1" 200'  # the request is still logged: its path and status, not its words
+    for _ in range(50):
+        if line in python.log.read_text():
+            break
+        time.sleep(0.05)
+    for log in {relay.log, python.log}:
+        text = log.read_text()
+        assert "zebrafish" not in text and "quasar" not in text and words.split()[-1] not in text and "?q=" not in text
+    assert line in python.log.read_text()
+

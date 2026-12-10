@@ -202,9 +202,10 @@ async def create_account(*, email: str | None, display_name: str | None, passwor
 
 
 async def reset_password(code_hash: str, email: str, password_hash: str) -> UUID | str:
-    """One transaction: the reset code is consumed, the password set, and every token and every
-    other reset code of this email dies, or nothing changes. Returns the user's id, or what
-    refused it: 'code' (used, expired, for another email, or the account is gone) | 'disabled'."""
+    """One transaction: the reset code is consumed, the password set, and every token, every
+    passkey and every other reset code of this email dies, or nothing changes. Returns the
+    user's id, or what refused it: 'code' (used, expired, for another email, or the account is
+    gone) | 'disabled'."""
     refused, user = "", None
     async with pool.connection() as conn:
         async with conn.transaction():
@@ -221,6 +222,10 @@ async def reset_password(code_hash: str, email: str, password_hash: str) -> UUID
                 await conn.execute(
                     "update auth_codes set used_at = now() where kind = 'reset' and email = %s and used_at is null",
                     (email,))
+                # A passkey was let in by the password that is being replaced. Whoever knew that
+                # password (someone who made the account under another person's address, or read
+                # the password on the way) must not keep a way in after the owner's reset.
+                await conn.execute("delete from passkeys where user_id = %s", (user["id"],))
             if refused:
                 raise psycopg.Rollback
     return refused or user["id"]
@@ -281,6 +286,8 @@ async def expire_app_codes(user_id: UUID) -> None:
 
 async def passkey(credential_id: str) -> dict | None:
     """A stored passkey with what an assertion is checked against."""
+    if "\x00" in credential_id:  # no text column holds a NUL: Postgres refuses the query itself
+        return None
     return await _one(
         "select credential_id, user_id, rp_id, public_key, alg, sign_count from passkeys where credential_id = %s",
         (credential_id,),
@@ -319,6 +326,8 @@ async def passkey_used(credential_id: str, sign_count: int) -> bool:
 
 async def delete_passkey(user_id: UUID, credential_id: str) -> bool:
     """Remove a passkey of this user. False: the user has no such passkey."""
+    if "\x00" in credential_id:  # as in passkey(): asked for by a path, which can carry %00
+        return False
     row = await _one("delete from passkeys where credential_id = %s and user_id = %s returning credential_id",
                      (credential_id, user_id))
     return row is not None

@@ -197,9 +197,9 @@ def _weak_password() -> Refused:
 
 
 def _gate(key: str | None) -> None:
-    """Before a password or a reset code is checked for `key`: a normalised email or a user id
-    (None: an email that cannot exist, nothing to count). Whoever passes has one attempt counted
-    until signin.unthrottle(key) says the secret was right."""
+    """Before a password is checked for `key`: a normalised email or a user id (None: an email
+    that cannot exist, nothing to count). Whoever passes has one attempt counted until
+    signin.unthrottle(key) says the secret was right."""
     if signin.hash_queue_full():
         raise _busy()
     wait = signin.throttled(key) if key else 0
@@ -312,17 +312,21 @@ async def email_reset(request: Request) -> Response:
         raise _weak_password()
     if email is None:
         raise Refused(403, "code_invalid", "This reset code is not valid.")
-    _gate(email)
+    # No count of wrong codes, and no look at the count of wrong passwords: a reset code is the
+    # way out of a locked email. It is 50 random bits from the Mac, a wrong one costs no hash,
+    # and a lock here would let anyone who knows the address keep its owner out for good.
+    if signin.hash_queue_full():
+        raise _busy()
     code_hash = signin.hash_code(signin.normalize_code(fields["code"]))
     code = await store.find_code(code_hash, "reset")  # a wrong code costs no hash
     if code is None or code["email"] != email:
         raise Refused(403, "code_invalid", "This reset code is not valid.")
-    signin.unthrottle(email)
     done = await store.reset_password(code_hash, email, await _hash(password))
     if done == "code":
         raise Refused(403, "code_invalid", "This reset code is not valid.")
     if done == "disabled":
         raise Refused(403, "account_disabled", "This account is disabled.")
+    signin.unthrottle(email)  # the wrong passwords counted against this email are forgiven
     users.forget(done)  # the version moved: the old tokens die now, the new one works now
     await store.expire_app_codes(done)
     return _signed_in(request, await _account(done))

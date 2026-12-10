@@ -10,6 +10,7 @@ import base64
 import json
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -33,11 +34,15 @@ def _started(model: str) -> dict:
         "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1200, "output_tokens": 1}}}
 
 
+HOLD = object()  # between the pieces of a text block: wait here until the test has the relay's `answer` event
+HOLD_S = 8.0  # and no longer: a relay that keeps the answer back gets its reviews then, and the test says so
+
+
 def _text(index: int, *pieces) -> list:
-    """A text block. A number between the pieces is a pause, in seconds."""
+    """A text block. A number between the pieces is a pause, in seconds. HOLD is a wait for the test."""
     out: list = [{"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}]
     for piece in pieces:
-        out.append(piece if isinstance(piece, float) else
+        out.append(piece if isinstance(piece, float) or piece is HOLD else
                    {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": piece}})
     return [*out, {"type": "content_block_stop", "index": index}]
 
@@ -67,9 +72,12 @@ def stream_for(note: str, model: str) -> list:
         {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "c3R1Yg=="}},
         {"type": "content_block_stop", "index": 0},
     ]
-    # The answers in three pieces, a pause, then the reviews: the answer must not wait for them.
+    # The answers in three pieces, then the reviews: the answer must not wait for them. With
+    # "stub:held" the reviews are kept back until the test has seen the answer leave the relay
+    # (no clock decides the order); otherwise a pause stands between the two.
+    gap = HOLD if note.startswith("stub:held") else 0.4
     return [_started(model), {"type": "ping"}, *thinking,
-            *_text(1, ANSWERS[:9], ANSWERS[9:31], ANSWERS[31:], 0.4, REVIEWS[:120], REVIEWS[120:]), *_stopped("end_turn")]
+            *_text(1, ANSWERS[:9], ANSWERS[9:31], ANSWERS[31:], gap, REVIEWS[:120], REVIEWS[120:]), *_stopped("end_turn")]
 
 
 ERRORS = {  # note -> (HTTP status, error type, message)
@@ -82,6 +90,8 @@ ERRORS = {  # note -> (HTTP status, error type, message)
 class Provider(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen: list[dict] = []  # every request: {"who", "method", "path", "headers", "body"}
+    answer_out = threading.Event()  # set by a test once the relay's `answer` event has reached it
+    released: list[bool] = []  # one entry per HOLD: True when the answer released it, False when HOLD_S ran out
 
     def log_message(self, *_):
         pass
@@ -122,6 +132,9 @@ class Provider(BaseHTTPRequestHandler):
             for event in stream_for(note, body["model"]):
                 if isinstance(event, float):
                     time.sleep(event)
+                    continue
+                if event is HOLD:
+                    Provider.released.append(Provider.answer_out.wait(HOLD_S))
                     continue
                 self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
                 self.wfile.flush()
@@ -178,15 +191,38 @@ def call(ask_id: str) -> list[tuple]:
 # --------------------------------------------------------------------------------- the reply
 
 
+def ask_and_watch(relay, headers, session_id, *, note: str, on_event) -> list[tuple[str, dict]]:
+    """An ask read as it streams: `on_event(name)` runs the moment each event reaches this test."""
+    got, name = [], None
+    with httpx.stream("POST", f"{relay.base}/v1/sessions/{session_id}/asks", timeout=60,
+                      headers={**headers, "Idempotency-Key": str(uuid.uuid4())}, data={"deadline_s": "10", "note": note},
+                      files=[("images", ("q.jpg", JPEG, "image/jpeg"))]) as response:
+        assert response.status_code == 200, response.read()
+        for line in response.iter_lines():
+            if line.startswith("event: "):
+                name = line[7:]
+            elif line.startswith("data: "):
+                got.append((name, json.loads(line[6:])))
+                on_event(name)
+    return got
+
+
 def test_answers_go_out_before_the_reviews_and_usage_is_stored(relay):
     headers = token("claude-alice")
-    got = events(ask(relay, headers, new_session(relay, headers), deadline=10))
+    # No clock in this proof. The stand-in sends the answers, then keeps the reviews back until
+    # this test holds the relay's `answer` event (or HOLD_S passes). A relay that waited for the
+    # reviews before answering could only get them from the timeout: `released` would say False.
+    Provider.answer_out.clear()
+    Provider.released.clear()
+    got = ask_and_watch(relay, headers, new_session(relay, headers), note="stub:held",
+                        on_event=lambda name: Provider.answer_out.set() if name == "answer" else None)
     assert [name for name, _ in got] == ["accepted", "answer", "review", "done"]
+    assert Provider.released == [True]  # the reviews left the provider only after the answer had left the relay
     accepted, answer, review, done = (data for _, data in got)
     assert accepted["model"] == "claude-opus-5-5" and done["model"] == "claude-opus-5-5" and done["status"] == "answered"
     assert answer["answers"] == [{"index": 1, "answer": "B", "confidence": 0.9}]
     assert review["questions"][0]["answer_text"] == "Canberra" and review["questions"][0]["choices"][0]["key_error"] == "plus grande ville"
-    assert done["ttfa_ms"] + 300 < done["total_ms"]  # the answer did not wait for the reviews (a 400 ms pause)
+    assert done["ttfa_ms"] <= done["total_ms"] and done["ttfa_ms"] < HOLD_S * 1000
     assert call(done["ask_id"]) == [("anthropic", "claude-opus-5-5", "low", "ok", 1200, 300, pytest.approx(0.0108), None)]
 
     haiku = events(ask(relay, headers, new_session(relay, headers), deadline=5))[-1][1]
