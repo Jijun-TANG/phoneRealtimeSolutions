@@ -160,6 +160,7 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
 <div class="callout">
   <p><b>How to read this page.</b> Run every command from the repository root unless the label on the block says otherwise. A solid block is a command, with a Copy button. A dashed block is what the command printed when these steps were checked: names, ids and timings will differ on your Mac.</p>
   <p>Sections 3 to 7 and 10 were run on 7 December 2026 in a Linux container, not on a Mac. On 8 December the Python version moved to 3.12, and the steps that give the token and let a phone in were run again there. Section 12 lists what that leaves unchecked.</p>
+  <p><b>Changed on 10 December 2026.</b> The relay now has accounts, and its page opens on a sign-in card. The iPhone app was rebuilt, and Xcode has not compiled the new one yet. For all of that read the newer guide, <a href="../2026-12-10/connect_and_sign_in.html">Connect and sign in</a>. On this page, only what had become false was corrected: steps 5.1, 5.2 and 5.4, section 6, steps 8.1, 8.4 and 8.9 to 8.12, and the rows that go with them in sections 11 and 12. The commands and their captured output are those of 7 and 8 December.</p>
 </div>
 
 <section id="programs">
@@ -338,7 +339,7 @@ Simulator:
 
 Practice page (keep this URL private, it contains the token):
   http://localhost:8000/#t=…</code></pre></div>
-<p>This command makes the <b>token</b>. The practice page asks for it when it has none (“This page opens with your AskRelay token”): open the last line of the output, the practice link, and the browser is signed in from then on. You can also paste that link, or the token alone, in the field of the page. The QR code and the Simulator line carry the same token for the app. <code>--print-token</code> prints the token alone.</p>
+<p>This command makes a user without an account, and the <b>token</b> that stands for that user. A token is a long line of letters and digits that this command prints. It is not a password, and it is not a line of <code>.env</code>. Since 10 December the page opens on a sign-in card (email and password, or a passkey): open the last line of the output, the practice link, and the browser is signed in from then on without the card. You can also paste that link, or the token alone, under <b>Use a token instead</b> on the card. An account with an email and a password is made another way: <a href="../2026-12-10/connect_and_sign_in.html#account">section 3 of the newer guide</a>. The QR code and the Simulator line carry the same token for the app. <code>--print-token</code> prints the token alone.</p>
 <p>It needs <code>.env</code> (step 3.1) and Docker (step 3.2), not the relays. Running it again for the same name shows the same user and the same token. <code>--url http://localhost:8000</code> suits this Mac and the Simulator: for a real phone, leave it out (step 8.8).</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.2</b>repository root</div><div class="what"><h3>Send one question with curl</h3>
 <p>This is what the phone does: open a session, then send a photo with a key that identifies this tap. <code>sample.jpg</code> is in the repository root.</p>
@@ -360,7 +361,7 @@ data: {&quot;questions&quot;:[{&quot;id&quot;:&quot;5af19870-…&quot;,&quot;ind
 
 event: done
 data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;status&quot;:&quot;answered&quot;,&quot;deadline_s&quot;:10.0,&quot;ttfa_ms&quot;:61,&quot;total_ms&quot;:123,&quot;overhead_ms&quot;:0,&quot;model&quot;:&quot;fake&quot;,&quot;issues&quot;:[]}</code></pre></div>
-<p>Four events, in this order: <code>accepted</code>, <code>answer</code>, <code>review</code>, <code>done</code>. The fake model always answers the same question about the capital of Australia, whatever the photo shows.</p>
+<p>Four events, in this order: <code>accepted</code>, <code>answer</code>, <code>review</code>, <code>done</code>. The fake model gives four canned answers in turn, whatever the photo shows: B (the capital of Australia), then Au, C, Molière, then B again. The first question after the relay starts gets B, as above.</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.3</b>same terminal</div><div class="what"><h3>Send it again: a retry must not ask the model twice</h3>
 <p>Run the last command again without changing <code>KEY</code>.</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c14">Copy</button></div><pre id="c14"><code>curl -sN -X POST $R/v1/sessions/$SID/asks -H &quot;Authorization: Bearer $T&quot; \
@@ -380,7 +381,7 @@ data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;status&quot;:&quot;answ
 <p>One ask and one model call for two requests. <code>pre_model_us</code> is the time from the request arriving to the model being asked, in microseconds: 937 is under one millisecond.</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.4</b>browser</div><div class="what"><h3>Open the practice page</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c16">Copy</button></div><pre id="c16"><code>open &quot;http://localhost:8000/#t=$T&quot;</code></pre></div>
-<p>The page shows two tabs, Practice and History, three menus (language, kind of question, time limit) and a Start button. The question of step 5.2 is in History. The page is served by the Python relay through port 8000, so this also checks that the two relays work as one.</p>
+<p>The page shows three tabs, Practice, History and Account, three menus (language, kind of question, time limit) and a Start button. Opened without the <code>#t=…</code> part, the same address shows the sign-in card instead. The question of step 5.2 is in History. The page is served by the Python relay through port 8000, so this also checks that the two relays work as one.</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.5</b>same terminal</div><div class="what"><h3>Access is refused without a token</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c17">Copy</button></div><pre id="c17"><code>curl -s -o /dev/null -w &quot;%{http_code}\n&quot; $R/v1/questions</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>401</code></pre></div>
@@ -419,10 +420,10 @@ data: {&quot;ask_id&quot;:&quot;0d4e6fc4-…&quot;,&quot;status&quot;:&quot;answ
     <table>
       <thead><tr><th>Suite</th><th>What it covers</th><th>Result to expect</th><th class="n">Time in the check</th></tr></thead>
       <tbody>
-        <tr><td class="k">Rust unit tests</td><td>Splitting the upload, deadline profiles, the answer scanner, the request to Claude and the reading of its reply, the upload signature.</td><td>12 passed</td><td class="n">5 s</td></tr>
+        <tr><td class="k">Rust unit tests</td><td>Splitting the upload, deadline profiles, the answer scanner, the request to Claude and the reading of its reply, the upload signature, the token check.</td><td>13 passed <small>(12 on 7 December)</small></td><td class="n">5 s</td></tr>
         <tr><td class="k">Rust linter</td><td><code>clippy</code> with every warning treated as an error.</td><td>ends with <code>Finished</code>, no warning</td><td class="n">14 s</td></tr>
-        <tr><td class="k">Python suite</td><td>88 tests in four files, listed below. It starts both relays.</td><td>88 passed</td><td class="n">80 s</td></tr>
-        <tr><td class="k">iOS tests</td><td>The app's pure logic and Relay mode. See section 8.</td><td>10 passed <small>(recorded on the Mac, not run in this check)</small></td><td class="n"></td></tr>
+        <tr><td class="k">Python suite</td><td>272 tests in six files on 10 December: the four listed below (92 tests), <code>test_accounts.py</code> (178) and <code>test_web.py</code> (2, in a browser; skipped without Node and Playwright). It starts both relays.</td><td>272 passed <small>(88 on 7 December, the output below)</small></td><td class="n">145 s <small>(80 s then)</small></td></tr>
+        <tr><td class="k">iOS tests</td><td>The rebuilt app's logic: <code>cd ios &amp;&amp; swift test</code>, no simulator. In Xcode, the same tests and Relay mode. See <a href="../2026-12-10/connect_and_sign_in.html#checks">section 12 of the newer guide</a>.</td><td>278 passed in 27 suites <small>(run on Linux only; in Xcode, 6 more for Relay mode, never run)</small></td><td class="n"></td></tr>
       </tbody>
     </table>
   </div>
@@ -563,12 +564,13 @@ dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p
   <h2><span class="num">8</span>The iOS app</h2>
   <p>Needs Xcode 26 or later. The app targets iOS 18 and uses no outside package. Steps 8.1 to 8.5 use the Simulator, steps 8.6 to 8.12 a real iPhone.</p>
   <div class="callout warn">
+    <p><b>The app was rebuilt on 10 December 2026, and Xcode has never compiled the new one.</b> Build it with <a href="../2026-12-10/connect_and_sign_in.html#build">section 10 of the newer guide</a>, which also says what to do if the build is red. The steps below were corrected to the new screens, from the app's code.</p>
     <p><b>Not run in this check.</b> The check ran on Linux, which has no Xcode. These commands come from the project's own documents. Nothing has ever run on a physical iPhone or iPad: steps 8.9 to 8.11 are written from the app's code. Only the Mac side of steps 8.7, 8.8 and 8.12 was run, on Linux.</p>
   </div>
   <div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Terminal</div><div class="what"><h3>Run the app's tests</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c25">Copy</button></div><pre id="c25"><code>cd ios
 xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build</code></pre></div>
-<p>It ends with <code>** TEST SUCCEEDED **</code>. The project records 10 tests passing on 7 December. If the Simulator has no device called iPhone 17, list the names and use one of them:</p>
+<p>It ends with <code>** TEST SUCCEEDED **</code>. The project recorded 10 tests passing on 7 December, for the app before it was rebuilt. The rebuilt app has 284 (278 for its logic, 6 for Relay mode) and this command has not been run on it. If the Simulator has no device called iPhone 17, list the names and use one of them:</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c26">Copy</button></div><pre id="c26"><code>xcrun simctl list devices available | grep iPhone</code></pre></div>
 </div></div><div class="phase"><div class="when"><b>Step 8.2</b>Xcode</div><div class="what"><h3>Run the app in the Simulator</h3>
 <p>Open <code>ios/AskRelay.xcodeproj</code> in Xcode, choose an iPhone simulator at the top, and press Run (⌘R). To only check that it compiles, from a terminal:</p>
@@ -577,10 +579,10 @@ xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platf
 </div></div><div class="phase"><div class="when"><b>Step 8.3</b>Terminal</div><div class="what"><h3>Pair the simulated phone with the relay</h3>
 <p>With the service of section 4 running and the app open in the Simulator:</p>
 <div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c28">Copy</button></div><pre id="c28"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
-<p>Copy the line that starts with <code>xcrun simctl openurl booted</code> from its output and run it. The app opens and adds the relay to its list.</p>
+<p>Copy the line that starts with <code>xcrun simctl openurl booted</code> from its output and run it. The app opens and asks, under the title <b>New relay</b>: “Connect to localhost? Only continue if this is your own relay.” Click <b>Continue</b>. The app shows its three tabs: Answer, History, Settings.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.4</b>Simulator</div><div class="what"><h3>Ask a question</h3>
-<p>The Simulator has no camera, so the app shows a built-in demo question. Tap Ask. With the fake model the answer is B, followed by the review. Then repeat step 5.3's database query: one more ask, one more model call.</p>
-<p>To repeat the crash test of step 5.6 with the app, start the relay with <code>FAKE_TTFA_S=4</code>, tap Ask, kill the relay, and start it again within a few seconds. The app retries by itself and shows one answer.</p>
+<p>The Simulator has no camera, so the Answer tab shows a built-in demo question. Tap <b>Take photo</b>, then <b>Send to Mac</b>. With the fake model the first answer is B, followed by the review; the next ones are Au, C, Molière, then B again. Then repeat step 5.3's database query: one more ask, one more model call.</p>
+<p>To repeat the crash test of step 5.6 with the app, start the relay with <code>FAKE_TTFA_S=4</code>, tap <b>Take photo</b> and <b>Send to Mac</b>, kill the relay, and start it again within a few seconds. The app retries by itself and shows one answer.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.5</b>Simulator</div><div class="what"><h3>An iPad as the relay</h3>
 <p>Start an iPad simulator, run the app on it, choose "Use this device as a relay", and pick the provider "Demo answers (no model)" to stay free. A simulator build writes its pairing link to a file. Read it, then open it on the simulated iPhone:</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c29">Copy</button></div><pre id="c29"><code>xcrun simctl list devices booted            # note the two device ids
@@ -627,26 +629,27 @@ Practice page (keep this URL private, it contains the token):
   <li>Press Run (⌘R). The first time, Xcode prepares the phone, which takes a few minutes.</li>
   <li>With a free Apple ID, the app is installed but refuses to open the first time. On the iPhone: Settings › General › VPN &amp; Device Management, tap your Apple ID under Developer App, then <b>Trust</b>. Press Run again.</li>
 </ol>
-<p>The app opens on a screen titled <b>Pair with a relay</b>.</p>
+<p>The app opens on a screen titled <b>AskRelay</b>, with a field for the relay's address under <b>Sign in to your relay</b>. With a free Apple ID the app stops opening 7 days after each install: press Run again.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.10</b>iPhone</div><div class="what"><h3>Pair the phone with the Mac</h3>
 <ol>
   <li>Open the iPhone's <b>Camera</b> app and point it at the QR code in the Mac's terminal. Tap the AskRelay link that appears.</li>
-  <li>AskRelay opens on the scanner: the camera picture on top, and the Mac's name in the top-left corner with a dot next to it.</li>
-  <li>Answer <b>Allow</b> twice: to the camera, and to finding devices on your local network. Without the second one, no request leaves the phone.</li>
-  <li>The dot turns green: the phone reaches the relay. If it is red, see step 8.12.</li>
+  <li>AskRelay opens and asks, under the title <b>New relay</b>: “Connect to your-mac.local? Only continue if this is your own relay.” Tap <b>Continue</b>.</li>
+  <li>Answer <b>Allow</b> twice: to finding devices on your local network, and to the camera. Without the first one, no request leaves the phone.</li>
+  <li>The app shows three tabs: <b>Answer</b>, <b>History</b>, <b>Settings</b>. On the Answer tab, the camera picture, and at the top the Mac's name with a dot and a time in milliseconds: the phone reaches the relay. If a banner says that the relay does not answer, see step 8.12.</li>
 </ol>
 <p>If the Camera app does not read the code, make the terminal text smaller (⌘−) until the whole code is visible, or switch the terminal between a dark and a light theme. Or do without the code: copy the link between the quotes on the Simulator line, the one that starts with <code>askrelay://pair?</code>, bring it to the phone (a Mac and an iPhone on the same Apple account share their clipboard), paste it in Safari's address bar and accept to open it in AskRelay.</p>
-<p>If the top of the screen shows a printed question about Australia and no camera picture, the camera was refused: allow it in Settings › AskRelay.</p>
+<p>If a card says “Camera access is off”, the camera was refused: tap <b>Open Settings</b> and allow it. A printed question about Australia with “No camera here.” means that the device has no camera (the Simulator).</p>
+<p>This step pairs the phone with a token. To sign the phone in to an account instead, with the QR code of the relay's page or with an email and a password, follow <a href="../2026-12-10/connect_and_sign_in.html#qr">sections 6 and 7 of the newer guide</a>.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.11</b>iPhone</div><div class="what"><h3>Ask a question, then open the practice page</h3>
 <ol>
   <li>At the bottom, choose the time to answer: 5, 10, 30 or 60 s.</li>
-  <li>Point the camera at a question and tap the round <b>Ask</b> button. A countdown runs, then the answer appears in large type with the time it took, then the review under it.</li>
-  <li>With the fake model the answer is always <b>B</b>, and the review is about the capital of Australia, whatever the camera sees. That is the result to expect from this test: it proves the way from the camera to the relay and back.</li>
-  <li>Tap the gear, then <b>Open the practice page</b>. Safari opens the page of step 5.4, already signed in, with your question in History.</li>
+  <li>Point the camera at a question and tap <b>Take photo</b>. The photo stays on screen with three buttons: <b>Retake</b>, <b>Send to Mac</b>, <b>Add page</b>. Tap <b>Send to Mac</b>. A countdown runs, then the answer appears in large type with the time it took, then the review under it. The time limit starts at <b>Send to Mac</b>.</li>
+  <li>With the fake model the answers come in turn, whatever the camera sees: <b>B</b> (the capital of Australia), <b>Au</b>, <b>C</b>, <b>Molière</b>, then B again. That is the result to expect from this test: it proves the way from the camera to the relay and back.</li>
+  <li>Tap the <b>Settings</b> tab, then <b>Open the practice page</b>. Safari opens the page of step 5.4, already signed in, with your question in History.</li>
 </ol>
 <p>On the Mac, the query of step 5.3 shows one more ask and one more model call for each tap. For real answers, follow section 9 and restart both relays: the phone stays paired.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.12</b>Mac, iPhone</div><div class="what"><h3>When the phone does not reach the Mac</h3>
-<p>The dot is red, or the app says that the relay doesn't answer. Check in this order:</p>
+<p>A banner says “AskRelay can't reach your-mac.local yet”, or “The relay doesn't answer. Check that it runs and that both devices share a network.” Check in this order:</p>
 <ul>
   <li><b>The relay listens on this Mac only.</b> Its ready line must say <code>ready on 0.0.0.0:8000</code>. If it says <code>127.0.0.1:8000</code>, start it again with <code>HOST=0.0.0.0</code> (step 4.2).</li>
   <li><b>The two devices are not on the same network.</b> The iPhone must be on the Mac's Wi-Fi, not on mobile data or a guest network.</li>
@@ -659,7 +662,7 @@ Practice page (keep this URL private, it contains the token):
 <ul>
   <li>The router can give the Mac another address later: pair again then. To put one address in every new QR code, set <code>PUBLIC_URL</code> in <code>.env</code>.</li>
   <li><b>The Wi-Fi keeps devices apart</b> (school, office, hotel). Use Tailscale on both devices: <code>tailscale serve --bg 8000</code>, put the HTTPS address in <code>PUBLIC_URL</code> in <code>.env</code>, and pair again.</li>
-  <li><b>The app answers “missing or invalid token (401)”.</b> The token no longer matches: <code>RELAY_SECRET</code> changed or the user was revoked. Run step 8.8 again and scan the new code. To remove an old relay from the app: the gear, swipe the relay to the left, Remove.</li>
+  <li><b>The app goes back to its sign-in screen and says “You were signed out of … Sign in again.”</b> The token no longer matches: <code>RELAY_SECRET</code> changed, the user was revoked, or the account's password was changed. Run step 8.8 again and scan the new code, or sign in with the account. To remove an old relay from the app: <b>Settings</b>, <b>Other relays, add a relay</b>, swipe the relay to the left, <b>Remove</b>.</li>
 </ul>
 </div></div></div>
 </section>
@@ -747,7 +750,9 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td><code>relay-rs cannot start: 0.0.0.0:8000: Address already in use</code></td><td>Another program holds port 8000.</td><td><code>lsof -nP -iTCP:8000 -sTCP:LISTEN</code> names it.</td></tr>
         <tr><td>The practice page, history or search answer 502</td><td>The Python relay is down. Questions are still answered.</td><td>Start it again (step 4.1).</td></tr>
         <tr><td><code>{"detail":"Idempotency-Key must be a UUID"}</code></td><td><code>KEY</code> is empty or mistyped.</td><td><code>KEY=$(uuidgen | tr 'A-Z' 'a-z')</code></td></tr>
-        <tr><td>The practice page asks for a token</td><td>This browser has none yet, or the one it had is no longer accepted.</td><td>Step 5.1: run <code>pair</code> and open the practice link it prints.</td></tr>
+        <tr><td>The page shows a sign-in card</td><td>This browser is not signed in, or the token it had is no longer accepted. The card wants an email and a password, or a passkey.</td><td>With an account: sign in (<a href="../2026-12-10/connect_and_sign_in.html#signin">newer guide, section 4</a>). Without one: step 5.1, run <code>pair</code> and open the practice link it prints.</td></tr>
+        <tr><td>“This is not a token. A token is 32 characters, a dot, then 64 more, and only the command above prints it…”</td><td>What was typed under <b>Use a token instead</b> is not a token. A line of <code>.env</code> such as <code>S3_SECRET_KEY</code>, or a password, is not one. Before 10 December the page answered “This token was not accepted.” to this mistake.</td><td>Sign in with the email and the password, above the token field. A token is only what <code>pair</code> prints (step 5.1).</td></tr>
+        <tr><td>“This token was not accepted. Run the command again and use the new link.”</td><td>A real token that the relay no longer accepts: <code>RELAY_SECRET</code> changed, or the user was revoked or disabled.</td><td>Step 5.1: run <code>pair</code> again and open the practice link it prints. Or sign in with an account.</td></tr>
         <tr><td>A request answers 401</td><td>The token no longer matches: <code>RELAY_SECRET</code> changed, the user was revoked, or <code>T</code> is empty.</td><td>Run <code>pair</code> again and pair the phone again.</td></tr>
         <tr><td>pytest shows <code>s</code> or "skipped"</td><td><code>relay-rs</code> is not built.</td><td><code>(cd relay-rs &amp;&amp; cargo build --release)</code>, run again.</td></tr>
         <tr><td>pytest cannot connect to 127.0.0.1:5432</td><td>Docker services are down.</td><td><code>docker compose up -d</code></td></tr>
@@ -789,7 +794,8 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td>Startup line with the Claude provider (9.2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>With a placeholder key and the warm-up off: no call was made.</td></tr>
         <tr><td>Install commands (2), <code>docker compose down</code> (10)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>Standard commands, not run in this check.</td></tr>
         <tr><td>macOS tools: <code>caffeinate</code>, <code>uuidgen</code>, <code>open</code>, <code>lsof</code>, <code>pmset</code></td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>They do not exist on Linux.</td></tr>
-        <tr><td>Xcode build, iOS tests, Simulator, iPad relay (8)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>The project records 10 iOS tests passing on the Mac on 7 December.</td></tr>
+        <tr><td>Xcode build, iOS tests, Simulator, iPad relay (8)</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>The project records 10 iOS tests passing on the Mac on 7 December, for the app before it was rebuilt. The rebuilt app of 10 December has never been compiled by Xcode.</td></tr>
+        <tr><td>Accounts, sign-in, passkeys, the rebuilt app, 10 December</td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>see the newer guide</span></td><td>What ran and what did not is in <a href="../2026-12-10/connect_and_sign_in.html#checked">section 14 of Connect and sign in</a>.</td></tr>
         <tr><td>A real model (9)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone, in Python, Rust or Swift.</td></tr>
         <tr><td>A physical iPhone or iPad (8.6 to 8.12)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>Camera, speech and real Wi-Fi are unchecked. Steps 8.9 to 8.11 are written from the app's code, not from a run.</td></tr>
       </tbody>
@@ -807,6 +813,7 @@ docker compose down -v       # remove the data too: every user, question and pho
 curl -s http://127.0.0.1:8000/healthz; echo                              # terminal 3</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Test · from the repository root</span><button class="copy" type="button" data-for="c39">Copy</button></div><pre id="c39"><code>(cd relay-rs &amp;&amp; cargo build --release &amp;&amp; cargo test --release &amp;&amp; cargo clippy --release --all-targets -- -D warnings)
 (cd relay &amp;&amp; uv run pytest -q)
+(cd ios &amp;&amp; swift test)                         # the app's logic, no simulator
 (cd ios &amp;&amp; xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build)</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Measure · after a change to the path of a question</span><button class="copy" type="button" data-for="c40">Copy</button></div><pre id="c40"><code>cd relay-rs
 caffeinate -is ./target/release/burst burst --relay rust --phones 30 --runs 3
@@ -815,7 +822,7 @@ caffeinate -is ./target/release/burst retry --relay rust --taps 1000</code></pre
 </section>
 
 <footer>
-  <p>AskRelay run and test instructions, 7 December 2026, updated 8 December. The design, the agreement between app and relay and the status of every part are in <code>docs/BUILD_PLAN.md</code>. Why the front door is written in Rust, and every measurement, are in <code>docs/BUILD_PLAN_RUST.md</code>.</p>
+  <p>AskRelay run and test instructions, 7 December 2026, updated 8 December, corrected 10 December. Accounts, sign-in and the rebuilt app: <a href="../2026-12-10/connect_and_sign_in.html">Connect and sign in</a>. The design, the agreement between app and relay and the status of every part are in <code>docs/BUILD_PLAN.md</code>. Why the front door is written in Rust, and every measurement, are in <code>docs/BUILD_PLAN_RUST.md</code>.</p>
 </footer>
 </div>
 <script>

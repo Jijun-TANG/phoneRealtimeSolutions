@@ -19,12 +19,18 @@ relay/               Python 3.12+ FastAPI relay (Mac), behind the Rust relay on 
                      practice, search, history, web page, embeddings. Every ask too with ASKS_VIA=python.
   app/config.py      environment → constants, deadline profiles, token signing
   app/main.py        routes, auth, the ask stream (SSE), practice grading
+  app/accounts.py    the 19 account and sign-in routes (BUILD_PLAN §6.5)
+  app/signin.py      pure: passwords (scrypt), codes, PKCE, Apple and Google ID tokens, passkeys
+  app/users.py       the token check: one user read, cached, shared by every route
+  app/account.py     command line: invite | reset | list | disable | enable
   app/llm.py         answers-first scanner, backends: anthropic | OpenAI-compatible | fake
   app/store.py       all SQL, S3 photos, embeddings
   app/pair.py        creates a user, prints the pairing QR      app/purge.py  retention
-  app/web/index.html practice page (one file, no build step)
+  app/web/index.html the relay's page: sign in, account, Connect an iPhone, practice (one file, no build step)
   migrations/        numbered .sql files, applied at startup
   tests/test_api.py      in-process tests (fake model)
+  tests/test_accounts.py every account route, the token rules, the command line, the logs
+  tests/test_web.py      the page in Chromium (web_flow.js). Skipped without Node and Playwright.
   tests/test_contract.py black-box contract tests: the SAME tests against Python, Rust, and Rust as a proxy
   tests/test_relay_rs.py process-level tests of the Rust relay (lock, kill -9, startup load, the two relays as one)
   tests/test_claude.py   both relays against a stand-in for the Messages API (no real call)
@@ -37,8 +43,17 @@ relay-rs/            Rust relay (Mac), the front door on port 8000: answers the 
   src/llm.rs         answers-first scanner, Claude over the Messages API (reqwest, no SDK), the fake model
   src/bin/burst.rs   load generator: burst | retry | dbhop (fake model, test database)
 ios/AskRelay/        SwiftUI app, iOS 18+, Swift 6: Scanner role
-ios/AskRelay/Relay/  Relay mode: HTTPServer, LLMClient, RelayCore, RelayModeView
-ios/AskRelayTests/   Swift Testing
+  Core/              Foundation only: AppModel (+SignIn, +Links, +Asks, +History, +Account), RelayClient,
+                     Wire + AccountWire (the DTOs of §6), CaptureFlow, Notice, RelayAddress, Transport
+  Platform/          behind Core's seams: LiveEnvironment (URLSession), Keychain, Camera, Speaker
+  Views/             SwiftUI screens: Welcome, SignIn, MainTabs (Answer, History, Settings), Account, …
+  Relay/             Relay mode: HTTPServer, LLMClient, RelayCore, RelayModeView
+ios/AskRelayTests/   Swift Testing. Core/ runs with `swift test`, on Linux too. RelayModeTests: Xcode only.
+ios/Package.swift    builds Core and its tests without Xcode
+ios/Tools/uicheck/   type-checks every app file on Linux against stand-ins for Apple's frameworks
+ios/Tools/live-test.sh  the app's Core against both relays, running (database askrelay_live)
+.github/workflows/ios.yml  Xcode build and tests on GitHub's Macs. Started by hand only. Never run.
+docs/2026-12-10/connect_and_sign_in.html  the user's guide: accounts, passkeys, https, Xcode, the app
 docker-compose.yml   Postgres 17 + pgvector (5432), RustFS S3 (9000), both on 127.0.0.1
 iphone-screen-llm-kit/  OLD prototype: reference only, do not edit
 ```
@@ -50,7 +65,11 @@ docker compose up -d                                             # Postgres + S3
 cd relay && uv sync
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8001         # Python relay, behind. Start it first: it applies migrations.
 uv run pytest -q                                                 # fake model, db askrelay_test, bucket askrelay-test
-uv run python -m app.pair --name alice                           # user + pairing QR + practice link
+uv run python -m app.account invite                              # a code to create an account (24 h, once)
+uv run python -m app.account reset alice@example.com             # a code for a new password (1 h, once)
+uv run python -m app.account list                                # also: disable | enable <email or name>
+uv run python -m app.pair --name alice                           # user without an account + pairing QR + practice link
+ASKRELAY_WEB_SHOTS=/tmp/shots uv run pytest -q tests/test_web.py # the page in a browser, with screenshots
 uv run python -m app.purge [--session <uuid>]                    # retention
 
 cd relay-rs
@@ -61,11 +80,15 @@ caffeinate -is ./target/release/burst retry --relay rust --taps 1000            
 ./target/release/burst dbhop                                     # the database round trip on its own
 
 cd ios
+swift test                                                       # Core, no simulator. Swift 6.2 tools (Xcode 26).
+docker run --rm -v "$PWD:/work:ro" -v askrelay-build:/build -w /work swift:6.2 swift test --scratch-path /build -Xswiftc -warnings-as-errors   # the same without a Mac
+sh Tools/uicheck/check.sh                                        # every app file type-checked on Linux (Docker)
+Tools/live-test.sh                                               # Core against both relays (Docker, cargo, uv)
 xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build build
 xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
 ```
 
-Simulator: no camera, so Ask sends a built-in demo question. To pair it, run
+Simulator: no camera, so Take photo uses a built-in demo question. To pair it, run
 `uv run python -m app.pair --name me --url http://localhost:8000` and then the
 `xcrun simctl openurl booted '…'` line it prints. An app in Relay mode writes its own pairing link
 to `Documents/pairing-link.txt` in simulator builds.
@@ -86,9 +109,9 @@ to `Documents/pairing-link.txt` in simulator builds.
 - **Answers first.** The schema and prompt put `answers` before `reviews`. The `answer` event
   goes out the moment the scanner sees the array close. Don't reorder, don't add fields before it.
 - **One contract, three implementations.** `relay/app/main.py`, `relay-rs/src/ask.rs` and
-  `ios/AskRelay/Relay/RelayCore.swift` implement BUILD_PLAN §6. The Swift DTOs in `RelayClient.swift`
-  mirror it field for field (snake_case on the wire). Change all of them, the DTOs and the plan
-  together. `relay/tests/test_contract.py` runs the same tests against the Python relay, the Rust
+  `ios/AskRelay/Relay/RelayCore.swift` implement BUILD_PLAN §6. The Swift DTOs in `Core/Wire.swift`
+  and `Core/AccountWire.swift` mirror it field for field (snake_case on the wire). Change all of
+  them, the DTOs and the plan together. `relay/tests/test_contract.py` runs the same tests against the Python relay, the Rust
   relay, and the Rust relay as a proxy in front of Python: it must stay green on all three.
 - **The Rust relay is the single writer of asks.** At startup it takes a Postgres advisory lock
   (a second relay on the same database exits), loads every Idempotency-Key and session, then
@@ -146,6 +169,8 @@ work (boto3, fastembed) goes through `asyncio.to_thread`. Request builders (`ant
 installed package does the job.
 
 **Swift:** Swift 6 strict concurrency, zero warnings. One `@MainActor @Observable` `AppModel`.
+Core imports Foundation only and holds every request, rule and sentence shown to the user, each with a test that runs under `swift test`.
+Platform and Views hold what needs an Apple framework and stay thin: a view reads the model and calls it, nothing more.
 async/await `URLSession`, Network.framework for the embedded server. No third-party packages.
 Pure logic (SSE reader, multipart, HTTP parser, scanner, request bodies) stays free of UI so the
 test target can cover it. The Xcode project uses synchronized folders: new files in
@@ -168,12 +193,17 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
   both relays against a local stand-in for the Messages API. Free, and never the real API.
 - Rust relay changes: `cargo test --release`, clippy, and the whole pytest suite.
 - A new test of timing or ordering: break the code once and watch it fail before trusting it.
-- iOS changes: `xcodebuild test …` must pass. A contract change needs a test in `ContractTests`.
-  A Relay mode change needs one in `RelayModeTests`.
+- iOS changes: `swift test` must pass (in `ios/`, or the `swift:6.2` Docker line on Linux), and
+  `sh ios/Tools/uicheck/check.sh` for a change to a screen. On a Mac, `xcodebuild test …` too:
+  uicheck does not prove that Xcode builds the app. A contract change needs a test in
+  `ContractTests`. A Relay mode change needs one in `RelayModeTests` (Xcode only).
 - Anything that calls a real model costs money: run it only when asked (curl in BUILD_PLAN §6.4).
-- Say plainly what was not verified. As of 2026-12-07: no real model has ever been called (Python,
+- Say plainly what was not verified. As of 2026-12-10: no real model has ever been called (Python,
   Swift or Rust), and nothing has run on a physical device (camera, speech, Wi-Fi, a real iPad
   relay). The two Mac relays have only answered the fake model and a stand-in for the Claude API.
+  The app rebuilt on 2026-12-10 has never been compiled by Xcode or run in a simulator: its Core is
+  tested on Linux, its screens are type-checked against stand-ins. No real passkey, Safari, https
+  address, Apple or Google sign-in has been tried (BUILD_PLAN §11).
 
 ## Gotchas
 

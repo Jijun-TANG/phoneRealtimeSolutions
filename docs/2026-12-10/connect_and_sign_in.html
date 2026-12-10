@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskRelay: connect and sign in</title>
+<style>
+:root {
+  /* Same palette and type as docs/PROPOSAL_REPORT.html: one reading column on a cool grey page, white cards for commands. */
+  color-scheme: light;
+  --page: #f5f7fa; --card: #ffffff; --ink: #16202e; --ink-2: #566275; --rule: #dde3ec; --soft: #edf1f6;
+  --accent: #1b64be; --series: #257de0; --good: #0aac23; --bad: #dc3c3d; --warn-bg: #fdf3f2;
+  --font-display: "Avenir Next", "Segoe UI Variable Display", "Helvetica Neue", system-ui, sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0c1016; --card: #151a22; --ink: #e9eef5; --ink-2: #9aa6b8; --rule: #283241; --soft: #1c232e;
+    --accent: #6aabf1; --series: #338ced; --warn-bg: #241617;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0c1016; --card: #151a22; --ink: #e9eef5; --ink-2: #9aa6b8; --rule: #283241; --soft: #1c232e;
+  --accent: #6aabf1; --series: #338ced; --warn-bg: #241617;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 12px; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 var(--font-body); }
+.wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 88px; }
+a { color: var(--accent); text-underline-offset: 2px; }
+a:focus-visible, button:focus-visible, pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(28px, 4.6vw, 38px); line-height: 1.14; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 23px; line-height: 1.25; font-weight: 700; }
+h3 { font-size: 17px; line-height: 1.3; font-weight: 650; }
+p { margin: 0; max-width: 68ch; }
+code { font: 0.88em var(--font-mono); background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+.eyebrow { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 14px; }
+.lede { font-size: 18px; line-height: 1.55; margin-top: 16px; max-width: 62ch; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; padding: 0; list-style: none; }
+.meta li { font-size: 13px; color: var(--ink-2); border: 1px solid var(--rule); border-radius: 999px; padding: 3px 11px; background: var(--card); }
+.meta b { color: var(--ink); font-weight: 600; }
+.toc { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 26px 0 0; padding: 14px 0 0; border-top: 1px solid var(--rule); font-size: 14px; list-style: none; }
+
+section { margin-top: 60px; }
+section > h2 + p, section > h2 + .stack { margin-top: 12px; }
+.stack { display: grid; gap: 14px; }
+.note { font-size: 14px; color: var(--ink-2); }
+.num { color: var(--ink-2); font-weight: 600; margin-right: 8px; font-variant-numeric: tabular-nums; }
+.bullets { margin: 0; padding-left: 20px; display: grid; gap: 8px; max-width: 68ch; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px 32px; margin-top: 26px; }
+.cols h3 { margin-bottom: 10px; }
+
+.callout { margin-top: 18px; padding: 12px 16px; border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--card); font-size: 15px; }
+.callout p { max-width: 72ch; }
+.callout p + p { margin-top: 8px; }
+.callout.warn { border-left-color: var(--bad); background: var(--warn-bg); }
+.callout b { font-weight: 650; }
+
+/* figure and diagram */
+figure { margin: 22px 0 0; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 20px 20px 16px; }
+figure > h3 { margin-bottom: 4px; }
+figcaption { font-size: 14px; color: var(--ink-2); margin-top: 14px; max-width: 72ch; }
+.scroll-x { overflow-x: auto; }
+.diagram { display: block; width: 100%; min-width: 640px; height: auto; color: var(--ink); }
+.d-box { fill: var(--card); stroke: currentColor; stroke-opacity: 0.45; stroke-width: 1.25; }
+.d-new { stroke: var(--series); stroke-opacity: 1; stroke-width: 2; }
+.d-dash { stroke-dasharray: 5 4; }
+.d-arrow { stroke: currentColor; stroke-width: 1.25; fill: none; }
+.d-t { font: 600 12.5px var(--font-body); fill: currentColor; text-anchor: middle; }
+.d-l { font: 11.5px var(--font-body); fill: var(--ink-2); text-anchor: middle; }
+
+/* tables */
+.table-wrap { overflow-x: auto; margin-top: 14px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+caption { text-align: left; font-weight: 650; padding-bottom: 6px; font-family: var(--font-display); font-size: 15.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); }
+th { font-size: 12.5px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
+td.k { font-weight: 600; min-width: 150px; }
+td small, li small { color: var(--ink-2); font-size: 12.5px; }
+td code { white-space: normal; }
+td.path code, td.k code { white-space: nowrap; }
+
+/* steps: the same two-column rhythm as the proposal report's phases */
+.phases { display: grid; gap: 0; margin-top: 22px; border-top: 1px solid var(--rule); }
+.phase { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 6px 26px; padding: 22px 0; border-bottom: 1px solid var(--rule); }
+.phase .when { font-size: 13px; color: var(--ink-2); }
+.phase .when b { display: block; font: 700 15px var(--font-display); color: var(--ink); letter-spacing: 0.02em; }
+.phase .what { display: grid; gap: 10px; min-width: 0; }
+.phase .what > p, .phase .what > ul, .phase .what > ol { max-width: 66ch; }
+.phase ul, .phase ol { margin: 0; padding-left: 20px; display: grid; gap: 5px; }
+
+/* command and output blocks */
+.code { border: 1px solid var(--rule); border-radius: 8px; background: var(--card); min-width: 0; }
+.code-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 8px 5px 12px; border-bottom: 1px solid var(--rule); }
+.where { font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-2); }
+.code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: 13px/1.55 var(--font-mono); tab-size: 2; }
+.code pre code { background: none; padding: 0; font: inherit; overflow-wrap: normal; white-space: pre; }
+.code.out { background: var(--soft); border-style: dashed; }
+.code.out .code-head { border-bottom-style: dashed; }
+.code.out pre { color: var(--ink-2); font-size: 12.5px; }
+.copy { font: 600 12.5px var(--font-body); color: var(--accent); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 2px 11px; cursor: pointer; }
+.copy:hover { background: var(--soft); }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink); border: 1px solid var(--rule); border-radius: 999px; padding: 0 8px 0 6px; line-height: 1.7; white-space: nowrap; }
+.chip svg { width: 11px; height: 11px; flex: none; }
+.chip.ok svg { color: var(--good); }
+.chip.over svg { color: var(--bad); }
+.chip.na svg { color: var(--ink-2); }
+
+footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-2); }
+@media (max-width: 620px) {
+  .phase { grid-template-columns: minmax(0, 1fr); }
+  .code pre { font-size: 12px; }
+}
+@media print {
+  body { background: #fff; }
+  .copy, .toc { display: none !important; }
+  .code pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code pre code { white-space: pre-wrap; }
+  .phase, .code, figure { break-inside: avoid; }
+}
+
+/* this page only: screenshots of the relay's page, and the closing line of a step */
+figure.shot { padding: 12px; }
+figure.shot img { display: block; width: 100%; max-width: 560px; height: auto; margin: 0 auto; border: 1px solid var(--rule); border-radius: 6px; }
+figure.shot figcaption { margin-top: 10px; }
+.else { font-size: 14.5px; border-left: 3px solid var(--rule); padding-left: 10px; color: var(--ink); }
+.unrun { font-size: 14px; color: var(--ink-2); }
+.phase ol li + li, .phase ul li + li { margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">Connect and sign in · AskRelay · 10 December 2026</p>
+  <h1>Connect to the relay and sign in: the Mac's page, passkeys, the iPhone</h1>
+  <p class="lede">How to get into the page at <code>http://&lt;mac&gt;:8000/</code>, how to make your account and a passkey, and how to connect the iPhone app to the same account. Each step gives the command or the button, what you should see, and what to do when you see something else.</p>
+  <ul class="meta">
+    <li><b>For</b> the owner of the Mac that runs the relay</li>
+    <li><b>Cost</b> $0: the demo model, a free Apple ID</li>
+    <li><b>Checked</b> relay and page steps run on 10 December 2026, on Linux</li>
+    <li><b>Not checked by anyone</b> Xcode, iPhone, Safari, Tailscale, Google, Apple</li>
+  </ul>
+  <ul class="toc">
+    <li><a href="#need">1 What you need</a></li><li><a href="#update">2 Update and restart</a></li><li><a href="#account">3 Create your account</a></li><li><a href="#signin">4 Sign in, forgot password</a></li><li><a href="#passkey">5 Passkeys</a></li><li><a href="#qr">6 iPhone: the QR code</a></li><li><a href="#email">7 iPhone: address and password</a></li><li><a href="#https">8 The https address</a></li><li><a href="#providers">9 Google and Apple</a></li><li><a href="#build">10 Build and install the app</a></li><li><a href="#use">11 Using the app</a></li><li><a href="#checks">12 Run the checks</a></li><li><a href="#fail">13 When you see … do …</a></li><li><a href="#checked">14 What was checked</a></li>
+  </ul>
+</header>
+
+<div class="callout"><p><b>How to read this page.</b> Run every command from the repository root unless the label on the block says otherwise. A solid block is a command, with a Copy button. A dashed block is what the command printed when this page was checked: names, ids, codes and timings differ on your Mac. A dashed block is never written by hand. Where a step could not be run, a grey “not run here” line says so and says why. Every step ends with <b>Something else?</b></p><p>This page comes after <a href="../2026-12-07/run_time_testing_instructions.html">Run and test AskRelay on a Mac</a>, which installs the tools and starts the service. The capture ran in a Linux container on a database of its own, with example values: the email <code>you@example.com</code>, the Mac name <code>your Mac</code> at <code>your-mac.local</code>. No real token or password is printed anywhere on this page. Section 14 lists what nobody has run.</p></div>
+
+<section id="need">
+  <h2><span class="num">1</span>What you need, and what you type where</h2>
+<p>Four things, and one table to read before you type anything.</p>
+<ul><li>The Mac, with sections 2 and 3 of <a href="../2026-12-07/run_time_testing_instructions.html">Run and test AskRelay on a Mac</a> done: Docker, uv, Rust, the <code>.env</code> file, both relays built. If the service of its section 4 already ran once on this Mac, you are ready.</li><li>An iPhone on iOS 18 or later, and its cable.</li><li>Xcode 26 or later on the Mac, to put the app on the phone (section 10).</li><li>An Apple ID. A free one is enough for everything on this page except Sign in with Apple.</li></ul>
+<div class="callout"><p><b>With a free Apple ID.</b> The app works for 7 days after each install, then you press Run in Xcode again (section 10). Sign in with Apple cannot work: it needs a paid Apple Developer membership (section 9). Email and password, the QR code, passkeys and Google sign-in do not depend on the kind of Apple ID.</p></div>
+<div class="table-wrap"><table><caption>The secrets are not interchangeable</caption><thead><tr><th>What</th><th>Where it comes from</th><th>Where you type it</th></tr></thead><tbody><tr><td class="k"><code>RELAY_SECRET</code></td><td><code>.env</code>, made once with <code>openssl rand -hex 32</code>.</td><td>Nowhere. The relays read it. It signs the tokens.</td></tr><tr><td class="k"><code>S3_SECRET_KEY=askrelay-secret</code></td><td><code>.env</code>. The password of the photo store in Docker.</td><td>Nowhere. Not in the page, not in the app.</td></tr><tr><td class="k">Invite code <small>XXXXX-XXXXX</small></td><td><code>uv run python -m app.account invite</code> on the Mac. Works once, for 24 hours.</td><td><b>Create account</b>, field <b>Invite code</b>, on the page or in the app.</td></tr><tr><td class="k">Your email</td><td>You choose it. No email is ever sent to it: it is only the name you sign in with.</td><td><b>Email</b>, on the page and in the app.</td></tr><tr><td class="k">Your password</td><td>You invent it when you create the account. 8 characters or more, not your email.</td><td><b>Password</b>, on the page and in the app.</td></tr><tr><td class="k">Reset code <small>XXXXX-XXXXX</small></td><td><code>uv run python -m app.account reset &lt;email&gt;</code> on the Mac. Works once, for 1 hour.</td><td><b>Forgot password?</b>, field <b>Reset code</b>.</td></tr><tr><td class="k">Token <small>32 characters, a dot, 64 more</small></td><td><code>uv run python -m app.pair --name me</code> on the Mac. The older way in, still there.</td><td>Only under <b>Use a token instead</b> on the page. Usually you do not type it: you open the link the command prints.</td></tr></tbody></table></div>
+<div class="callout"><p><b>The mistake this page exists for.</b> The old page had one field, labelled token. The value <code>askrelay-secret</code> from <code>.env</code> looks like something to put there. It is the photo store's password, and the page answered “This token was not accepted.” Nothing from <code>.env</code> is ever typed into the page or the app. Today the page opens on a sign-in form, and you make your own account in section 3.</p></div>
+<figure class="shot"><img src="img/signin-token-mistake.png" alt="The sign-in card with “Use a token instead” opened and askrelay-secret typed in the token field. Under the field, in red: This is not a token." loading="lazy" width="1100"><figcaption>What the page says today when <code>askrelay-secret</code> is typed in the token field. It no longer asks the relay: the value does not have the form of a token. Captured in Chromium by the browser test.</figcaption></figure>
+</section>
+<section id="update">
+  <h2><span class="num">2</span>Update and restart the relay</h2>
+<p>The accounts need one new table set in the database, one new Python package and a rebuilt Rust relay. The database updates itself when the Python relay starts. Your users, sessions and questions stay.</p>
+<div class="phases"><div class="phase"><div class="when"><b>Step 2.1</b>repository root</div><div class="what"><h3>Get the code, the package and the build</h3>
+<p>Bring the checkout up to date the way you got it (<code>git pull</code>). Stop both relays first if they run: Ctrl+C in their terminals.</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c1">Copy</button></div><pre id="c1"><code>docker compose up -d &amp;&amp; docker compose ps
+(cd relay &amp;&amp; uv sync)
+(cd relay-rs &amp;&amp; cargo build --release)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>NAME                          IMAGE                    COMMAND                  SERVICE   CREATED        STATUS                   PORTS
+phonerealtimesolutions-db-1   pgvector/pgvector:pg17   &quot;docker-entrypoint.s…&quot;   db        42 hours ago   Up 7 minutes (healthy)   127.0.0.1:5432-&gt;5432/tcp
+phonerealtimesolutions-s3-1   rustfs/rustfs:latest     &quot;/etc/rustfs/entrypo…&quot;   s3        42 hours ago   Up 7 minutes             127.0.0.1:9000-9001-&gt;9000-9001/tcp
+Resolved 74 packages in 1ms
+Installed 3 packages in 126ms
+ + cffi==2.1.1
+ + cryptography==51.0.1
+ + pycparser==3.12
+    Finished `release` profile [optimized] target(s) in 3.52s</code></pre></div>
+<p><code>cryptography</code> checks passkey signatures and the identity tokens of Apple and Google. The <code>uv sync</code> lines were captured on an environment built from the previous release. The Rust build prints <code>Compiling relay-rs</code> first when its code changed, which is the case here.</p>
+<p class="else"><b>Something else?</b> The <code>db</code> line does not say <code>healthy</code>: wait ten seconds and run <code>docker compose ps</code> again. <code>uv sync</code> fails on Python 3.15: step 3.3 of the run-and-test guide. <code>cargo</code> prints <code>error</code>: copy the lines and send them back.</p>
+</div></div><div class="phase"><div class="when"><b>Step 2.2</b>Terminal 1</div><div class="what"><h3>The Python relay, first: it updates the database</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 1</span><button class="copy" type="button" data-for="c2">Copy</button></div><pre id="c2"><code>cd relay
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8001</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see, the first time after the update</span></div><pre><code>INFO relay.store applied migration 003_accounts.sql
+INFO relay relay &#x27;your Mac&#x27; ready: provider=fake profiles={5: &#x27;fake&#x27;, 10: &#x27;fake&#x27;, 30: &#x27;fake&#x27;, 60: &#x27;fake&#x27;}
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)</code></pre></div>
+<p>The first line appears once. It adds three columns to <code>users</code> and three tables: <code>identities</code>, <code>passkeys</code>, <code>auth_codes</code>. Nothing is removed. In the capture run the database came from the previous release and held one user made by <code>app.pair</code>: after this start its token still opened the practice page.</p>
+<p>On a database that never ran, the same start also prints <code>applied migration 001_init.sql</code> and <code>002_pre_model.sql</code>.</p>
+<p class="else"><b>Something else?</b> It stops with <code>RELAY_SECRET is missing</code>: step 3.1 of the run-and-test guide. It stops with a database error: Docker is not running, start it and repeat step 2.1.</p>
+</div></div><div class="phase"><div class="when"><b>Step 2.3</b>Terminal 2</div><div class="what"><h3>The Rust relay, the front door</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 2</span><button class="copy" type="button" data-for="c3">Copy</button></div><pre id="c3"><code>cd relay-rs
+HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>relay-rs: single-writer lock held, 0 asks and 0 sessions loaded in 5 ms
+relay-rs &quot;your Mac&quot; ready on 0.0.0.0:8000: provider=fake profiles=[5s=fake, 10s=fake, 30s=fake, 60s=fake] asks=answered here python_relay=http://127.0.0.1:8001</code></pre></div>
+<p><code>HOST=0.0.0.0</code> lets the iPhone reach it over the Wi-Fi. The counts are those of your own database.</p>
+<p class="else"><b>Something else?</b> <code>ready on 127.0.0.1:8000</code>: you left <code>HOST=0.0.0.0</code> out, and no phone will get in. It refuses to start: it says why in one line (another relay holds the database, or the Python relay did not run first).</p>
+</div></div><div class="phase"><div class="when"><b>Step 2.4</b>Terminal 3</div><div class="what"><h3>Confirm that the accounts are there</h3>
+<div class="code"><div class="code-head"><span class="where">Terminal 3</span><button class="copy" type="button" data-for="c4">Copy</button></div><pre id="c4"><code>curl -s http://127.0.0.1:8000/healthz; echo
+curl -s http://127.0.0.1:8000/v1/auth/config; echo</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}
+{&quot;providers&quot;:[&quot;email&quot;,&quot;passkey&quot;],&quot;google_client_id&quot;:null,&quot;signup&quot;:&quot;invite&quot;}</code></pre></div>
+<p>The second line is what a sign-in screen may offer on this relay: email and password, and passkeys. <code>"signup":"invite"</code> means that a new account needs an invite code.</p>
+<p class="else"><b>Something else?</b> The second line is <code>{"detail":"Not Found"}</code>: the Python relay on port 8001 is still the old one. Stop it and do step 2.2 again. It is <code>{"detail":"the Python relay does not answer at http://127.0.0.1:8001"}</code>: the Python relay is not running.</p>
+</div></div></div>
+</section>
+<section id="account">
+  <h2><span class="num">3</span>Create your account on the Mac</h2>
+<p>One command for the invite code, then the relay's page in the browser of the Mac. Both relays of section 2 must be running.</p>
+<div class="phases"><div class="phase"><div class="when"><b>Step 3.1</b>repository root</div><div class="what"><h3>Print an invite code</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c5">Copy</button></div><pre id="c5"><code>(cd relay &amp;&amp; uv run python -m app.account invite)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>Invite code: VRNJQ-RZBV9
+Makes one account, once, within 24 hour(s).
+
+(a QR code)
+On the iPhone: scan the QR code with the Camera app, then open it in AskRelay.
+  askrelay://account?url=http%3A%2F%2Fyour-mac.local%3A8000&amp;invite=VRNJQ-RZBV9
+On this Mac:
+  http://localhost:8000/#invite=VRNJQ-RZBV9</code></pre></div>
+<p>Your code differs. It makes one account, once. The database keeps only a hash of it, so the terminal is the only place where it can be read. <code>--email you@example.com</code> ties the code to one address, and <code>--hours 1</code> shortens its life.</p>
+<p>The codes printed on this page come from a database that was deleted after the capture. They open nothing.</p>
+<p class="else"><b>Something else?</b> <code>RELAY_SECRET is missing</code> or a database error: the command needs <code>.env</code> and Docker, as in section 2. It does not need the relays.</p>
+</div></div><div class="phase"><div class="when"><b>Step 3.2</b>browser on the Mac</div><div class="what"><h3>Open the page and create the account</h3>
+<p>Open the last line of the output, the one under “On this Mac”. Use <code>localhost</code> in the address, not <code>127.0.0.1</code>: section 5 says why.</p>
+<div class="code"><div class="code-head"><span class="where">Command · with your own code</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>open &quot;http://localhost:8000/#invite=XXXXX-XXXXX&quot;</code></pre></div>
+<figure class="shot"><img src="img/create-light.png" alt="The card Create account: a reminder of the invite command, then the fields Invite code (filled in), Your name, Email, Choose a password, and the button Create account." loading="lazy" width="1100"><figcaption>The link opens <b>Create account</b> with the invite code filled in. Captured in Chromium by the browser test; the picture is cut under the button.</figcaption></figure>
+<ol><li><b>Your name</b>: what the page and the app call you.</li><li><b>Email</b>: the name you sign in with. No email is ever sent. A forgotten password is reset with a code printed on the Mac (section 4).</li><li><b>Choose a password</b>: 8 characters or more, and not your email. You invent it now. It is not in <code>.env</code>.</li><li>Click <b>Create account</b>.</li></ol>
+<p>The page opens its <b>Account</b> tab: Name, Email, and “Ways to sign in: Password”. The tabs <b>Practice</b> and <b>History</b> are at the top right. The browser stays signed in.</p>
+<p>Without the link: open <code>http://localhost:8000</code>, click <b>Create account</b> at the top of the card, and type the code in <b>Invite code</b>.</p>
+<p class="else"><b>Something else?</b> “This invite code no longer works (a code works once, for 24 hours).”: run step 3.1 again. “An account with this email already exists. Sign in with its password.”: you already made it, go to section 4. “Use 8 characters or more, and not your email.”: choose a longer password. “The relay's account service does not answer.”: the Python relay stopped, see step 2.2.</p>
+</div></div><div class="phase"><div class="when"><b>Step 3.3</b>repository root</div><div class="what"><h3>See the account from the terminal</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c7">Copy</button></div><pre id="c7"><code>(cd relay &amp;&amp; uv run python -m app.account list)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>&#x27;me&#x27;  email=-  name=-  sign-in=pairing token only  active  since 2026-12-10
+&#x27;acct-b54693df&#x27;  email=&#x27;you@example.com&#x27;  name=&#x27;Ada&#x27;  sign-in=password  active  since 2026-12-10
+2 user(s)</code></pre></div>
+<p>One line per user. <code>acct-…</code> is the name the relays write in their logs instead of your email. <code>me</code> is a user made earlier by <code>app.pair</code>: it has a token and no way to sign in. In the capture run the account was made with the request the page sends, from <code>curl</code>, with the example values shown.</p>
+<p class="else"><b>Something else?</b> Your account is not listed: the page showed an error in red under the form. Read it and repeat step 3.2.</p>
+</div></div></div>
+<div class="callout"><p><b>Where the token field went.</b> It is at the bottom of the sign-in card, folded under <b>Use a token instead</b>. A token still works: <code>(cd relay &amp;&amp; uv run python -m app.pair --name me)</code> prints a “Practice page” link that ends in <code>#t=&lt;token&gt;</code>, and opening that link signs the browser in as that user. A user made this way has no email and no password, and cannot add a passkey. For yourself, the account of this section is the better way in.</p></div>
+</section>
+<section id="signin">
+  <h2><span class="num">4</span>Sign in, sign out, a forgotten password</h2>
+<div class="phases"><div class="phase"><div class="when"><b>Step 4.1</b>browser on the Mac</div><div class="what"><h3>Sign in</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c8">Copy</button></div><pre id="c8"><code>open http://localhost:8000</code></pre></div>
+<figure class="shot"><img src="img/signin-light.png" alt="The sign-in card: the choice Sign in or Create account, the fields Email and Password, the button Sign in, the link Forgot password?, the button Sign in with a passkey, and the folded line Use a token instead." loading="lazy" width="1100"><figcaption>The page as it opens in a browser that is not signed in. Captured in Chromium by the browser test.</figcaption></figure>
+<p>Type your <b>Email</b> and <b>Password</b>, then click <b>Sign in</b> or press Return. The page opens on <b>Practice</b>, as it always did.</p>
+<p class="else"><b>Something else?</b> “Wrong email or password.”: one of the two is wrong. The page does not say which, on purpose. “Too many wrong attempts. Try again in N minute(s), or reset the password with a code from the Mac.”: this appears after five wrong passwords in 15 minutes. Wait the minutes shown. <b>The second half of that sentence is not true today:</b> in the capture run a reset code was refused during those minutes too, and so was the right password. The count lives in the memory of the Python relay: stopping it (Ctrl+C in terminal 1) and starting it again clears it at once.</p>
+</div></div><div class="phase"><div class="when"><b>Step 4.2</b>browser on the Mac</div><div class="what"><h3>Sign out</h3>
+<p>Tab <b>Account</b>. Two buttons:</p>
+<ul><li><b>Sign out</b>: this browser only. The page says “You are signed out on this browser.”</li><li><b>Sign out everywhere</b>: the page asks “Sign out everywhere? The iPhone and every other browser must sign in again.” After that every device needs the password again, and a QR code still on a screen stops working.</li></ul>
+<p class="else"><b>Something else?</b> The page says “You were signed out (the password was changed, or every device was signed out). Sign in again.”: another device did one of those two things. Sign in again.</p>
+</div></div><div class="phase"><div class="when"><b>Step 4.3</b>repository root, then the browser</div><div class="what"><h3>A forgotten password</h3>
+<p>There is no email. The Mac prints a code, and whoever can use the Mac's terminal can reset a password.</p>
+<div class="code"><div class="code-head"><span class="where">Command · with your email</span><button class="copy" type="button" data-for="c9">Copy</button></div><pre id="c9"><code>(cd relay &amp;&amp; uv run python -m app.account reset you@example.com)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>Reset code for &#x27;you@example.com&#x27;: M4G43-ES4EE
+Works once, within 1 hour: Forgot password? on the sign-in screen (the page or the app).
+The new password signs every device out.
+
+(a QR code)
+On the iPhone: scan the QR code with the Camera app, then open it in AskRelay.
+  askrelay://account?url=http%3A%2F%2Fyour-mac.local%3A8000&amp;reset=M4G43-ES4EE&amp;email=you%40example.com</code></pre></div>
+<ol><li>On the sign-in card, click <b>Forgot password?</b></li><li>Type your <b>Email</b>, the <b>Reset code</b> and a <b>New password</b>.</li><li>Click <b>Set the new password</b>.</li></ol>
+<p>You are signed in with the new password. Every other device and browser is signed out: in the capture run the token from before the reset was answered <code>401</code> on the next request, and the same code used a second time was refused.</p>
+<p class="else"><b>Something else?</b> <code>no account with the email 'nobody@example.com' (see: uv run python -m app.account list)</code>: the address is not the one of the account. Run <code>list</code> (step 3.3) and use the email it shows. “This reset code no longer works (a code works once, for 1 hour, for the email it was made for).”: run the command again and use the new code.</p>
+</div></div></div>
+</section>
+<section id="passkey">
+  <h2><span class="num">5</span>Add a passkey, and what “https or localhost” means</h2>
+<p>A passkey signs you in with Touch ID or Face ID, without typing the password. The browser makes it for one address and only shows it at that address. Browsers make passkeys only at an <code>https://</code> address, or at <code>http://localhost</code> on the computer itself. That is a rule of the browsers, not of AskRelay.</p>
+<div class="table-wrap"><table><caption>Where a passkey can be made and used</caption><thead><tr><th>Address of the page</th><th>Passkey possible?</th><th>What the page shows instead</th></tr></thead><tbody><tr><td class="k"><code>http://localhost:8000</code>, on the Mac</td><td>Yes. The passkey opens the page on this Mac only.</td><td></td></tr><tr><td class="k"><code>http://127.0.0.1:8000</code>, on the Mac</td><td>No.</td><td>“Passkeys don't work at a numeric address. Open this address instead: http://localhost:8000/”</td></tr><tr><td class="k"><code>http://your-mac.local:8000</code>, on the Mac or the iPhone</td><td>No.</td><td>“Passkeys need https:// or http://localhost. On the Mac open http://localhost:8000.”</td></tr><tr><td class="k"><code>https://your-mac.&lt;tailnet&gt;.ts.net</code>, once it is the <code>PUBLIC_URL</code> (section 8)</td><td>Yes, on the Mac and on the iPhone, with one passkey.</td><td></td></tr></tbody></table></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 5.1</b>browser on the Mac</div><div class="what"><h3>Add a passkey on this Mac</h3>
+<ol><li>Open <code>http://localhost:8000</code> and sign in (step 4.1).</li><li>Tab <b>Account</b>, part <b>Passkeys</b>.</li><li><b>Name of this passkey</b>: “This Mac” is filled in. Keep it or change it.</li><li><b>Current password</b>: your password, once more. The page says why: “The password is asked again because a passkey is a new way into the account.”</li><li>Click <b>Add a passkey</b>. The browser asks for Touch ID, or for the Mac's password.</li></ol>
+<figure class="shot"><img src="img/account-passkey-light.png" alt="The Account tab: name, email and Ways to sign in: Password, Passkey. Under it Connect an iPhone, then Passkeys with one passkey in the list and the form Add a passkey." loading="lazy" width="1100"><figcaption>The Account tab after a passkey was added: “Ways to sign in: Password, Passkey”, the passkey in the list with its <b>Remove</b> button, and the confirmation in green. Captured in Chromium with a simulated authenticator, which is why the passkey is called “Virtual key”.</figcaption></figure>
+<p>At <code>localhost</code> the form also says: “A passkey made here opens this page on this Mac only. For one passkey on the Mac and the iPhone, open the relay at its https address (guide, section 8).” That guide is this page.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> Touch ID, Safari and iCloud Keychain. Only Chromium with a simulated authenticator ran. The page calls the relay and then asks the browser for the passkey; Safari is known to want a recent click before it shows the Touch ID sheet, and nobody has checked that this order satisfies it.</p>
+<p class="else"><b>Something else?</b> “The current password is wrong.”: type the account's password. “No passkey was made: the request was cancelled or took too long. Nothing changed.”: click <b>Add a passkey</b> again and accept the browser's request. “This device already holds a passkey for this account.”: it is already there, look at the list. The form is replaced by one of the sentences of the table above: you are not at <code>localhost</code>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.2</b>browser on the Mac</div><div class="what"><h3>Sign in with it</h3>
+<ol><li>Tab <b>Account</b>, <b>Sign out</b>.</li><li>On the card, click <b>Sign in with a passkey</b>. No email to type.</li><li>Touch ID.</li></ol>
+<p>You are on <b>Practice</b>. In the list of the Account tab the passkey now says “last used” with today's date.</p>
+<p class="else"><b>Something else?</b> “No passkey was used: the request was cancelled, or this browser has no passkey for this address.”: the passkey was made in another browser, or at another address. A passkey made in Chrome's own profile stays in Chrome. Sign in with the password. “This passkey was not accepted. It may have been removed from the account: sign in with your password.”: it was removed with the button below.</p>
+</div></div><div class="phase"><div class="when"><b>Step 5.3</b>browser on the Mac</div><div class="what"><h3>Remove a passkey</h3>
+<p>Tab <b>Account</b>, <b>Passkeys</b>, the button <b>Remove</b> next to its name, then confirm. It no longer signs you in. The browser or the Passwords app may still list it: delete it there too.</p>
+<p class="else"><b>Something else?</b> “This passkey was already removed.”: reload the page.</p>
+</div></div></div>
+</section>
+<section id="qr">
+  <h2><span class="num">6</span>Connect the iPhone: the QR code from the page</h2>
+<p>The quickest way, and the one where no password is typed on the phone or sent over the Wi-Fi. The app must already be on the iPhone: if it is not, do section 10 first and come back.</p>
+<div class="callout"><p><b>A passkey on the Mac, a QR code for the iPhone.</b> Sign in to the page on the Mac with your passkey (step 5.2), then show the QR code below. The passkey opened the Mac's session and the code hands that session's account to the phone. This works today on plain <code>http</code>, with no other setup. A passkey used on the iPhone itself needs the https address of section 8.</p></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 6.1</b>Mac, then Safari on the iPhone</div><div class="what"><h3>Check the road first</h3>
+<p>The Rust relay must have been started with <code>HOST=0.0.0.0</code> (step 2.3), and the iPhone must be on the same Wi-Fi as the Mac.</p>
+<div class="code"><div class="code-head"><span class="where">Terminal 3</span><button class="copy" type="button" data-for="c10">Copy</button></div><pre id="c10"><code>NAME=$(scutil --get LocalHostName); echo &quot;http://$NAME.local:8000&quot;
+curl -s &quot;http://$NAME.local:8000/healthz&quot;; echo</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>http://your-mac.local:8000
+{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}</code></pre></div>
+<p>The first line is the address the phone will use. Open it with <code>/healthz</code> at the end in Safari on the iPhone: the same line of text must appear. If macOS asks whether <code>relay-rs</code> may accept incoming connections, allow it.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> <code>scutil</code> does not exist on Linux. The second line is the real answer of the relay, asked at <code>127.0.0.1</code>.</p>
+<p class="else"><b>Something else?</b> Safari on the iPhone shows nothing: go to the rows about reaching the Mac in section 13 before going on. The app would not get through either.</p>
+</div></div><div class="phase"><div class="when"><b>Step 6.2</b>browser on the Mac</div><div class="what"><h3>Show the code</h3>
+<ol><li>Open <code>http://localhost:8000</code> and sign in, with the password or with your passkey.</li><li>Tab <b>Account</b>, part <b>Connect an iPhone</b>, button <b>Show a QR code</b>.</li></ol>
+<figure class="shot"><img src="img/qr-light.png" alt="The Account tab with a QR code under Connect an iPhone. Under the code: Valid for 2:00, then The iPhone will connect to http://my-mac.local:8000, then a link that starts with askrelay://account." loading="lazy" width="1100"><figcaption>The code, its countdown, and the address the iPhone will be sent to. Captured in Chromium by the browser test, whose relay is called <code>my-mac.local</code>. The code in this picture expired long ago.</figcaption></figure>
+<p>The page counts down from <b>Valid for 2:00</b>. The code works once. At 0:00 the page says “This code has expired.” and offers <b>New code</b>.</p>
+<p>Read the line “The iPhone will connect to …”. It must be an address the phone can open: the one of step 6.1, or the https address of section 8.</p>
+<p class="else"><b>Something else?</b> Instead of a code the page says “A phone cannot use this address. Set PUBLIC_URL in .env, for example http://&lt;mac&gt;.local:8000, and restart the Python relay.”: <code>PUBLIC_URL</code> in <code>.env</code> points at <code>localhost</code>. Empty that line, or put the address of step 6.1 in it, and restart the Python relay.</p>
+</div></div><div class="phase"><div class="when"><b>Step 6.3</b>iPhone</div><div class="what"><h3>Scan it</h3>
+<ol><li>Open the iPhone's <b>Camera</b> app, not AskRelay, and point it at the code on the Mac's screen. Tap the AskRelay link that appears.</li><li>AskRelay opens and asks, under the title <b>New relay</b>: “Connect to your-mac.local? Only continue if this is your own relay.” Tap <b>Continue</b>.</li><li>iOS asks whether AskRelay may find devices on your local network. Tap <b>Allow</b>. Without it no request leaves the phone.</li><li>The app shows its three tabs: <b>Answer</b>, <b>History</b>, <b>Settings</b>. It is signed in to the account of the page.</li><li>iOS asks for the camera. Tap <b>Allow</b>.</li></ol>
+<p>The question of step 2 appears only the first time the phone meets a relay. In the Simulator there is no camera to scan with: copy the link under the code and run <code>xcrun simctl openurl booted '&lt;the link&gt;'</code> on the Mac.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The camera, the alert and the two iOS questions. What ran here is the same exchange made by the app's own code over a real connection, against both relays (the live test of section 12): a code from the page's route, the link, the question, <b>Continue</b>, signed in to the same account; the same link a second time is refused.</p>
+<p class="else"><b>Something else?</b> A banner at the top says “AskRelay can't reach your-mac.local yet. If iOS just asked to let AskRelay find devices on your local network, tap Allow, then Retry.”: tap <b>Retry</b>. The app also tries again by itself two seconds later and when it comes back to the front. “This code has expired or was already used. On the Mac's page choose Connect an iPhone again and scan the new code.”: click <b>New code</b> on the Mac and scan again. The Camera app shows no link: make the browser window larger, or raise the screen's brightness.</p>
+</div></div></div>
+</section>
+<section id="email">
+  <h2><span class="num">7</span>Connect the iPhone: the address, then email and password, or a passkey</h2>
+<p>Without the QR code: you type the relay's address once, then sign in the way you do on the page.</p>
+<div class="phases"><div class="phase"><div class="when"><b>Step 7.1</b>iPhone</div><div class="what"><h3>Type the relay's address</h3>
+<ol><li>Open AskRelay. With no relay yet, it opens on a screen titled <b>AskRelay</b>.</li><li>Under <b>Sign in to your relay</b>, type the Mac's address in the field that shows <code>my-mac.local</code>: your Mac's name followed by <code>.local</code>, the name step 6.1 printed, without <code>http://</code> and without the port.</li><li>Tap <b>Continue</b>.</li><li>iOS asks whether AskRelay may find devices on your local network: tap <b>Allow</b>.</li></ol>
+<p>The app adds <code>http://</code> and port 8000 for a <code>.local</code> name or a numeric address, and <code>https://</code> for any other name. A full <code>https://</code> address can be typed as it is.</p>
+<p>If the app already has a relay: <b>Settings</b> tab, <b>Other relays, add a relay</b>, then <b>Add a relay</b>.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> Written from the app's code. Nobody has seen these screens run: section 14.</p>
+<p class="else"><b>Something else?</b> “localhost means this iPhone itself. Type the Mac's name followed by .local, for example my-mac.local (on the Mac: scutil --get LocalHostName).”: on the phone, <code>localhost</code> is the phone. “The name your-mac.local was not found on this network. Try the Mac's numeric address (on the Mac: ipconfig getifaddr en0).”: type the numbers that command prints. “your-mac.local does not answer on port 8000. Is the relay running on the Mac, started with HOST=0.0.0.0?”: step 2.3. The banner offers <b>Retry</b>, <b>Open Settings</b> and <b>Test in Safari</b>; the row <b>Trouble connecting?</b> lists the same checks.</p>
+</div></div><div class="phase"><div class="when"><b>Step 7.2</b>iPhone</div><div class="what"><h3>Sign in with email and password</h3>
+<p>The screen <b>Sign in</b> shows the relay's name and address, then a choice: <b>Sign in</b> or <b>Create account</b>.</p>
+<ol><li>Leave the choice on <b>Sign in</b>.</li><li>Type your <b>Email</b> and <b>Password</b>, the ones of section 3.</li><li>Tap <b>Sign in</b>. The app shows its three tabs.</li></ol>
+<div class="callout warn"><p>At an <code>http</code> address the screen warns: “This relay is not encrypted (http): anyone on this Wi-Fi could read what you type here. Use a password you use nowhere else, or type none: on the Mac's page choose Account › Connect an iPhone and scan the code.” That is true. At home it is a risk you can accept. The QR code of section 6 and the https address of section 8 avoid it.</p></div>
+<p><b>No account yet?</b> Choose <b>Create account</b>: type an <b>Invite code</b> (step 3.1), a <b>Name</b>, an <b>Email</b>, a <b>Password</b>, and tap <b>Create account</b>. Scanning the QR code that <code>app.account invite</code> prints fills the code in.</p>
+<p><b>Forgot password?</b> opens <b>Reset code</b> and <b>New password</b>. The code comes from step 4.3, and the button reads <b>Set the new password and sign in</b>.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The screen. The requests behind it ran in the live test: account made with an invite, sign in, a wrong password, the lock after too many, a reset with a code.</p>
+<p class="else"><b>Something else?</b> “Wrong email or password.”: check both. “Too many wrong attempts. Try again in N minutes, or reset the password with a code from the Mac.”: wait, or see step 4.1: a reset does not help during those minutes. “This invite code no longer works (a code works once, for 24 hours). On the Mac run: uv run python -m app.account invite”: do that. “This relay has no accounts. Pair with its QR code…”: the address is an iPad in Relay mode, or a Mac whose Python relay is the old one (step 2.4).</p>
+</div></div><div class="phase"><div class="when"><b>Step 7.3</b>iPhone</div><div class="what"><h3>Sign in with a passkey</h3>
+<p>The button <b>Sign in with a passkey</b> is on the <b>Sign in</b> screen only when the relay's address starts with <code>https://</code>.</p>
+<p>At an <code>http</code> address the app shows this in its place: “Passkeys need an https:// address and this relay is at http://. Connect with the QR code from the Mac's page, or with email and password. For one passkey on the Mac and the iPhone, give the relay an https address: guide, section 8.”</p>
+<p>So: do section 8. Its last step is the passkey on the iPhone.</p>
+<p class="else"><b>Something else?</b> You want the passkey and do not want Tailscale: use the callout at the top of section 6. The passkey signs the Mac in, the QR code signs the phone in.</p>
+</div></div></div>
+</section>
+<section id="https">
+  <h2><span class="num">8</span>The https address, with Tailscale Serve</h2>
+<p>One address that starts with <code>https://</code>, reachable from the Mac and from the iPhone wherever they are, with a real certificate. It is what one passkey for both devices needs (section 5), and what a Wi-Fi that keeps devices apart needs (school, office, hotel).</p>
+<div class="callout warn"><p><b>Nobody has run this section.</b> There is no Tailscale on the machine where this guide was checked. The Tailscale steps are written from Tailscale's own documentation. What the relay does once <code>PUBLIC_URL</code> is an https address was run here, with a made-up address and without TLS: those blocks are real output.</p></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Mac and iPhone</div><div class="what"><h3>Tailscale on both devices, one account</h3>
+<ol><li>Install Tailscale on the Mac and on the iPhone, from <code>tailscale.com/download</code> or the App Store.</li><li>Sign both in to the same Tailscale account and turn the connection on.</li><li>On the Mac, the <code>tailscale</code> command must work in a terminal. The Tailscale app can install it from its settings; without that, call it by its full path: <code>/Applications/Tailscale.app/Contents/MacOS/Tailscale</code>.</li></ol>
+<div class="code"><div class="code-head"><span class="where">Check</span><button class="copy" type="button" data-for="c11">Copy</button></div><pre id="c11"><code>tailscale status</code></pre></div>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> It should list the Mac and the iPhone.</p>
+<p class="else"><b>Something else?</b> <code>command not found</code>: use the full path of step 3. The iPhone is not in the list: it is signed in to another Tailscale account, or its connection is off.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.2</b>browser</div><div class="what"><h3>Turn on MagicDNS and HTTPS certificates</h3>
+<ol><li>Open the Tailscale admin console, page <b>DNS</b>.</li><li>Enable <b>MagicDNS</b> if it is off.</li><li>Under <b>HTTPS Certificates</b>, click <b>Enable HTTPS</b>.</li></ol>
+<p>The second switch lets the Mac get a certificate for its name, <code>your-mac.&lt;tailnet&gt;.ts.net</code>. Certificates are listed in public logs: the name of the Mac and of your tailnet become public. The relay itself stays reachable only from your own devices.</p>
+<p class="else"><b>Something else?</b> There is no such button: your account is not an admin of the tailnet.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.3</b>Mac, terminal 3</div><div class="what"><h3>Serve the relay over https</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c12">Copy</button></div><pre id="c12"><code>tailscale serve --bg 8000
+tailscale serve status</code></pre></div>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The second command prints the address, of the form <code>https://your-mac.&lt;tailnet&gt;.ts.net</code>, and says that it forwards to <code>http://127.0.0.1:8000</code>. Write the address down.</p>
+<p><code>--bg</code> keeps it running after the terminal closes and after a restart. Both relays keep running as before: Tailscale sits in front of port 8000.</p>
+<p class="else"><b>Something else?</b> It answers that Serve is not enabled, with a link: open the link and accept. It answers that HTTPS is not enabled: step 8.2.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.4</b>Mac</div><div class="what"><h3>Tell the relay its address</h3>
+<p>Put the address in <code>.env</code>, then restart the Python relay (Ctrl+C in terminal 1, then the command of step 2.2). The Rust relay does not read this setting.</p>
+<div class="code"><div class="code-head"><span class="where">.env · one line, with your address</span><button class="copy" type="button" data-for="c13">Copy</button></div><pre id="c13"><code>PUBLIC_URL=https://your-mac.tail1234.ts.net</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Terminal 3 · with your address</span><button class="copy" type="button" data-for="c14">Copy</button></div><pre id="c14"><code>curl -s https://your-mac.tail1234.ts.net/healthz; echo
+(cd relay &amp;&amp; uv run python -m app.account invite)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>{&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}
+Invite code: SEGK4-D2XQ7
+Makes one account, once, within 24 hour(s).
+
+(a QR code)
+On the iPhone: scan the QR code with the Camera app, then open it in AskRelay.
+  askrelay://account?url=https%3A%2F%2Fyour-mac.tail1234.ts.net&amp;invite=SEGK4-D2XQ7
+On this Mac:
+  http://localhost:8000/#invite=SEGK4-D2XQ7</code></pre></div>
+<p>The invite is only a way to see the setting at work: the link for the iPhone now carries the https address. You do not need to use the code.</p>
+<p><code>PUBLIC_URL</code> is the address the relay writes into every link and QR code for a phone, and the one https address where it accepts passkeys. From now on <b>Connect an iPhone</b> (section 6) sends the phone to this address: the iPhone needs Tailscale turned on to reach the Mac, at home too.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The <code>curl</code> line over https. The invite lines were captured with <code>PUBLIC_URL=https://your-mac.tail1234.ts.net</code>, a made-up address.</p>
+<p>Then open the same <code>/healthz</code> address in Safari on the iPhone. The same line of text must appear.</p>
+<p class="else"><b>Something else?</b> <code>curl</code> cannot resolve the name or waits: Tailscale is off on the Mac, or step 8.3 did not run. Safari on the iPhone cannot open it: Tailscale is off on the iPhone.</p>
+</div></div><div class="phase"><div class="when"><b>Step 8.5</b>Safari on the Mac</div><div class="what"><h3>Make the passkey at the https address</h3>
+<ol><li>In Safari on the Mac, open <code>https://your-mac.&lt;tailnet&gt;.ts.net</code>.</li><li>Sign in with your email and password. The browser treats this address as another site than <code>localhost</code>, so it is not signed in yet.</li><li>Tab <b>Account</b>, <b>Passkeys</b>: name it, type your password, <b>Add a passkey</b> (step 5.1).</li><li>When the Mac asks where to save it, choose <b>Passwords</b> (iCloud Keychain).</li></ol>
+<p>The page says it under the form: “Save it in Passwords (iCloud Keychain) so it reaches your iPhone. A passkey saved in Chrome's own profile stays in Chrome on this Mac.” The Mac and the iPhone must use the same Apple Account, with Passwords turned on in iCloud on both.</p>
+<p>A passkey made earlier at <code>localhost</code> (section 5) does not work at this address, and this one does not work at <code>localhost</code>. An account can hold ten.</p>
+<div class="code out"><div class="code-head"><span class="where">What the relay answers when the page asks to sign in with a passkey at that address</span></div><pre><code>{&quot;challenge&quot;: &quot;7GbZ…&quot;, &quot;rp_id&quot;: &quot;your-mac.tail1234.ts.net&quot;, &quot;timeout_ms&quot;: 120000}</code></pre></div>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> Everything in this step. The block above is the relay's answer to a request that named the https address as its origin, sent with <code>curl</code>.</p>
+<p class="else"><b>Something else?</b> The form says “Passkeys are tied to one address. This page is open at https://… and this relay's PUBLIC_URL is …. To use passkeys here, set PUBLIC_URL=https://… in .env on the Mac and restart the Python relay.”: do what it says. Step 8.4 was skipped, or the Python relay was not restarted.</p>
+</div></div></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 8.6</b>iPhone</div><div class="what"><h3>Sign in on the iPhone with the passkey</h3>
+<ol><li>Tailscale is on, on the iPhone.</li><li>In AskRelay, type the https address as the relay's address: on the first screen, or under <b>Settings</b>, <b>Other relays, add a relay</b>, <b>Add a relay</b>. Example: <code>your-mac.tail1234.ts.net</code>. Tap <b>Continue</b>.</li><li>On the <b>Sign in</b> screen tap <b>Sign in with a passkey</b>.</li><li>iOS says that AskRelay wants to use the relay's address to sign in. Tap <b>Continue</b>. A browser sheet opens on the relay's page, which shows only “Sign in to continue in AskRelay”.</li><li>Tap <b>Sign in with a passkey</b> on that page, then Face ID.</li><li>The page says “You are signed in. AskRelay should open again by itself. If it does not, tap: <b>Return to AskRelay</b>”. The sheet closes and the app shows its three tabs.</li></ol>
+<figure class="shot"><img src="img/app-continue-light.png" alt="The relay&#x27;s page as the app&#x27;s sign-in sheet shows it when the browser is already signed in: Sign in to continue in AskRelay, You are signed in here as Web Tester, a button Continue in AskRelay and a link Use another account." loading="lazy" width="1100"><figcaption>If Safari on the iPhone is already signed in to the relay, the sheet shows this instead of the sign-in form: tap <b>Continue in AskRelay</b>. Captured in Chromium by the browser test; the picture is cut under the card.</figcaption></figure>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> All of it, by anyone. Two things are not known and need a real iPhone: whether the sign-in sheet keeps the part of the address after <code>#</code>, which tells the page that the app is asking, and whether the sheet closes by itself or needs the tap on <b>Return to AskRelay</b>. What ran: the page's side in Chromium, and the app's side against both relays with the page's part played by the test.</p>
+<p class="else"><b>Something else?</b> The iPhone offers no passkey: it was saved in Chrome on the Mac, or made at <code>localhost</code>, or Passwords is not syncing through iCloud on one of the two devices. Make it again as in step 8.5. “The sign-in page did not finish. Try again.” or “The sign-in took too long. Try again.”: start again from <b>Sign in with a passkey</b>; the page's link works once, within one minute. If the sheet shows the ordinary sign-in card with its tabs after you signed in, the first unknown above is the cause: sign in with the QR code (section 6), and report it.</p>
+</div></div><div class="phase"><div class="when"><b>To undo</b>Mac</div><div class="what"><h3>Go back to the address on the Wi-Fi</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c15">Copy</button></div><pre id="c15"><code>tailscale serve reset</code></pre></div>
+<p>Then empty the <code>PUBLIC_URL=</code> line in <code>.env</code> and restart the Python relay. The passkeys made at the https address stop being usable; the one made at <code>localhost</code> still works on the Mac. On the phone, add the <code>.local</code> address again (section 6 or 7).</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The command.</p>
+</div></div></div>
+</section>
+<section id="providers">
+  <h2><span class="num">9</span>Google and Apple sign-in</h2>
+<p>Both are optional. Email and password always work. Each button appears in the app only when the relay has the matching line in <code>.env</code>. The relay's web page has no Google or Apple button: these two are for the app.</p>
+<div class="callout warn"><p><b>Nobody has signed in with Google or Apple.</b> The relay's checks of their identity tokens are tested against a local stand-in with keys made at test time. No real token was ever verified, and the relay has never fetched the real key sets of Google or Apple.</p></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 9.1</b>browser, then the Mac</div><div class="what"><h3>Google: about ten minutes</h3>
+<ol><li>Open the Google Cloud console, create a project or choose one.</li><li><b>APIs &amp; Services</b> › <b>OAuth consent screen</b>: fill in the app name and your email. While the screen is in testing, add your Google address as a test user.</li><li><b>Credentials</b> › <b>Create credentials</b> › <b>OAuth client ID</b>. Application type: <b>iOS</b>. Bundle ID: <code>dev.askrelay.AskRelay</code>, or the one you chose in step 10.3.</li><li>Copy the <b>Client ID</b>. It looks like <code>123456789012-abc…xyz.apps.googleusercontent.com</code>. It is not a secret.</li></ol>
+<p>Put it in <code>.env</code>, restart the Python relay (Ctrl+C in terminal 1, then the command of step 2.2), and ask the relay what it offers:</p>
+<div class="code"><div class="code-head"><span class="where">.env · one line, with your client ID</span><button class="copy" type="button" data-for="c16">Copy</button></div><pre id="c16"><code>GOOGLE_CLIENT_ID=123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Terminal 3</span><button class="copy" type="button" data-for="c17">Copy</button></div><pre id="c17"><code>curl -s http://127.0.0.1:8000/v1/auth/config; echo</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>{&quot;providers&quot;:[&quot;email&quot;,&quot;passkey&quot;,&quot;google&quot;],&quot;google_client_id&quot;:&quot;123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com&quot;,&quot;signup&quot;:&quot;invite&quot;}</code></pre></div>
+<p><code>"google"</code> is now in the list. The block was captured with the made-up client ID shown.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The Google console steps: they are written from Google's documentation. And any sign-in with a real Google account.</p>
+<p class="else"><b>Something else?</b> The Python relay stops at once with <code>GOOGLE_CLIENT_ID must be an OAuth client id: &lt;digits&gt;-&lt;letters and digits&gt;.apps.googleusercontent.com</code>: you pasted something else, for instance the client secret or the reversed ID. Paste the Client ID.</p>
+</div></div><div class="phase"><div class="when"><b>Step 9.2</b>iPhone</div><div class="what"><h3>Google: the first sign-in makes the account</h3>
+<ol><li>On the Mac, print an invite code (step 3.1). A Google account that this relay has never seen needs one, once.</li><li>In the app, on the <b>Sign in</b> screen, choose <b>Create account</b> and type the <b>Invite code</b>.</li><li>Tap <b>Continue with Google</b>, and sign in to Google in the sheet that opens.</li><li>Later sign-ins: <b>Sign in</b>, then <b>Continue with Google</b>. No code.</li></ol>
+<p>An account made this way has no password. To add a passkey to it, set a password first with a reset code (step 4.3).</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> All of it, by anyone.</p>
+<p class="else"><b>Something else?</b> “This is the first sign-in for this account. Choose Create account, type an invite code, then continue with Google.”: step 1 and 2 were skipped. “An account with this email already exists. Sign in with its password.”: your Google address is the email of the account of section 3. The relay never joins the two by email: sign in with the password. There is no Google button: open the row <b>Why is there no Apple or Google button?</b> on the same screen. It says which line of <code>.env</code> is missing.</p>
+</div></div><div class="phase"><div class="when"><b>Step 9.3</b>Xcode, then the Mac</div><div class="what"><h3>Apple: not with a free Apple ID</h3>
+<p>Sign in with Apple is a capability that Xcode only grants to a paid Apple Developer membership. With a free Apple ID, leave <code>APPLE_BUNDLE_ID</code> empty: the app then shows no Apple button, and everything else works.</p>
+<p>With a paid membership:</p>
+<ol><li>In Xcode: the <b>AskRelay</b> target, <b>Signing &amp; Capabilities</b>, <b>+ Capability</b>, <b>Sign in with Apple</b>. Build and install again (section 10).</li><li>In <code>.env</code>: <code>APPLE_BUNDLE_ID=dev.askrelay.AskRelay</code>, or your own bundle identifier from step 10.3. Restart the Python relay.</li><li>The <code>curl</code> of step 9.1 now lists <code>"apple"</code>, and the app shows the Sign in with Apple button. The first sign-in needs an invite code, like Google.</li></ol>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> All of it, by anyone. The project has no entitlements file yet: Xcode creates it in step 1.</p>
+<p class="else"><b>Something else?</b> “Sign in with Apple could not start. An app installed with a free Apple ID cannot include Sign in with Apple. Use email, Google or the QR code.”: <code>APPLE_BUNDLE_ID</code> is set on the relay but the app was built without the capability. Empty the line and restart the Python relay.</p>
+</div></div></div>
+</section>
+<section id="build">
+  <h2><span class="num">10</span>Build and install the app with Xcode, on a free Apple ID</h2>
+<div class="callout warn"><p><b>Read this first: Xcode has never compiled this version of the app.</b> It was written on Linux, where there is no Xcode. Its logic (everything under <code>ios/AskRelay/Core</code>) compiles and passes 278 tests there, and ran against both relays. Its screens pass a type-check against hand-written copies of Apple's declarations, which is weaker than a build. So the first build on your Mac is a real test, and it may be red. Step 10.1 tells you in two minutes. Step 10.2 says what to send back, and how to use the previous app meanwhile.</p></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 10.1</b>Terminal</div><div class="what"><h3>The compile check, before anything else</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c18">Copy</button></div><pre id="c18"><code>cd ios
+xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;generic/platform=iOS Simulator&#x27; -derivedDataPath build build 2&gt;&amp;1 | grep -E &quot;error:|BUILD (SUCCEEDED|FAILED)&quot;</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>** BUILD SUCCEEDED **</code></pre></div>
+<p>It builds the app for the Simulator without signing, so it needs no Apple ID and no phone. Expect a few minutes the first time.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> By anyone, for this version. The line above is what Xcode prints for a build that works; it was not captured.</p>
+<p class="else"><b>Something else?</b> Lines with <code>error:</code> and <code>** BUILD FAILED **</code>: step 10.2. <code>xcodebuild: error: tool 'xcodebuild' requires Xcode</code>: the three commands of section 2 of the run-and-test guide.</p>
+</div></div><div class="phase"><div class="when"><b>Step 10.2</b>Terminal</div><div class="what"><h3>If the build is red: what to send back, and the previous app</h3>
+<p>A first build with no error is possible. A handful of errors is likely. Each is one line: a file, a line number, a sentence, and each is normally a one-line fix. Errors at the first build do not mean that the app is broken. The kinds that can still appear, from what the Linux check cannot see:</p>
+<ul><li>“Call to main actor-isolated …”, “… is not Sendable”, “sending … risks causing data races”: Apple's real interface marks some closures differently from its documentation. Most likely in <code>Views/AnswerView.swift</code>, <code>Platform/Camera.swift</code>, <code>Views/SignInView.swift</code>.</li><li>“The compiler is unable to type-check this expression in reasonable time”: a long chain in a screen.</li><li>“Ambiguous use of …”, “Extra argument …”, “Cannot convert value of type …”: a call that exists in more forms in the real SDK.</li><li>“… is only available in iOS 18.x or newer”. A yellow “… was deprecated” is a warning and does not stop the build.</li><li>An error in <code>Relay/RelayModeView.swift</code> only: one part of that file is compiled for the Simulator alone, and the Linux check never sees it. A build for the iPhone itself (steps 10.3 and 10.4) is not affected.</li><li>Errors in <code>AskRelayTests</code>, with Product › Test (⌘U) only. They do not stop Run (⌘R).</li></ul>
+<p>In Xcode itself the same list is in the Issue navigator (the triangle in the left column, or ⌘5): red entries stop the build, yellow ones do not. Change nothing by hand and do not click <b>Fix</b> on a suggestion: send the errors back.</p>
+<div class="code"><div class="code-head"><span class="where">Command · collect what is needed</span><button class="copy" type="button" data-for="c19">Copy</button></div><pre id="c19"><code>cd ios
+{ xcodebuild -version; git rev-parse --short HEAD
+  xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;generic/platform=iOS Simulator&#x27; -derivedDataPath build build 2&gt;&amp;1 | grep -E &quot;error:|BUILD (SUCCEEDED|FAILED)&quot; | sort -u; } &gt; ~/Desktop/askrelay-build.txt
+open -e ~/Desktop/askrelay-build.txt</code></pre></div>
+<p>Send back that file: the Xcode version, the commit, and the error lines. Nothing in it is secret.</p>
+<p><b>Meanwhile, the previous app.</b> Commit <code>5cce7cb</code> is the last version the project records as built and run in the Simulator. It knows nothing about accounts: it pairs with the token of <code>app.pair</code>, which the new relay still accepts (checked in the capture run). Three commands:</p>
+<div class="code"><div class="code-head"><span class="where">Command · from the repository root</span><button class="copy" type="button" data-for="c20">Copy</button></div><pre id="c20"><code>git worktree add ../askrelay-old-app 5cce7cb
+open ../askrelay-old-app/ios/AskRelay.xcodeproj
+(cd relay &amp;&amp; uv run python -m app.pair --name me)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see, for the first line</span></div><pre><code>Preparing worktree (detached HEAD 5cce7cb)
+HEAD is now at 5cce7cb Pin Python 3.12, say how to get the token, add the real-iPhone steps</code></pre></div>
+<ul><li>The first command puts the old code in a folder next to the repository. Your checkout does not change, and the relays keep running from it.</li><li>Install that project with steps 10.3 to 10.5 below. It opens on a screen titled <b>Pair with a relay</b>.</li><li>Scan the QR code of the third command with the iPhone's Camera app. Then follow steps 8.10 and 8.11 of the guide as it was at that commit: <code>open ../askrelay-old-app/docs/2026-12-07/run_time_testing_instructions.html</code>.</li><li>The questions asked this way belong to the user <code>me</code>, not to your account. Its practice link is the last line the third command prints.</li><li>Both apps have the same identifier: installing one replaces the other on the phone. To remove the folder later: <code>git worktree remove ../askrelay-old-app</code>.</li></ul>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The old project in Xcode. The <code>git worktree</code> lines ran here, and the old tree holds the project file.</p>
+<p class="else"><b>Something else?</b> <code>fatal: '../askrelay-old-app' already exists</code>: the folder is there from an earlier try, use it. <code>fatal: invalid reference: 5cce7cb</code>: the clone is shallow, run <code>git fetch --unshallow</code>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 10.3</b>Xcode</div><div class="what"><h3>Open the project and sign it with your Apple ID</h3>
+<ol><li>Connect the iPhone to the Mac with the cable and unlock it. When it asks whether to trust this computer, tap <b>Trust</b>.</li><li>Open the project, not the folder: <code>open ios/AskRelay.xcodeproj</code>.</li><li>In Xcode › Settings › <b>Accounts</b>, add your Apple ID if it is not listed.</li><li>In the left column, click the blue <b>AskRelay</b> project, then the target <b>AskRelay</b>, then the tab <b>Signing &amp; Capabilities</b>. Choose your <b>Team</b>: with a free Apple ID it is your name followed by “(Personal Team)”.</li><li>If Xcode answers that the bundle identifier cannot be registered, replace <code>dev.askrelay.AskRelay</code> with one of your own, for instance <code>dev.askrelay.AskRelay.yourname</code>. Write it down: section 9 needs it.</li></ol>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> By anyone, for this version. The steps are those of the run-and-test guide, step 8.9.</p>
+<p class="else"><b>Something else?</b> Xcode shows a red line under Signing: read it. “Failed to register bundle identifier” is step 5. “No account for team” is step 3.</p>
+</div></div><div class="phase"><div class="when"><b>Step 10.4</b>Xcode, iPhone</div><div class="what"><h3>Run it on the iPhone</h3>
+<ol><li>In the bar at the top of the Xcode window, click the device name next to <b>AskRelay</b> and choose your iPhone.</li><li>On the iPhone, turn on Settings › Privacy &amp; Security › <b>Developer Mode</b>. The phone restarts and asks you to confirm.</li><li>Press Run (⌘R). The first time, Xcode prepares the phone, which takes a few minutes.</li></ol>
+<p class="else"><b>Something else?</b> The iPhone is not in the list: unlock it, tap Trust, and wait a minute. <b>Developer Mode</b> is not in Settings: press Run once, the switch appears after Xcode has tried.</p>
+</div></div><div class="phase"><div class="when"><b>Step 10.5</b>iPhone</div><div class="what"><h3>Trust the developer: yourself</h3>
+<p>With a free Apple ID the app is installed but refuses to open the first time. On the iPhone: Settings › General › <b>VPN &amp; Device Management</b>, tap your Apple ID under Developer App, then <b>Trust</b>. Press Run again in Xcode.</p>
+<p>The app opens on a screen titled <b>AskRelay</b>, with the part <b>Sign in to your relay</b>. Go to section 6.</p>
+<p>Only a real iPhone can confirm what follows, and nobody has looked yet. Try each once: the camera picture comes within a second and stops when you leave the Answer tab; every button under the camera is visible at your text size; the QR code of the Mac's page opens the app, which asks “Connect to …?” the first time; at an https address the passkey sheet opens and comes back to the app signed in; VoiceOver reads the answer when it arrives.</p>
+<p class="else"><b>Something else?</b> The app opens and closes at once: look at the bottom pane of Xcode. The red lines there are what to send back. A screen behaves oddly: send the name of the screen, what you tapped, what you saw, and a screenshot.</p>
+</div></div><div class="phase"><div class="when"><b>After 7 days</b>Xcode</div><div class="what"><h3>The limit of a free Apple ID</h3>
+<p>An app signed with a free Apple ID stops opening 7 days after it was installed. Connect the iPhone, open the project, press Run. The app keeps its relay and stays signed in. The app says so itself, under <b>Settings</b>, <b>About</b>.</p>
+<p>A free Apple ID also cannot add Sign in with Apple (section 9). Nothing else on this page depends on the kind of Apple ID.</p>
+</div></div><div class="phase"><div class="when"><b>Or</b>GitHub</div><div class="what"><h3>Let a GitHub machine try the build</h3>
+<p>The repository has a workflow, <code>.github/workflows/ios.yml</code>, that builds the app for the Simulator and runs its tests on a macOS machine of GitHub. It starts only when you start it, never on a push, because macOS minutes are billed at a multiple of Linux minutes.</p>
+<div class="code"><div class="code-head"><span class="where">Command · with the GitHub CLI, or the button Run workflow on the Actions page</span><button class="copy" type="button" data-for="c21">Copy</button></div><pre id="c21"><code>gh workflow run ios.yml --ref $(git branch --show-current)
+gh run watch</code></pre></div>
+<p>GitHub offers the button, and accepts the command, once the file is on the repository's default branch. The full Xcode output is kept with the run, as a file called <code>xcodebuild-logs</code>.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> By anyone. Its first run is as much a test of the workflow as of the app.</p>
+</div></div></div>
+</section>
+<section id="use">
+  <h2><span class="num">11</span>Using the app</h2>
+<div class="callout"><p><b>Written from the app's code.</b> Nobody has seen these screens on a phone or in the Simulator. Every word in bold is a word the code puts on screen. What the relay does behind each button ran here, in the live test of section 12.</p></div>
+<div class="phases"><div class="phase"><div class="when"><b>Step 11.1</b>iPhone, tab Answer</div><div class="what"><h3>One question, with the confirmation</h3>
+<ol><li>The top line shows the relay's name, a dot and a time in milliseconds: the phone reaches the relay.</li><li>At the bottom, choose the time limit: <b>5 s</b>, <b>10 s</b>, <b>30 s</b> or <b>60 s</b>.</li><li>Point the camera at a question and tap <b>Take photo</b>. The button to its left takes a photo from the library instead, the one to its right is the light.</li><li>The photo stays on screen. Three buttons: <b>Retake</b>, <b>Send to Mac</b>, <b>Add page</b>. Nothing has left the phone yet.</li><li>Tap <b>Send to Mac</b>. A card counts the seconds (“Thinking…”), then shows the answer in large type, the time it took, and under it the review: the question, the choices with the right one marked, a short explanation.</li></ol>
+<p>The time limit starts when you tap <b>Send to Mac</b>, not when you take the photo.</p>
+<p><b>With the demo model</b> (<code>LLM_PROVIDER=fake</code>, the setting of the run-and-test guide) the answers come in turn, whatever the photo shows: <b>B</b>, <b>Au</b>, <b>C</b>, <b>Molière</b>, then B again. That is the result to expect. It proves the way from the camera to the relay and back.</p>
+<div class="code out"><div class="code-head"><span class="where">What the relay answered to five questions in a row, sent with curl as step 5.2 of the run-and-test guide does</span></div><pre><code>data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;B&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:61,&quot;late&quot;:false}
+data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;Au&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:60,&quot;late&quot;:false}
+data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;C&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:61,&quot;late&quot;:false}
+data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;Molière&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:61,&quot;late&quot;:false}
+data: {&quot;answers&quot;:[{&quot;index&quot;:1,&quot;answer&quot;:&quot;B&quot;,&quot;confidence&quot;:0.9}],&quot;ttfa_ms&quot;:60,&quot;late&quot;:false}</code></pre></div>
+<p class="else"><b>Something else?</b> The top of the screen shows a printed question about Australia and “No camera here.”: there is no camera (the Simulator). Tap <b>Take photo</b>: the app uses that demo question. A card says “Camera access is off”: tap <b>Open Settings</b> and allow the camera. “The relay doesn't answer. Check that it runs and that both devices share a network.”: section 13. The card says “Time's up. Still waiting for the answer.”: the answer will still come, marked <b>late</b>. A red card has a <b>Try again</b> button: it sends the same question, never a second one.</p>
+</div></div><div class="phase"><div class="when"><b>Step 11.2</b>iPhone, tab Answer</div><div class="what"><h3>Several pages for one question</h3>
+<ol><li>Tap <b>Take photo</b>, then <b>Add page</b>. The camera comes back, with <b>Back to the photos taken</b> and <b>Discard all</b> above the buttons.</li><li>Tap <b>Take photo</b> again. A label on the picture says “Page 2 of 4”.</li><li>Tap <b>Send to Mac</b>: the pages go as one question.</li></ol>
+<p><b>Retake</b> drops the last page only. Four pages at most: after the fourth, <b>Add page</b> is off and the line under the buttons says “A question can have 4 pages at most.”</p>
+</div></div><div class="phase"><div class="when"><b>Step 11.3</b>iPhone, tab Settings</div><div class="what"><h3>Remove the confirmation</h3>
+<p><b>Settings</b>, part <b>Capture</b>, switch <b>Confirm before sending</b>. The app explains it under the switch: “On: after each photo you choose Send to Mac, Retake or Add page. Off: each photo is sent the moment it is taken, one page per question.”</p>
+<p>With the switch off, the button on the <b>Answer</b> tab reads <b>Take photo and send</b> and the line under it says “Photos are sent as soon as they are taken.” One tap, and the time limit starts. While an answer is on its way the button waits: “Waiting for the previous answer…”.</p>
+<p>The same part holds <b>Photo size</b> (1280, 1568 or 2048 px) and <b>Haptics</b>. The part <b>Answers</b> holds the <b>Time limit</b> a question starts with, and <b>Speak answers</b>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 11.4</b>iPhone, tab History</div><div class="what"><h3>History and search</h3>
+<p>One row per session that has at least one question, newest first: its subject or the device's name, the date, and a line such as “5 questions · 5 of 5 photos answered in time · median 0.1 s”. Tap a row: each photo sent, whether it was answered in time, the review, and <b>Show the photo</b> (the first page).</p>
+<p>The field <b>Search past questions</b> searches by meaning, in French or English. A hit opens that question's review.</p>
+<p>A new session starts each time the app opens, and with <b>Start a new session</b> in <b>Settings</b>.</p>
+<p class="else"><b>Something else?</b> “No questions yet. Your sessions appear here after your first photo.”: ask one. “No match. A new question can be searched about a minute after it was answered.”: the relay indexes new questions every 30 seconds; wait and search again. “History and search need the Mac's second program (the Python relay), which is not running. Answers still work.”: start it, step 2.2. Tap <b>Try again</b>.</p>
+</div></div><div class="phase"><div class="when"><b>Step 11.5</b>iPhone, tab Settings</div><div class="what"><h3>LLM settings</h3>
+<p><b>Settings</b>, <b>LLM settings</b>. Two parts.</p>
+<ul><li><b>How to ask</b>: a <b>Subject</b> (“what the session is about, for example “Organic chemistry””), a <b>Custom instruction</b> (a sentence added to every question), and the <b>Language of the explanations</b>: Same as the question, English or French. They apply from your next question. Changing the subject starts a new session.</li><li><b>Model (read only)</b>: the <b>Provider</b> and the model that answers each time limit. The phone cannot change them. The screen says why: “The Mac chooses the model for each time limit: PROFILE_5, PROFILE_10, PROFILE_30, PROFILE_60 in .env, then restart both relays. On the phone you choose the time limit.”</li></ul>
+<p>With the demo model a note at the top says: “This relay runs the built-in demo model. It gives four canned answers in turn (B, Au, C, Molière) whatever the photo shows, so nothing on this screen changes them.” For real answers, set a provider and a key: section 9 of the run-and-test guide. That costs money, and nobody has done it yet.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> The screen. That the subject, the language and the instruction reach the relay with the next question ran in the live test.</p>
+</div></div><div class="phase"><div class="when"><b>Step 11.6</b>iPhone, tab Settings</div><div class="what"><h3>Your account, and the way out</h3>
+<p><b>Settings</b>, the row with your name and email. It opens <b>Account</b>:</p>
+<ul><li><b>Name</b> and <b>Save the name</b>; your <b>Email</b>; <b>Sign-in methods</b>.</li><li><b>Passkeys</b>: the list, read only. “Add or remove passkeys on the relay's page.” <b>Open the practice page</b> opens it in Safari, already signed in.</li><li><b>Password</b>: <b>Current password</b>, <b>New password</b>, <b>Change the password</b>. It signs every other device out.</li><li><b>Sign out</b>: this iPhone only. <b>Sign out everywhere</b>: every device of the account, this iPhone included. Each asks before it acts.</li><li><b>Delete the account</b>, with your current password: “Its sessions, questions and photos are deleted on the relay, and the relay is removed from this iPhone. This cannot be undone.”</li></ul>
+<p>After a sign-out the app shows the <b>Sign in</b> screen of that relay: come back with the password, a passkey or a new QR code.</p>
+<p><b>Open the practice page</b> is also in <b>Settings</b>, part <b>Relay</b>. The link carries your token: do not share a screenshot of Safari's address bar.</p>
+</div></div></div>
+</section>
+<section id="checks">
+  <h2><span class="num">12</span>Run the checks</h2>
+<p>Five commands. The first three are the ones to run after any change. Docker must be running. The service of section 2 can stay up: the tests start their own relays on other ports, on databases of their own.</p>
+<div class="phases"><div class="phase"><div class="when"><b>Step 12.1</b>repository root</div><div class="what"><h3>The relays</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c22">Copy</button></div><pre id="c22"><code>(cd relay-rs &amp;&amp; cargo build --release &amp;&amp; cargo test --release &amp;&amp; cargo clippy --release --all-targets -- -D warnings)
+(cd relay &amp;&amp; uv run pytest -q)</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Finished `release` profile [optimized] target(s) in 0.26s
+........................................................................ [ 26%]
+........................................................................ [ 52%]
+........................................................................ [ 79%]
+........................................................                 [100%]
+272 passed in 144.16s (0:02:24)</code></pre></div>
+<p>272 tests: 178 on the accounts, 22 on the Python relay from the inside, 30 on the contract (10 tests against three setups), 11 on the Rust relay as a process, 29 against a stand-in for Claude's API, and 2 that drive the page in a real browser.</p>
+<p>The two browser tests need Node with Playwright. Without them they are skipped, not failed, and the last line reads <code>270 passed, 2 skipped</code>. <code>uv run pytest -q -rs</code> says why:</p>
+<div class="code out"><div class="code-head"><span class="where">You should see, with -rs, on a Mac without Playwright</span></div><pre><code>SKIPPED [2] tests/test_web.py:42: Node with Playwright is not installed: node -e &quot;require(&#x27;playwright&#x27;)&quot;</code></pre></div>
+<p class="else"><b>Something else?</b> One test fails with <code>assert done["ttfa_ms"] + 300 &lt; done["total_ms"]</code> in <code>test_claude.py</code>: it measures a gap of a few hundred milliseconds and can fail on a busy machine. Run it alone: <code>(cd relay &amp;&amp; uv run pytest -q tests/test_claude.py)</code>. It passed in the run shown above. Many tests show <code>s</code>: <code>relay-rs</code> is not built, run the first line.</p>
+</div></div><div class="phase"><div class="when"><b>Step 12.2</b>repository root</div><div class="what"><h3>The app's logic, without Xcode</h3>
+<div class="code"><div class="code-head"><span class="where">Command · on the Mac</span><button class="copy" type="button" data-for="c23">Copy</button></div><pre id="c23"><code>(cd ios &amp;&amp; swift test)</code></pre></div>
+<p>It builds <code>ios/AskRelay/Core</code> alone, as a Swift package, and runs its tests. On the Mac it should end with <code>Test run with 278 tests in 27 suites passed</code>.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> On a Mac, by anyone. It ran here on Linux, in the Swift 6.2 container, with warnings counted as errors:</p>
+<div class="code"><div class="code-head"><span class="where">Command · on Linux, or on the Mac with Docker</span><button class="copy" type="button" data-for="c24">Copy</button></div><pre id="c24"><code>docker run --rm -v &quot;$PWD/ios:/work:ro&quot; -v askrelay-build-62:/build -w /work swift:6.2 \
+  swift test --scratch-path /build -Xswiftc -warnings-as-errors</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>➜ Suite LiveRelayTests skipped: &quot;set ASKRELAY_LIVE_URL (ios/Tools/live-test.sh does)&quot;
+✔ Test run with 290 tests in 28 suites passed after 1.545 seconds.</code></pre></div>
+<p>290 on Linux and 278 on the Mac are the same tests: the 12 others are the live tests of step 12.4, which exist only on Linux and do nothing here.</p>
+<p class="else"><b>Something else?</b> An error that names a file under <code>ios/AskRelay/Core</code>: send the lines back. That folder is the part that is known to work on Linux, so a failure on the Mac is news.</p>
+</div></div><div class="phase"><div class="when"><b>Step 12.3</b>repository root</div><div class="what"><h3>The app in Xcode</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c25">Copy</button></div><pre id="c25"><code>(cd ios &amp;&amp; xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build)</code></pre></div>
+<p>It should end with <code>** TEST SUCCEEDED **</code>: the tests of step 12.2, plus six on Relay mode. If the Simulator has no device called iPhone 17: <code>xcrun simctl list devices available | grep iPhone</code>, and use a name it prints.</p>
+<p class="unrun"><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run here</span> By anyone, for this version. It needs the build of step 10.1 to be green first.</p>
+</div></div><div class="phase"><div class="when"><b>Step 12.4</b>repository root · Linux, or a Mac with Docker</div><div class="what"><h3>Two more checks that ran here</h3>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c26">Copy</button></div><pre id="c26"><code>sh ios/Tools/uicheck/check.sh
+ios/Tools/live-test.sh</code></pre></div>
+<div class="code out"><div class="code-head"><span class="where">You should see, among other lines</span></div><pre><code>uicheck: OK — 39 app files and the cookbook type-check against the stand-ins (Swift version 6.2.4)
+live-test: round &#x27;rust&#x27; at http://127.0.0.1:8810
+live-test: round &#x27;rust&#x27; passed
+live-test: round &#x27;python&#x27; at http://127.0.0.1:8811
+live-test: round &#x27;python&#x27; passed
+live-test: all passed</code></pre></div>
+<ul><li><code>uicheck</code> type-checks every Swift file of the app against hand-written copies of Apple's declarations. It catches a misspelt name, a wrong argument, a missing case. <b>A pass does not mean that Xcode builds the app</b>: it sees no layout, no real SDK, nothing at run time.</li><li><code>live-test.sh</code> starts both relays on a database of their own (<code>askrelay_live</code>) and drives the app's real logic against them over real connections: first contact, an account made with an invite, questions with and without the confirmation, history and search, rename, password, sign out everywhere, reset, the QR code, the passkey sheet's app half, LLM settings, deleting the account. Twelve tests, twice: through the Rust front door, then against the Python relay alone.</li></ul>
+<p>Both need Docker and take a few minutes the first time. Neither was run on a Mac.</p>
+</div></div></div>
+</section>
+<section id="fail">
+  <h2><span class="num">13</span>When you see … do …</h2>
+<p>The sentences are the exact words of the page and of the app. The first row is the mistake this page was written for.</p>
+<div class="table-wrap"><table><thead><tr><th>You see</th><th>Why</th><th>Do</th></tr></thead><tbody><tr><td><b>Page.</b> “This is not a token. A token is 32 characters, a dot, then 64 more, and only the command above prints it. To sign in with an email and a password, use the form at the top.”</td><td>Something that is not a token was typed in the token field. <code>askrelay-secret</code> from <code>.env</code> is the photo store's password.</td><td>Nothing from <code>.env</code> goes in the page. Create your account (section 3), then sign in with your email and password (section 4).</td></tr><tr><td><b>Page.</b> “This token was not accepted. Run the command again and use the new link.”</td><td>A real token that the relay no longer accepts: <code>RELAY_SECRET</code> changed, or the user was revoked or disabled.</td><td>Sign in with your account. Or <code>(cd relay &amp;&amp; uv run python -m app.pair --name me)</code> and open the “Practice page” link it prints.</td></tr><tr><td><b>Page.</b> It opens on a sign-in card, not on Practice.</td><td>This browser is not signed in. That is how the page opens now.</td><td>Section 4. The token field is under <b>Use a token instead</b>.</td></tr><tr><td><b>Page or app.</b> “Wrong email or password.”</td><td>One of the two is wrong.</td><td>Try again. Five wrong passwords in 15 minutes lock the email, see the next row.</td></tr><tr><td><b>Page or app.</b> “Too many wrong attempts. Try again in N minute(s), or reset the password with a code from the Mac.”</td><td>Five failures in 15 minutes for this email.</td><td>Wait the minutes shown. A reset code is refused during the lock too, whatever the sentence says. To end the lock now: restart the Python relay (step 2.2).</td></tr><tr><td><b>Page or app.</b> “This invite code no longer works (a code works once, for 24 hours).”</td><td>Used, older than 24 hours, mistyped, or made for another email.</td><td><code>(cd relay &amp;&amp; uv run python -m app.account invite)</code>, step 3.1.</td></tr><tr><td><b>Page or app.</b> “This reset code no longer works…”</td><td>Used, older than 1 hour, or made for another email.</td><td><code>(cd relay &amp;&amp; uv run python -m app.account reset &lt;email&gt;</code>), step 4.3.</td></tr><tr><td><b>Page or app.</b> “This account is disabled.”</td><td>Someone ran <code>app.account disable</code>.</td><td><code>(cd relay &amp;&amp; uv run python -m app.account enable &lt;email&gt;)</code>, then sign in again.</td></tr><tr><td><b>Page.</b> “The relay's account service does not answer. Start the Python relay on the Mac, then try again.” <b>App.</b> “This relay answered, but its account service is not running.”</td><td>The Rust relay runs, the Python relay does not.</td><td>Step 2.2. Questions are still answered meanwhile; sign-in, history and the page are not.</td></tr><tr><td><b>Terminal.</b> <code>curl …/v1/auth/config</code> answers <code>{"detail":"Not Found"}</code></td><td>The Python relay on port 8001 is the one from before the update.</td><td>Stop it and start it again, step 2.2.</td></tr><tr><td><b>Page.</b> No passkey button, and “Passkeys don't work at a numeric address…” or “Passkeys need https:// or http://localhost…”</td><td>The page is open at <code>127.0.0.1</code>, or at an <code>http</code> address that is not <code>localhost</code>.</td><td>On the Mac open <code>http://localhost:8000</code>. On the iPhone: section 8.</td></tr><tr><td><b>Page.</b> “Passkeys are tied to one address. This page is open at https://… and this relay's PUBLIC_URL is ….”</td><td>The https address is not the relay's <code>PUBLIC_URL</code>.</td><td>Step 8.4: set <code>PUBLIC_URL</code> to the address the sentence names, restart the Python relay.</td></tr><tr><td><b>Page.</b> “No passkey was used: the request was cancelled, or this browser has no passkey for this address.” <b>iPhone.</b> No passkey is offered.</td><td>The passkey was made at another address (<code>localhost</code> and the https address are two), or saved in another browser, or iCloud Passwords is not syncing.</td><td>Sign in with the password and add a passkey at the address you are using, saved in Passwords (steps 5.1, 8.5).</td></tr><tr><td><b>Page.</b> “This code has expired.” <b>App.</b> “This code has expired or was already used…”</td><td>A QR code lives 2 minutes and works once. Sign out everywhere and a new password also end it.</td><td><b>New code</b> on the page, scan again.</td></tr><tr><td><b>Page.</b> “A phone cannot use this address. Set PUBLIC_URL in .env…”</td><td><code>PUBLIC_URL</code> points at <code>localhost</code>.</td><td>Empty the line or set <code>PUBLIC_URL=http://your-mac.local:8000</code>, restart the Python relay.</td></tr><tr><td><b>App.</b> “AskRelay can't reach your-mac.local yet. If iOS just asked to let AskRelay find devices on your local network, tap Allow, then Retry.”</td><td>The first request left before the permission was given, or the Mac cannot be reached.</td><td><b>Retry</b>. Then, in this order: the relay's ready line says <code>0.0.0.0:8000</code> (step 2.3); same Wi-Fi, not mobile data or a guest network; iPhone Settings › Privacy &amp; Security › Local Network › AskRelay on; Mac System Settings › Network › Firewall allows <code>relay-rs</code>; the Mac is awake.</td></tr><tr><td><b>App.</b> “The name your-mac.local was not found on this network. Try the Mac's numeric address (on the Mac: ipconfig getifaddr en0).”</td><td>The network does not carry <code>.local</code> names.</td><td>Type the numeric address in the app. To put it in the QR codes too: <code>PUBLIC_URL=http://&lt;that address&gt;:8000</code> in <code>.env</code>, restart the Python relay. The router can change the address later.</td></tr><tr><td><b>App.</b> “localhost means this iPhone itself…”</td><td><code>localhost</code> was typed on the phone.</td><td>Type the Mac's name followed by <code>.local</code>.</td></tr><tr><td><b>App.</b> “iOS only allows http:// for local names and numeric addresses. Use https:// for …”</td><td>A plain <code>http://</code> address with a name that is not local.</td><td>Use the <code>.local</code> name, a numeric address, or the https address of section 8.</td></tr><tr><td><b>App.</b> “… answered, but not as an AskRelay relay. Check the address and the port.”</td><td>Another program answers at that address.</td><td>The relay is on port 8000. An iPad in Relay mode is on port 8010.</td></tr><tr><td><b>App.</b> The phone reaches nothing on a school, office or hotel Wi-Fi.</td><td>Those networks keep devices apart.</td><td>Section 8: Tailscale on both devices.</td></tr><tr><td><b>App.</b> “You were signed out of … (the password was changed, or other devices were signed out). Sign in again.”</td><td>The token of this phone ended: a new password, a reset, or Sign out everywhere on another device.</td><td>Sign in again: QR code, password or passkey.</td></tr><tr><td><b>App.</b> No Google or Apple button on the Sign in screen.</td><td>The relay has no <code>GOOGLE_CLIENT_ID</code> or <code>APPLE_BUNDLE_ID</code>.</td><td>Open the row <b>Why is there no Apple or Google button?</b>, then section 9. Both are optional.</td></tr><tr><td><b>App.</b> “Sign in with Apple could not start. An app installed with a free Apple ID cannot include Sign in with Apple.”</td><td><code>APPLE_BUNDLE_ID</code> is set, the app has no such capability.</td><td>Empty <code>APPLE_BUNDLE_ID</code> and restart the Python relay, or step 9.3 with a paid membership.</td></tr><tr><td><b>Terminal.</b> The Python relay stops with <code>GOOGLE_CLIENT_ID must be an OAuth client id…</code></td><td>The line in <code>.env</code> is not a client ID.</td><td>Step 9.1.</td></tr><tr><td><b>App.</b> History says that the Python relay is not running.</td><td>It is not.</td><td>Step 2.2, then <b>Try again</b>.</td></tr><tr><td><b>iPhone.</b> The app no longer opens.</td><td>7 days have passed since it was installed with a free Apple ID.</td><td>Connect the phone, press Run in Xcode (section 10).</td></tr><tr><td><b>Xcode.</b> The build shows errors.</td><td>This version has never been compiled by Xcode.</td><td>Step 10.2: send the lines back, use the previous app meanwhile.</td></tr></tbody></table></div>
+</section>
+<section id="checked">
+  <h2><span class="num">14</span>What was checked, and what was not</h2>
+<p>Checked on 10 December 2026, in a Linux container: no Mac, no Xcode, no iPhone, no Tailscale. Numbers in brackets are sections and steps of this page.</p>
+<div class="table-wrap"><table><thead><tr><th>What</th><th>State</th><th>How, or why not</th></tr></thead><tbody><tr><td>Update on a database of the previous release: packages, migration 003, both relays, the two <code>curl</code> (2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>On Linux, on a database made by the code of commit <code>5cce7cb</code> with one user in it. Its token was still accepted afterwards.</td></tr><tr><td><code>app.account</code>: invite, list, reset, disable, enable; <code>app.pair</code> (3, 4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>On Linux, against a database of its own, deleted afterwards. Tokens are hidden in what this page shows.</td></tr><tr><td>Create account, sign in, wrong password, the lock, reset, the https setting, Google's client ID (3, 4, 8.4, 9.1)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>With <code>curl</code>, sending what the page sends, through the Rust front door on port 8000.</td></tr><tr><td>The page in a browser: every step of sections 3 to 6 on the Mac's side, the token mistake, French, dark and phone sizes</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>In Chromium with a simulated passkey authenticator, by <code>relay/tests/test_web.py</code>, against the Python relay and through the Rust one. The pictures on this page come from that run.</td></tr><tr><td>The relay suites (12.1)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>13 Rust unit tests, no linter warning, 272 Python tests passed.</td></tr><tr><td>The app's logic: <code>swift test</code> (12.2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>On Linux, Swift 6.2: 278 tests passed, no warning. Not on a Mac.</td></tr><tr><td>The app's logic against running relays, and the type-check of the screens (12.4)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>On Linux: 12 live tests on each of the two relay setups; 39 app files type-check.</td></tr><tr><td><code>git worktree add … 5cce7cb</code> (10.2)</td><td><span class="chip ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.7 2.7L10 3.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>run</span></td><td>On Linux. The old project was not opened in Xcode.</td></tr><tr><td>macOS tools: <code>scutil</code>, <code>open</code>, <code>caffeinate</code>, <code>ipconfig getifaddr</code></td><td><span class="chip na"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>not run</span></td><td>They do not exist on Linux.</td></tr><tr><td>The page in Safari; Touch ID, Face ID; a passkey saved in iCloud Keychain and synced to the iPhone (5, 8)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone. Only Chromium with a simulated authenticator.</td></tr><tr><td>Tailscale, the https address, a passkey used at it (8)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone. The relay's side was run with a made-up address and no TLS.</td></tr><tr><td>A real Google or Apple sign-in; the Google console steps (9)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone. The relay has only verified tokens signed by test keys.</td></tr><tr><td>The Xcode build of this version, the Simulator, <code>xcodebuild test</code>, the GitHub workflow (10, 12.3)</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone. The screens have only passed the Linux type-check.</td></tr><tr><td>A physical iPhone: install, the camera, the QR code read by the Camera app, the local-network question, the app's sign-in sheet, every screen of section 11</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone. Those steps are written from the app's code.</td></tr><tr><td>A real model</td><td><span class="chip over"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>never run</span></td><td>By anyone, in Python, Rust or Swift. Everything above answered with the demo model.</td></tr></tbody></table></div>
+</section>
+
+<footer>
+  <p>AskRelay, connect and sign in, 10 December 2026. The routes behind every button are in <code>docs/BUILD_PLAN.md</code>, section 6.5; what is verified and what is not, in its section 11. Starting the service, the timing tests and a real model: <a href="../2026-12-07/run_time_testing_instructions.html">Run and test AskRelay on a Mac</a>.</p>
+</footer>
+</div>
+<script>
+(function () {
+  function copy(value) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(value);
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement("textarea");
+      area.value = value; area.setAttribute("readonly", ""); area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      var ok = document.execCommand("copy"); document.body.removeChild(area);
+      ok ? resolve() : reject(new Error("copy failed"));
+    });
+  }
+  document.querySelectorAll(".copy").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var text = document.getElementById(button.dataset.for).textContent;
+      copy(text).then(function () { button.textContent = "Copied"; }, function () { button.textContent = "Select the text"; });
+      setTimeout(function () { button.textContent = "Copy"; }, 1800);
+    });
+  });
+})();
+</script>
+</body>
+</html>

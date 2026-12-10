@@ -10,6 +10,10 @@ iPhone (camera, one tap) ──photo──▶ relay ──▶ Claude / OpenAI / 
         └── answer first, then the review (question text, explanation, key errors)
 ```
 
+* **Start here if you have the relay running and the old app:**
+  [docs/2026-12-10/connect_and_sign_in.html](docs/2026-12-10/connect_and_sign_in.html).
+  Accounts, passkeys, the https address, building the app with Xcode, and what to do when a step
+  shows something else.
 * Design, API contract, data model and what is verified: [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md)
 * Working rules for this code base: [CLAUDE.md](CLAUDE.md)
 * `iphone-screen-llm-kit/` is the earlier screen-streaming prototype, kept as a reference.
@@ -18,6 +22,25 @@ iPhone (camera, one tap) ──photo──▶ relay ──▶ Claude / OpenAI / 
 
 Built and tested with a **fake model**, and against a local stand-in for the Claude API. Not yet
 done: a run against a real model, and a run on a physical iPhone or iPad. See BUILD_PLAN §11.
+
+**What changed on 2026-12-10.**
+
+* **The relay has accounts.** You sign in with an email and a password, or with a passkey. The
+  page at `http://localhost:8000` opens on a sign-in card. It no longer asks for a token first:
+  a token still works, under "Use a token instead". A token is the long line that `app.pair`
+  prints. It is not a password and it is not a line of `.env`.
+* **The first account needs a code printed on the Mac** (`app.account invite`, section 2 below).
+  The relay sends no email. A forgotten password is reset the same way (`app.account reset`).
+* **Passkeys work at two addresses only:** `http://localhost:8000` on the Mac itself, and one
+  https address that you set in `PUBLIC_URL`. Browsers refuse them anywhere else, and that
+  includes `http://<your-mac>.local:8000`.
+* **The iPhone app was rebuilt:** a sign-in screen, an Answer tab with a photo button and a send
+  button, History, Settings, LLM settings, Account. It was written and tested on Linux. **Xcode
+  has never compiled it.** The guide says how to check the build in one command, what to send
+  back if it is red, and how to get the previous app back (commit `5cce7cb`).
+* Updating an existing checkout: `git pull`, then start the two programs as below. `uv sync`
+  installs one new package and the Python relay adds the account tables at its next start. Old
+  tokens and old questions stay.
 
 ## 1. Run the Mac relay
 
@@ -59,22 +82,35 @@ answered by the Python program, through the front door. For Hermes, add
 `API_SERVER_ENABLED=true` and `API_SERVER_KEY=...` to `~/.hermes/.env`, restart `hermes gateway`,
 and put the same key in `LLM_API_KEY`. All settings are explained in `.env.example`.
 
-## 2. Add a user and pair a phone
+## 2. Create an account and connect a phone
+
+```bash
+cd relay && uv run python -m app.account invite
+```
+
+It prints a code that works once, for 24 hours, and a link. Open the link on the Mac, or open
+`http://localhost:8000`, choose **Create account** and type the code. Then, on the same page:
+**Account** to add a passkey, and **Connect an iPhone** for a QR code that signs the phone in
+without typing a password. The other commands: `app.account reset <email>` (a new password),
+`list`, `disable <email or name>`, `enable <email or name>`.
+
+A user without an account still works:
 
 ```bash
 cd relay && uv run python -m app.pair --name alice
 ```
 
 It prints a QR code (scan it with the iPhone Camera app, then open it in AskRelay) and the link
-to the practice page. Both carry the user's token: the practice page asks for it when it is opened
-without that link. Run it again with another name for a second person. `--revoke alice`
-invalidates Alice's token on every device.
+to the practice page. Both carry the user's token. Run it again with another name for a second
+person. `--revoke alice` invalidates Alice's token on every device.
 
 ## 3. Build the app
 
 Open `ios/AskRelay.xcodeproj` in Xcode, choose your team under Signing & Capabilities, and run it
-on an iPhone. The app keeps a list of relays: pick the Mac or an iPad in Settings. The first run on
-a real iPhone, step by step, is in section 8 of the instruction page linked under Tests.
+on an iPhone. A free Apple ID is enough; the app then stops opening after 7 days and must be
+installed again. Step by step, with the compile check to run first, in
+[section 10 of the guide](docs/2026-12-10/connect_and_sign_in.html#build). The app opens on the
+relay's address, then on a sign-in screen. It keeps a list of relays: Settings › Relay.
 
 To use an **iPad as the relay**, install the same app on it and choose "Use this device as a
 relay". Enter the model provider and key there, then scan the QR code it shows with the phone.
@@ -107,9 +143,25 @@ cd relay && uv run pytest -q
 ```
 
 Build `relay-rs` first: the Python test suite starts both relays and holds them to the same contract.
+Two of its tests drive the page in a browser and are skipped without Node and Playwright.
+
+```bash
+cd ios && swift test
+```
+
+The logic of the app, with no simulator. It needs the Swift 6.2 tools: Xcode 26 on a Mac, or the
+`swift:6.2` Docker image on anything else. On 2026-12-10 it has run on Linux only.
+`sh ios/Tools/uicheck/check.sh` type-checks the screens on Linux, and `ios/Tools/live-test.sh` runs
+the app's logic against both relays. Neither replaces a build in Xcode.
 
 Every step with the output to expect, from a fresh checkout to the load generator, is in
 [docs/2026-12-07/run_time_testing_instructions.html](docs/2026-12-07/run_time_testing_instructions.html).
+For accounts, sign-in and the rebuilt app, read
+[docs/2026-12-10/connect_and_sign_in.html](docs/2026-12-10/connect_and_sign_in.html) instead of
+its sections 5 and 8.
+
+The same build and tests can run on GitHub's Macs: `.github/workflows/ios.yml`, started by hand
+only (Actions › iOS build and tests › Run workflow). Nobody has run it.
 
 ```bash
 cd ios && xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
@@ -119,4 +171,6 @@ cd ios && xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destinat
 
 Photos go to the model provider you configure. They are stored in the local S3 store and deleted
 after `RETENTION_DAYS` (`uv run python -m app.purge`). Use plain HTTP only on a Wi-Fi you trust:
-on shared networks use Tailscale (BUILD_PLAN §8).
+a password typed at an `http://` address crosses that network readable. On shared networks use
+Tailscale (BUILD_PLAN §8, and section 8 of the guide). Passwords are stored as a salted scrypt
+hash, never as text. Deleting an account (page or app, Account) deletes its questions and photos.

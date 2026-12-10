@@ -1,0 +1,61 @@
+# Builds the iOS app for the Simulator and runs its unit tests on a GitHub macOS runner.
+#
+# It starts ONLY when a person starts it: Actions › "iOS build and tests" › Run workflow, or
+#   gh workflow run ios.yml --ref <branch>
+# Never on push or on a pull request: macOS minutes are billed at a multiple of Linux minutes, and
+# this repository does not spend them without being asked.
+#
+# Nobody has run this workflow yet (2026-12-10). Its first run is also the first time the rebuilt
+# screens meet Xcode: expect it to need a fix. The full xcodebuild output is kept as an artifact.
+name: iOS build and tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: Simulator build and unit tests
+    runs-on: macos-26          # Xcode 26: the project needs it (Swift 6, iOS 18 target)
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode and simulators on this runner
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | grep iPhone || true
+
+      - name: Build for the Simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project AskRelay.xcodeproj -scheme AskRelay \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          # The first iPhone simulator this runner has: its name changes with the Xcode version.
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+' | sed 's/ *$//')
+          echo "Testing on: $DEVICE"
+          xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay \
+            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log | grep -E "error:|✘|failed|TEST (SUCCEEDED|FAILED)|Test run with" || true
+          grep -q "TEST SUCCEEDED" test.log
+
+      - name: Keep the full logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-logs
+          path: |
+            ios/build.log
+            ios/test.log
+          if-no-files-found: ignore
