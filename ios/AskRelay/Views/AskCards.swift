@@ -137,10 +137,12 @@ struct CountdownView: View {
 
     private func ring(left: Double) -> some View {
         let seconds = Int(left.rounded(.up))
+        // Typed here, so that the chain below has nothing to infer.
+        let fraction: CGFloat = reduceMotion ? 1 : CGFloat(left / Double(max(1, deadline)))
         return HStack(spacing: 14) {
             ZStack {
                 Circle().stroke(Color(uiColor: .tertiarySystemFill), lineWidth: 7)
-                Circle().trim(from: 0, to: reduceMotion ? 1 : left / Double(max(1, deadline)))
+                Circle().trim(from: 0, to: fraction)
                     .stroke(left > 0 ? Color.accentColor : Color.red, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text("\(seconds)")

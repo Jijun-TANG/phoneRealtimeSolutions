@@ -120,7 +120,10 @@ struct SignInView: View {
     // MARK: Passkey, Apple, Google
 
     @ViewBuilder private func providerSection(_ state: SignInState) -> some View {
-        if state.offersPasskey || state.passkeyNote != nil || state.offersApple || state.offersGoogle {
+        // The passkey row belongs to Sign in only: without Apple or Google, Create account has
+        // nothing to show here, and an empty section would leave a gap.
+        let hasPasskeyRow = mode == .signIn && (state.offersPasskey || state.passkeyNote != nil)
+        if hasPasskeyRow || state.offersApple || state.offersGoogle {
             Section {
                 if mode == .signIn { passkeyRow(state) }
                 if state.offersApple { appleButton(state) }

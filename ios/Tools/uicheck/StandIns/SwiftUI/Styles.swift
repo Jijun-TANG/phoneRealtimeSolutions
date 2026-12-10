@@ -53,7 +53,8 @@ public struct BorderlessButtonStyle: PrimitiveButtonStyle {
     nonisolated public init() {}
     public func makeBody(configuration: Configuration) -> some View { EmptyView() }
 }
-extension PrimitiveButtonStyle where Self == BorderlessButtonStyle { @MainActor @preconcurrency public static var borderless: BorderlessButtonStyle { BorderlessButtonStyle() } }
+// doc: https://developer.apple.com/documentation/swiftui/primitivebuttonstyle/borderless — iOS 13.0 (`nonisolated static var`; `plain` is `@MainActor @preconcurrency`)
+extension PrimitiveButtonStyle where Self == BorderlessButtonStyle { nonisolated public static var borderless: BorderlessButtonStyle { BorderlessButtonStyle() } }
 public struct PlainButtonStyle: PrimitiveButtonStyle {
     nonisolated public init() {}
     public func makeBody(configuration: Configuration) -> some View { EmptyView() }
@@ -63,12 +64,14 @@ public struct BorderedButtonStyle: PrimitiveButtonStyle {
     nonisolated public init() {}
     public func makeBody(configuration: Configuration) -> some View { EmptyView() }
 }
-extension PrimitiveButtonStyle where Self == BorderedButtonStyle { @MainActor @preconcurrency public static var bordered: BorderedButtonStyle { BorderedButtonStyle() } }
+// doc: https://developer.apple.com/documentation/swiftui/primitivebuttonstyle/bordered — iOS 15.0 (`nonisolated static var`; `plain` is `@MainActor @preconcurrency`)
+extension PrimitiveButtonStyle where Self == BorderedButtonStyle { nonisolated public static var bordered: BorderedButtonStyle { BorderedButtonStyle() } }
 public struct BorderedProminentButtonStyle: PrimitiveButtonStyle {
     nonisolated public init() {}
     public func makeBody(configuration: Configuration) -> some View { EmptyView() }
 }
-extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle { @MainActor @preconcurrency public static var borderedProminent: BorderedProminentButtonStyle { BorderedProminentButtonStyle() } }
+// doc: https://developer.apple.com/documentation/swiftui/primitivebuttonstyle/borderedprominent — iOS 15.0 (`nonisolated static var`; `plain` is `@MainActor @preconcurrency`)
+extension PrimitiveButtonStyle where Self == BorderedProminentButtonStyle { nonisolated public static var borderedProminent: BorderedProminentButtonStyle { BorderedProminentButtonStyle() } }
 
 // MARK: Pickers
 

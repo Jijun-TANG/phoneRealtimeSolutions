@@ -120,7 +120,7 @@ struct TroubleConnecting: View {
         }
     }
 
-    private static let checks = [
+    private static let checks: [String] = [
         "The relay is running on the Mac, started with HOST=0.0.0.0.",
         "This iPhone and the Mac are on the same Wi-Fi.",
         "iOS asked to let AskRelay find devices on your local network: the answer must be Allow. "

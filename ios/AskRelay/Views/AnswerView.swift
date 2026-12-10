@@ -62,7 +62,10 @@ struct AnswerView: View {
                 cameraArea
                     .frame(height: geometry.size.height * 0.4)
                 results
+                // The buttons keep their full height and the cards, which scroll, give way: a stack
+                // otherwise shares what is left equally, and text cut to fit is how it would show.
                 controls
+                    .layoutPriority(1)
             }
         }
         .background(Color(uiColor: .systemBackground))
@@ -77,6 +80,7 @@ struct AnswerView: View {
         cameraState = state
         hasTorch = state == .ready && CameraController.hasTorch
         await model.prepare()
+        if Task.isCancelled { model.pause() }  // left while the relay was being asked: no warm-up off screen
     }
 
     private func deactivate() {
@@ -144,6 +148,7 @@ struct AnswerView: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(.regularMaterial, in: Capsule())
         .padding(10)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)  // one line over the picture, at every text size
     }
 
     /// "Page 2 of 4": which page of the question the picture is, once there is more than one.
@@ -240,6 +245,9 @@ struct AnswerView: View {
         }
         .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
         .background(.bar)
+        // Up to the first accessibility size the stacked buttons fit under the camera on the smallest
+        // iPhone; beyond it they would not, and a button cut off the screen cannot be tapped.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     /// One line above the buttons: why a button is disabled, or what the shutter does.
