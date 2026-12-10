@@ -82,6 +82,10 @@ enum SignInError: Equatable, Sendable {
     /// What a failed call becomes. `provider` names who the user was signing in with ("Google");
     /// `email` is the account a reset was for.
     init(_ error: any Error, provider: String = "Google", email: String = "", inReset: Bool = false) {
+        if let failure = error as? SignInFailure {
+            self = failure.reason
+            return
+        }
         guard let refusal = error as? RelayError else {
             self = error is URLError ? .offline : .relay("Something went wrong. Try again.")
             return

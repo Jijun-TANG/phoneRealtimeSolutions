@@ -1,0 +1,484 @@
+//  ViewContractTests.swift — every expression the screens use on Core, spelled the way a screen
+//  spells it. The screens (ios/AskRelay/Views, AskRelayApp.swift) are compiled by Xcode only; this
+//  file is compiled on Linux too, so a Core member that is renamed, moved or given another type
+//  stops compiling here first.
+//
+//  THE VIEW RULE: a screen uses a Core member only in a form this file contains. A screen that
+//  needs another form adds it here first and runs `swift test`.
+//  - a call without `await` here is synchronous on the main actor: no `await` in the view either;
+//  - a call whose result is dropped here is `@discardableResult`: a Button action can just call it;
+//  - a binding is spelled as its key path: `$model.settings.haptics` needs exactly `\.settings.haptics`;
+//  - no screen switches over a Core enum, except the root view over `model.route` and `AskCard`
+//    over `item.phase` (both below, without `default`). Everything else is a Bool, a String or `==`.
+
+import Foundation
+import Observation
+import Testing
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import AskRelay
+
+@MainActor
+struct ViewContractTests {
+    let bench = Bench()
+
+    // What SwiftUI asks of the values it is handed.
+    private func identifiable<T: Identifiable>(_: T.Type) {}  // ForEach(_:), .sheet(item:)
+    private func hashable<T: Hashable>(_: T.Type) {}  // navigationDestination(for:), NavigationLink(value:), Picker tags, ForEach(id: \.self)
+    private func equatable<T: Equatable>(_: T.Type) {}  // .onChange(of:), .task(id:), .sensoryFeedback(trigger:), .animation(value:)
+    private func bindable<T: AnyObject & Observable>(_: T.Type) {}  // @Bindable var model: AppModel, @State private var model
+
+    @Test func theConformancesSwiftUINeeds() {
+        bindable(AppModel.self)
+
+        identifiable(RelayProfile.self)
+        identifiable(AskItem.self)
+        identifiable(Question.self)
+        identifiable(SessionSummary.self)
+        identifiable(PastAsk.self)
+        identifiable(SearchHit.self)
+        identifiable(Passkey.self)
+
+        hashable(MainTab.self)  // TabView(selection:), Tab(value:)
+        hashable(SignInMode.self)  // the segmented control of the sign-in screen
+        hashable(ExplanationLanguage.self)
+        hashable(RelayProfile.self)
+        hashable(UUID.self)  // NavigationLink(value: session.id) + navigationDestination(for: UUID.self)
+        hashable(SearchHit.self)  // NavigationLink(value: hit) + navigationDestination(for: SearchHit.self)
+        hashable(Question.self)
+        hashable(Choice.self)  // ForEach(question.choices, id: \.self)
+        hashable(SessionSummary.self)
+
+        equatable(AppModel.Route.self)
+        equatable(AppModel.RelayStatus.self)
+        equatable(Notice.self)
+        equatable(SignInError.self)
+        equatable(SignInState.self)
+        equatable(PendingLink.self)
+        equatable(CaptureFlow.Phase.self)
+        equatable(AskItem.self)
+        equatable(AskItem.Phase.self)
+        equatable(HistoryState.self)
+        equatable(AppSettings.self)
+        equatable(Account.self)
+        equatable(URL?.self)  // .task(id: model.signIn?.relayURL)
+        equatable(Int.self)  // .sensoryFeedback(trigger: model.capture.shots)
+    }
+
+    /// `$model.…` in a Toggle, a Picker or a Stepper: `@Bindable` needs a writable key path of exactly this type.
+    @Test func theBindings() {
+        let _: ReferenceWritableKeyPath<AppModel, Bool> = \.settings.confirmBeforeSending
+        let _: ReferenceWritableKeyPath<AppModel, Bool> = \.settings.haptics
+        let _: ReferenceWritableKeyPath<AppModel, Bool> = \.settings.speakAnswers
+        let _: ReferenceWritableKeyPath<AppModel, Int> = \.settings.deadline
+        let _: ReferenceWritableKeyPath<AppModel, Int> = \.settings.maxLongEdge
+        let _: ReferenceWritableKeyPath<AppModel, ExplanationLanguage> = \.settings.explanationLanguage
+        // The subject and the instruction are NOT bindings: a text field would commit at every key.
+        // They are read, edited in a view-local draft, and committed with setSubject / setInstruction.
+        let _: KeyPath<AppModel, String> = \.settings.subject
+        let _: KeyPath<AppModel, String> = \.settings.instruction
+        let sizes: [Int] = AppSettings.photoSizes
+        let languages: [ExplanationLanguage] = ExplanationLanguage.allCases
+        let labels: [String] = languages.map(\.label)
+        let limits: [Int] = [AppSettings.subjectLimit, AppSettings.instructionLimit]
+        #expect(sizes.count == 3 && labels.first == "Same as the question" && limits == [200, 500])
+    }
+
+    // MARK: AskRelayApp.swift — the root view
+
+    @Test func theRootView() {
+        // @State private var model = AppModel(environment: .live())   (`live()` is in Platform/)
+        let environment = AppEnvironment(transport: bench.transport, secrets: bench.secrets, defaults: bench.defaults,
+                                         deviceLabel: "iPhone", speak: { _ in })
+        let model = AppModel(environment: environment)
+
+        // The one switch over a Core enum that a screen may write. No `default`.
+        let screen: String
+        switch model.route {
+        case .relayMode: screen = "RelayModeView(model: model)"
+        case .signIn: screen = "SignInView(model: model)"
+        case .tabs: screen = "MainTabs(model: model)"
+        case .welcome: screen = "WelcomeView(model: model)"
+        }
+        #expect(screen.hasPrefix("WelcomeView"))
+
+        // .onOpenURL { model.handle(link: $0) }
+        let url = URL(string: "askrelay://pair?url=http%3A%2F%2Fmac.local%3A8000&token=0123456789abcdef0123456789abcdef&name=Studio")!
+        model.handle(link: url)
+
+        // The question for a link to an unknown relay: .alert(…, isPresented:, presenting: model.pendingLink).
+        let asking: Bool = model.pendingLink != nil
+        if let pending = model.pendingLink {
+            let title: String = pending.question
+            let host: String = pending.host
+            #expect(title.contains(host) && asking)
+        }
+        model.dismissPendingLink()  // Cancel
+        model.handle(link: url)
+        model.confirmPendingLink()  // Continue
+        model.pause()
+
+        // The banner. No switch over Notice: its words come from `text`.
+        if let notice = model.notice {
+            let text: String = notice.text
+            let help: String? = notice.help  // the second paragraph: "Test: open … in Safari"
+            let testInSafari: URL? = notice.testURL  // Link("Test in Safari", destination:)
+            let openSettings: Bool = notice.offersSettings  // UIApplication.openSettingsURLString
+            _ = (text, help, testInSafari, openSettings)
+        }
+        let retry: Bool = model.canRetryContact
+        let connecting: Bool = model.isConnecting  // a spinner next to Continue
+        model.retryContact()  // Retry
+        model.dismissNotice()  // the banner's close button
+        _ = (retry, connecting)
+
+        // .onChange(of: scenePhase) { _, phase in if phase == .active { model.sceneBecameActive() } }
+        model.sceneBecameActive()
+
+        // .animation(.default, value: model.notice) / .onChange(of: model.route)
+        let _: Notice? = model.notice
+        let _: AppModel.Route = model.route
+    }
+
+    // MARK: WelcomeView
+
+    @Test func theWelcomeScreen() {
+        let model = bench.model()
+        let address = "my-mac.local"
+        model.connect(to: address)  // Continue
+        let _: Bool = model.isConnecting
+        model.role = .relay  // "Use this device as a relay"
+        model.role = .scanner
+        model.cancelSignIn()  // Cancel, while the relay has not answered yet
+    }
+
+    // MARK: SignInView
+
+    @Test func theSignInScreen() async {
+        let model = bench.model()
+        model.signIn = SignInState(relayURL: Bench.mac, name: "Studio", kind: "mac")
+
+        // .task(id: model.signIn?.relayURL) { await model.signInAppeared().value }
+        let _: URL? = model.signIn?.relayURL
+        await model.signInAppeared().value
+
+        if let state = model.signIn {
+            let _: String = state.name
+            let _: String = state.host
+            let _: String = state.kind
+            let _: Bool = state.isLoading  // the relay is being asked what it offers
+            let _: Bool = state.isBusy  // a sign-in is on its way: disable the buttons
+            let _: Bool = state.pairingOnly
+            let _: String? = state.pairingNote
+            let _: Bool = state.isPlainHTTP
+            let _: String? = state.httpWarning
+            let _: Bool = state.offersEmail
+            let _: Bool = state.offersPasskey
+            let _: String? = state.passkeyNote
+            let _: Bool = state.offersApple
+            let _: Bool = state.offersGoogle
+            let _: String? = state.missingProvidersNote  // under "Why is there no Apple or Google button?"
+            let _: String? = state.error?.text
+            // What a link filled in: copied once into the screen's own @State fields.
+            let _: SignInMode = state.mode
+            let _: String = state.email
+            let _: String = state.inviteCode
+            let _: String = state.resetCode
+        }
+        // .onChange(of: model.signIn?.mode) { _, mode in … }
+        let _: SignInMode? = model.signIn?.mode
+        let modes: [SignInMode] = [.signIn, .createAccount, .resetPassword]
+        #expect(modes == SignInMode.allCases)
+        // "Retry" when the relay could not be asked: the same call as the task.
+        model.signInAppeared()
+
+        let name = "Ada", email = "ada@example.com", password = "correct horse", code = "ABCDE-12345"
+        model.signInWithEmail(email, password: password)
+        model.signUp(name: name, email: email, password: password, inviteCode: code)
+        model.resetPassword(email: email, code: code, newPassword: password)
+
+        // SignInWithAppleButton: request.nonce = model.signIn?.challenge?.hash ; .disabled(model.signIn?.challenge == nil)
+        let _: String? = model.signIn?.challenge?.hash
+        let _: Bool = model.signIn?.challenge == nil
+        model.signInWithApple(identityToken: "token", name: name)
+        model.signInWithApple(identityToken: "token", name: name, inviteCode: code)  // from Create account
+        model.appleSignInFailed(canceled: false)
+        model.appleSignInFailed(canceled: true)
+
+        // The web sign-in sheet: the closure wraps webAuthenticationSession.authenticate(using:callback:…)
+        // and throws CancellationError when the user closes the sheet.
+        model.signInWithGoogle { url, scheme in
+            _ = (url as URL, scheme as String)
+            throw CancellationError()
+        }
+        model.signInWithGoogle(inviteCode: code) { _, _ in throw CancellationError() }  // from Create account
+        model.signInWithPasskey { _, _ in throw CancellationError() }
+
+        // "Use another relay": the saved relays (see theRelaysScreen), and leaving this sign-in.
+        model.cancelSignIn()
+    }
+
+    // MARK: MainTabs
+
+    @Test func theTabs() {
+        // @State private var tab: MainTab = .answer ; Tab("Answer", systemImage: …, value: MainTab.answer) { … }
+        var tab: MainTab = .answer
+        tab = .history
+        tab = .settings
+        let isActive: Bool = tab == .answer
+        #expect(!isActive)
+    }
+
+    // MARK: AnswerView
+
+    @Test func answerMode() async {
+        let (model, _) = bench.signedIn()
+
+        // .task(id: isActive) { … await model.prepare() }  /  deactivate() { model.pause() }
+        await model.prepare()
+        model.pause()
+
+        // The top bar.
+        if let relay = model.activeRelay {
+            let _: String = relay.name
+            let _: Bool = relay.kind == "mac"
+        }
+        let _: Bool = model.status.isOnline
+        let _: Bool = model.status == .offline
+        let _: String = model.status.text
+        let _: String = model.status.label  // accessibilityLabel of the status dot
+
+        // The deadline picker: Picker(selection: $model.settings.deadline) { ForEach(model.deadlines, id: \.self) … }
+        let _: [Int] = model.deadlines
+        let _: Int = model.settings.deadline
+
+        // The controls. `==` on the phase, never a switch.
+        let _: Bool = model.capture.phase == .aiming
+        let _: Bool = model.capture.phase == .capturing
+        let _: Bool = model.capture.phase == .reviewing
+        let _: [Data] = model.capture.pages
+        let _: Data? = model.capture.pages.last  // the photo the review shows
+        let _: Int = model.capture.pages.count  // "Page 2 of 4"
+        let _: Int = CaptureFlow.maxPages
+        let _: Bool = model.capture.canAddPage
+        let _: Int = model.capture.shots  // .sensoryFeedback(trigger: model.capture.shots)
+        let _: Bool = model.settings.haptics
+        let _: Bool = model.settings.confirmBeforeSending  // off: "Take photo and send"
+        let _: Int = model.settings.maxLongEdge  // the long edge of the JPEG the view makes
+        let _: Bool = model.isAsking  // "Waiting for the previous answer…"
+        let _: String = model.sendLabel  // "Send to Mac"
+
+        // The shutter, and a photo picked from the library: the same three calls.
+        if model.shutter() {
+            let jpeg: Data? = Data("jpeg".utf8)
+            if let jpeg {
+                model.photoTaken(jpeg)
+            } else {
+                model.photoFailed()  // the camera had no picture yet
+                model.photoFailed(.unreadablePhoto)  // a library photo that could not be read
+            }
+        }
+        model.addPage()
+        model.reviewPages()  // back to the pages already taken
+        model.retakePage()
+        model.discardPages()
+        model.sendPages()
+
+        // The cards.
+        for item in model.asks {
+            let _: UUID = item.id
+            model.retry(item.id)  // AskCard(item: item) { model.retry(item.id) }
+        }
+        let _: Bool = model.asks.isEmpty
+        if let notice = model.notice { let _: String = notice.text }
+    }
+
+    /// `AskCard`, `QuestionReview` and `CountdownView` move to Views/AskCards.swift unchanged: what
+    /// they read from an ask and a question, as they read it at git HEAD.
+    @Test func theAnswerCards() {
+        let question = Question(id: UUID(), index: 1, kind: "mcq", lang: "fr", questionText: "Capitale de l'Australie ?",
+                                choices: [Choice(label: "B", text: "Canberra", keyError: "")], answer: "B", answerText: "Canberra",
+                                accepted: [], explanation: "Depuis 1913.", confidence: 0.9)
+        var item = AskItem(id: UUID(), startedAt: Date(), deadline: 10, jpegs: [Data()], prepMs: 3)
+        item.answers = [QuickAnswer(index: 1, answer: "B", confidence: 0.9)]
+        item.questions = [question]
+
+        // AskCard's own switch, verbatim: every phase, no `default`.
+        switch item.phase {
+        case .waiting:
+            let _: Date = item.startedAt  // CountdownView(startedAt: item.startedAt, deadline: item.deadline)
+            let _: Int = item.deadline
+        case .failed(let message):
+            let _: String = message
+            let _: Bool = !item.jpegs.isEmpty  // "Try again"
+        case .answered, .done:
+            break
+        }
+        let _: Bool = item.phase == .answered
+        let _: Bool = item.phase == .done || item.phase == .answered
+        let _: [Question] = item.questions  // ForEach(item.questions) { QuestionReview(question: $0) }
+        let _: [String] = item.issues  // ForEach(item.issues, id: \.self)
+        let _: String = item.answers.map(\.answer).joined(separator: " · ")
+        let _: Int? = item.clientMs
+        let _: Int? = item.ttfaMs
+        let _: Bool = item.late
+        let _: Bool = item.timedOut
+        let _: String = item.model.map { " · \($0)" } ?? ""
+
+        // QuestionReview
+        let _: String = question.questionText
+        let _: Bool = question.kind == "mcq"
+        for choice in question.choices {
+            let _: Bool = choice.label == question.answer
+            let _: String = choice.text
+            let _: Bool = choice.keyError.isEmpty
+        }
+        let _: Bool = question.answerText.isEmpty
+        let _: Bool = question.explanation.isEmpty
+        let _: Bool = question.confidence < 0.6
+    }
+
+    // MARK: HistoryView, SessionDetailView
+
+    @Test func theHistoryScreens() async {
+        let (model, _) = bench.signedIn()
+
+        // .task { model.reloadHistory() }  ;  .refreshable { await model.reloadHistory().value }
+        model.reloadHistory()
+        await model.reloadHistory().value
+
+        let _: Bool = model.history.isLoading  // a spinner in place of the list
+        let _: String? = model.history.message  // nothing yet, or why it failed; then a Retry button
+        let _: Bool = model.history.failure != nil
+        let _: Bool = model.history.currentSessionOnly  // the iPad relay: `current` instead of `sessions`
+        for ask in model.history.current?.asks ?? [] { let _: UUID = ask.id }
+
+        for session in model.history.sessions {
+            let _: UUID = session.id  // NavigationLink(value: session.id)
+            let _: Date = session.startedAt.date
+            let _: String = session.subject ?? session.deviceLabel
+            let _: Int = session.questions
+            let _: Int = session.insideDeadline
+            let _: Int = session.asks
+            let _: Double? = session.p50TtfaMs  // the median time, in milliseconds
+        }
+
+        // .searchable(text: $query) + .task(id: query) { …; model.search(query) }
+        let query = "capitale"
+        model.search(query)
+        let _: Bool = model.history.isSearching
+        let _: String = model.history.query
+        let _: String? = model.history.searchMessage  // no match, or why it failed
+        for hit in model.history.hits {
+            let _: UUID = hit.id
+            let _: String = hit.questionText
+            let _: String = hit.answer
+            let _: Date = hit.createdAt.date
+            let _: Question = hit.review  // QuestionReview(question: hit.review): a hit opens a review, not a session
+            let _: Data? = await model.photo(for: hit.id)
+        }
+
+        // SessionDetailView(model: model, sessionID: id): .task { model.loadSession(id) }
+        let id = UUID()
+        model.loadSession(id)
+        await model.loadSession(id).value
+        if let detail = model.history.details[id] {
+            let _: String? = detail.session.subject
+            let _: String? = detail.session.deviceLabel
+            let _: Date? = detail.session.startedAt?.date
+            for ask in detail.asks {  // ForEach(detail.asks)
+                let _: String = ask.status
+                let _: Double? = ask.deadlineS
+                let _: Int? = ask.ttfaMs
+                let _: String? = ask.model
+                let _: [String] = ask.issues
+                let _: Date? = ask.createdAt?.date
+                for question in ask.questions ?? [] {  // QuestionReview(question: question)
+                    // The photo on demand (the first page of the ask): Data → UIImage(data:) → Image(uiImage:).
+                    let _: Data? = await model.photo(for: question.id)
+                }
+            }
+        } else if let failure = model.history.detailFailures[id] {
+            let _: String = failure.text  // then Retry: model.loadSession(id)
+        }
+    }
+
+    // MARK: SettingsView, AccountView, RelaysView, LLMSettingsView
+
+    @Test func theAccountScreen() async {
+        let (model, _) = bench.signedIn()
+
+        // .task { model.refreshAccount() }
+        model.refreshAccount()
+        await model.refreshAccount().value
+        if let account = model.account {
+            let _: String = account.name
+            let _: String? = account.email
+            let _: [String] = account.methods  // "password", "passkey", "apple", "google"
+            let _: Bool = account.hasPassword  // deleting such an account asks for the password
+            let _: Date = account.createdAt.date
+            for passkey in account.passkeys {  // ForEach(account.passkeys): read only
+                let _: String = passkey.name
+                let _: Date = passkey.createdAt.date
+                let _: Date? = passkey.lastUsedAt?.date
+            }
+        }
+        // Passkeys are added and removed on the relay's page: Link("Open the practice page", destination: url).
+        if let url = model.practicePageURL { let _: URL = url }
+
+        // A form in a sheet: after the task, `model.notice == nil` means it went through.
+        await model.rename(to: "Ada").value
+        let done: Bool = model.notice == nil
+        _ = done
+        model.rename(to: "Ada")
+        model.changePassword(current: "old password", new: "new password")
+        model.signOutEverywhere()
+        model.deleteAccount(currentPassword: "password")
+        model.deleteAccount()  // an account without a password
+        model.signOut()  // synchronous: this iPhone only
+    }
+
+    @Test func theRelaysScreen() {
+        let (model, _) = bench.signedIn()
+        let _: String? = model.activeRelay?.name
+        let _: String? = model.activeRelay?.baseURL.absoluteString  // also in About
+        let _: String = model.status.text
+        for relay in model.relays {  // ForEach(model.relays)
+            let _: Bool = relay.id == model.activeRelay?.id
+            let _: Bool = model.hasToken(relay)  // "signed in" / "signed out"
+            let _: String = relay.baseURL.absoluteString
+        }
+        if let relay = model.relays.first {
+            model.select(relay)
+            model.pause()
+            model.remove(relay)  // swipe to delete
+        }
+        model.connect(to: "192.168.1.20")  // "Add a relay"
+        model.newSession()  // "Start a new session"
+        model.pause()
+        model.role = .relay  // "Use this device as a relay"
+    }
+
+    @Test func theLLMSettingsScreen() {
+        let (model, _) = bench.signedIn()
+        let _: String? = model.llmNote  // the banner: the demo model, or an iPad relay
+        let _: Bool = model.isDemoModel
+        let _: Bool = model.usesSubjectAndInstruction  // .disabled(!model.usesSubjectAndInstruction)
+
+        // @State drafts, filled from the model once, committed from .onSubmit and .onDisappear.
+        var subject: String = model.settings.subject
+        var instruction: String = model.settings.instruction
+        subject += " "
+        instruction += " "
+        model.setSubject(subject)
+        model.setInstruction(instruction)
+
+        // Read only: the provider, and one row per time limit.
+        let _: String? = model.provider
+        for seconds in model.deadlines {  // ForEach(model.deadlines, id: \.self)
+            let _: String = model.profiles[String(seconds)] ?? ""
+        }
+        let _: Bool = model.profiles.isEmpty
+    }
+}

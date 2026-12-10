@@ -1,13 +1,14 @@
-//  WireTests.swift — the wire types as Relay mode builds them. ios/AskRelay/Relay is compiled by
-//  Xcode only, so its expressions are spelled here the way RelayCore.swift, LLMClient.swift and
-//  RelayModeTests.swift spell them: a change to Wire.swift that would break Relay mode stops
-//  compiling here first.
+//  RelayModeContractTests.swift — what Relay mode needs from Core, spelled the way it spells it.
+//  ios/AskRelay/Relay is compiled by Xcode only, so the expressions of RelayCore.swift,
+//  LLMClient.swift, RelayModeView.swift and RelayModeTests.swift are repeated here verbatim: a
+//  change to Core that would break Relay mode stops compiling here first.
 
 import Foundation
+import Observation
 import Testing
 @testable import AskRelay
 
-struct WireTests {
+struct RelayModeContractTests {
     @Test func relayModeStillBuildsEveryWireValueTheSameWay() throws {
         let askID = UUID(), session = UUID(), deadline = 10, totalMs = 5200
         let ttfaMs: Int? = 2900
@@ -60,5 +61,19 @@ struct WireTests {
         // RelayModeTests.swift
         let body = multipartBody(boundary: "B", images: [Data([0xFF, 0xD8]), Data([0xFF, 0xD8])], fields: ["deadline_s": "30"])
         #expect(String(decoding: body, as: UTF8.self).hasPrefix("--B\r\nContent-Disposition: form-data; name=\"deadline_s\"\r\n\r\n30\r\n"))
+    }
+
+    /// RelayModeView.swift: `@Bindable var model: AppModel`, and its last button, `model.role = .scanner`.
+    @MainActor @Test func relayModeViewStillBindsTheModelAndLeavesRelayMode() {
+        func bindable<Model: AnyObject & Observable>(_: Model.Type) {}
+        bindable(AppModel.self)
+
+        let scratch = ScratchDefaults()
+        let model = AppModel(environment: AppEnvironment(transport: FakeTransport(), secrets: MemorySecrets(), defaults: scratch.defaults,
+                                                         deviceLabel: "iPad", speak: { _ in }))
+        model.role = .relay
+        #expect(model.route == .relayMode && StoredState.role(in: scratch.defaults) == .relay)
+        model.role = .scanner
+        #expect(model.route == .welcome && scratch.defaults.string(forKey: "role") == "scanner")
     }
 }
