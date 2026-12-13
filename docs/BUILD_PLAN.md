@@ -7,7 +7,7 @@ a practice web page lets users train on past questions.
 
 | | |
 |---|---|
-| Status | Plan v2.2. Built on 2026-11-19. On 2026-12-07 the ask path moved to a Rust relay in front of the Python one ([BUILD_PLAN_RUST.md](BUILD_PLAN_RUST.md)). On 2026-12-10 the relay got accounts, passkeys and a sign-in page, and the app was rebuilt on a core that is tested on Linux (§3, §6.5). **The rebuilt app has never been compiled by Xcode.** §11 says what is verified and what is not. |
+| Status | Plan v2.2. Built on 2026-11-19. On 2026-12-07 the ask path moved to a Rust relay in front of the Python one ([BUILD_PLAN_RUST.md](BUILD_PLAN_RUST.md)). On 2026-12-10 the relay got accounts, passkeys and a sign-in page, and the app was rebuilt on a core that is tested on Linux (§3, §6.5). On 2026-12-13 the Answer tab got one row of four equal buttons and the app turns with the phone (§3.3). §11 says what is verified and what is not. |
 | Supersedes | Plan v1.0 (2026-11-17) and `iphone-screen-llm-kit/` (screen-streaming prototype, only as a reference) |
 | Owner roles | iOS developer · AI engineer · AI architect |
 
@@ -173,7 +173,8 @@ phoneRealtimeSolutions/
 │   ├── BUILD_PLAN.md             ← this file
 │   ├── BUILD_PLAN_RUST.md, BUILD_PLAN_MULTIPROCESS.md
 │   ├── 2026-12-07/run_time_testing_instructions.html   ← every program, in the order you start it
-│   └── 2026-12-10/connect_and_sign_in.html + img/      ← accounts, passkeys, the iPhone, Xcode on a free Apple ID
+│   ├── 2026-12-10/connect_and_sign_in.html + img/      ← accounts, passkeys, the iPhone, Xcode on a free Apple ID
+│   └── 2026-12-13/how_it_works.html                    ← for developers: modules, flows, latency, a reader for the relay's log
 ├── .github/workflows/ios.yml     ← Xcode build + unit tests on a macOS runner. Started by hand only.
 ├── iphone-screen-llm-kit/        ← previous prototype: reference only, never edited
 ├── docker-compose.yml            ← Postgres 17 + pgvector, RustFS (S3)
@@ -213,6 +214,7 @@ phoneRealtimeSolutions/
 │       ├── auth.rs, config.rs    ← signed tokens (cached row, re-read rule); environment and deadline profiles
 │       ├── store.rs, s3.rs       ← every SQL statement; photo upload signed by hand
 │       ├── llm.rs                ← answer scanner, Claude over the Messages API, the fake model
+│       ├── timing.rs             ← stopwatch with named stages, one per ask (§4.6)
 │       └── bin/burst.rs          ← load generator: burst, retry, dbhop
 ├── .claude/launch.json           ← starts both relays from the Claude Code preview: `relay` (8000), `relay-python` (8001)
 └── ios/
@@ -242,6 +244,7 @@ phoneRealtimeSolutions/
     ├── AskRelayTests/
     │   ├── Core/                 ← Swift Testing, run by `swift test` and by Xcode: 278 tests in 27 suites, plus
     │   │                           LiveRelayTests.swift: 12 tests, Linux only, skipped unless relays are really up
+    │   ├── CameraTests.swift     ← a camera frame becomes an upright photo, cut like the preview, however the phone is held. Xcode only.
     │   └── RelayModeTests.swift  ← Relay mode: HTTP parser, scanner, profiles, Claude request. Xcode only.
     └── Tools/
         ├── uicheck/              ← type-checks Platform/, Views/ and Relay/ on Linux against hand-written stand-ins for Apple's frameworks
@@ -260,11 +263,11 @@ diffing, motion gating, SKIP handling, WebSocket.
 
 | Item | Choice |
 |---|---|
-| Devices | Universal: iPhone and iPad. Deployment target iOS 18.0. |
+| Devices | Universal: iPhone and iPad, upright and on their side. Deployment target iOS 18.0. |
 | Toolchain | Xcode 26 or later, Swift 6 language mode, strict concurrency |
 | UI and state | SwiftUI, Observation (`@Observable`), one `@MainActor` `AppModel` in `Core/`, which imports Foundation only (§3.3) |
 | Networking | `URLSession` async/await and `bytes(for:)` for SSE, behind the `HTTPTransport` protocol. No third-party packages. |
-| Capture | `AVCaptureSession` + `AVCaptureVideoDataOutput` (newest frame on tap). `PhotosPicker` for a photo from the library: it follows the same path as a photo taken. A built-in demo question when there is no camera (simulator). |
+| Capture | `AVCaptureSession` + `AVCaptureVideoDataOutput` (newest frame on tap). Frames stay as the sensor delivers them: the preview, and the one frame taken, are turned upright for the way the screen is held (`cameraTurn`). The preview watches the scene's `effectiveGeometry`, not the layout: a flip from one landscape to the other changes no size. `PhotosPicker` for a photo from the library: it follows the same path as a photo taken. A built-in demo question when there is no camera (simulator). |
 | Sign-in | Email and password over the relay's API. `ASWebAuthenticationSession` (through SwiftUI's `webAuthenticationSession`) for Google and for the relay's passkey page. `AuthenticationServices` for Sign in with Apple. |
 | Embedded relay | Network.framework `NWListener` (Relay mode) |
 | Speech | `AVSpeechSynthesizer` through the reused `Speaker` |
@@ -279,6 +282,9 @@ diffing, motion gating, SKIP handling, WebSocket.
 | `NSBonjourServices` | `_askrelay._tcp` | Relay mode advertises itself, which also triggers the local-network prompt |
 | `NSAppTransportSecurity` → `NSAllowsLocalNetworking` | `YES` | plain HTTP to `*.local` names and LAN addresses. Not needed with Tailscale HTTPS. |
 | `CFBundleURLTypes` | scheme `askrelay` | the links of §6.5: pairing, the page's QR code, invite and reset codes |
+
+The orientations are build settings of the app target, not lines of `Info.plist`: the iPhone turns to
+portrait and both landscapes, the iPad to all four.
 
 Plain http is allowed for local names and addresses only: the app says so when another address is
 typed with `http://`. `PrivacyInfo.xcprivacy` declares no tracking, no collected data and one
@@ -313,9 +319,9 @@ welcome ──an address typed, or a link opened──▶ signIn ──signed in
 |---|---|---|
 | Welcome | `WelcomeView` | No relay yet: the relay's address and **Continue**, the three steps of the QR code, **Use this device as a relay**. |
 | Sign in | `SignInView` | One relay: **Sign in** or **Create account** (invite code, name, email, password), **Forgot password?**, **Sign in with a passkey** (https only), Sign in with Apple and **Continue with Google** when the relay offers them, the http warning, **Use another relay**. |
-| Answer | `AnswerView`, `AskCards` | The camera, the time limit (5 / 10 / 30 / 60 s), the capture flow below, the cards. |
+| Answer | `AnswerView`, `AskCards` | The camera, the cards, and one row of four buttons of one size (56 pt): photo library, photo, check mark (send), light. None ever moves; one that has nothing to do now is grey. **Retake** / **Add page** appear above the row with a photo on screen. Upright, the camera is above the cards; on its side, it is to their left. |
 | History | `HistoryView`, `SessionDetailView` | Sessions that have questions, a session's asks with their reviews and photo (first page), search by meaning. |
-| Settings | `SettingsView` | Account, Relay (status, other relays, **Start a new session**, **Open the practice page**), Capture (**Confirm before sending**, photo size, haptics), Answers (time limit, speak answers), LLM settings, Relay mode, About. |
+| Settings | `SettingsView` | Account, Relay (status, other relays, **Start a new session**, **Open the practice page**), Capture (**Confirm before sending**, photo size, haptics), Answers (the time limit, 5 / 10 / 30 / 60 s: the only place to change it; speak answers), LLM settings, Relay mode, About. |
 | LLM settings | `LLMSettingsView` | Subject, custom instruction, language of the explanations; the provider and the model of each time limit, read only: the Mac chooses them (`PROFILE_*`). |
 | Account | `AccountView` | Name, email, sign-in methods, passkeys (read only: they are added and removed on the relay's page), change the password, **Sign out**, **Sign out everywhere**, **Delete the account**. |
 | Relays | `RelaysView` | Saved relays, add one by address, remove one. |
@@ -328,15 +334,15 @@ first: "Connect to <host>? Only continue if this is your own relay."
 
 ```
 confirmation on (default)
-  aiming ──Take photo──▶ capturing ──the photo──▶ reviewing ──Send to Mac──▶ the ask ──▶ aiming
-                                                     ├── Retake ───▶ aiming   (the last page is dropped)
-                                                     └── Add page ─▶ aiming   (pages kept, 4 at most)
+  aiming ──photo button──▶ capturing ──the photo──▶ reviewing ──check mark──▶ the ask ──▶ aiming
+                                                       ├── Retake ───▶ aiming   (the last page is dropped)
+                                                       └── Add page ─▶ aiming   (pages kept, 4 at most)
 confirmation off
-  aiming ──Take photo and send──▶ capturing ──the photo──▶ the ask ──▶ aiming
+  aiming ──photo button──▶ capturing ──the photo──▶ the ask ──▶ aiming      (the check mark stays grey)
 ```
 
-* The deadline clock starts at **Send** with the confirmation on, and at the shutter tap with it
-  off. One request at a time: while an answer is on its way, Send (or the shutter) waits.
+* The deadline clock starts at the check mark with the confirmation on, and at the shutter tap with it
+  off. One request at a time: while an answer is on its way, the check mark (or the photo button) waits.
 * **While waiting:** a countdown ring. Past the limit: "Time's up. Still waiting for the answer."
 * **Answer card:** the answer in very large type (the choice letter, or the word to fill in),
   the time from the tap, and a breakdown line: `Model 2.9 s · everything else 0.3 s · <model>`.
@@ -356,18 +362,19 @@ confirmation off
 * A session is opened when the Answer tab appears, once per launch and per relay. "Start a new
   session" in Settings, and a new subject, open another.
 
-Deferred, and said so: an app icon, French text in the app, landscape and iPad layouts.
+Deferred, and said so: an app icon, French text in the app, a layout made for the iPad (it uses the
+iPhone's two).
 
 ### 3.4 Latency rules on the phone
 
 | Rule | How |
 |---|---|
-| No capture delay | The newest video frame is kept in memory. On tap it is scaled to the chosen long edge and JPEG-encoded off the main thread (target: under 50 ms). |
+| No capture delay | The newest video frame is kept in memory. On tap it is turned upright, cut to what the preview shows, scaled to the chosen long edge and JPEG-encoded off the main thread (target: under 50 ms). |
 | Small upload | 1568 px long edge, JPEG quality 0.7: about 250–400 KB, and about 2–2.5k image tokens, which also shortens the model's time to first token |
 | Warm connections | When the Answer tab appears and every 25 s after, `POST /v1/warm` keeps phone → relay and relay → provider connections open |
 | The session exists before the first tap | The session is created when the Answer tab appears, not on the first ask. If the relay has forgotten it (404), the app opens a new one and sends the same ask again. |
 | Answer first | The UI reacts to the SSE `answer` event. It doesn't wait for `review` or `done`. |
-| The confirmation costs no model time | With **Confirm before sending** on, the photo waits on the phone and the deadline starts at Send. With it off, one tap takes the photo and sends it. |
+| The confirmation costs no model time | With **Confirm before sending** on, the photo waits on the phone and the deadline starts at the check mark. With it off, one tap takes the photo and sends it. |
 | Measured, not assumed | The app times tap → answer. The relay reports `ttfa_ms` (its own time to the answer) and `overhead_ms`. The card shows the difference. The phone's capture time travels in `X-Client-Prep-Ms` and is stored. |
 
 `URLSession.AsyncBytes.lines` drops empty lines, so the SSE reader doesn't rely on the blank line
@@ -704,6 +711,23 @@ and misses that part.
 The 10 ms line holds for one ask at a time in Python at the median only, and for a burst in the
 Rust relay at p95. The database round trip costs 0.33 ms back to back and 4.98 ms after one
 second of idle: that is why a benchmark loop never showed it.
+
+**Where that time goes** (`relay-rs/src/timing.rs`, 2026-12-13). Each ask of the Rust relay carries a
+stopwatch with eight stages and prints them in its log line, in microseconds:
+`stages=body:249,auth:14,form:32,decide:17,start:57,answer:63034,review:62179,store:8172`. The first
+five add up to `pre_model_us`. `burst --relay rust` prints the percentiles of each stage. The stages
+are not stored and not on the wire, and the Python relay has none.
+
+| Before the model call, ms | `body` (the upload) | `auth` | `form` | `decide` | `start` |
+|---|---|---|---|---|---|
+| One phone, p50 / p95 | 0.18 / 0.52 | 0.016 / 0.046 | 0.036 / 0.10 | 0.024 / 0.12 | 0.070 / 0.24 |
+| 30 phones, p50 / p95 | 2.6 / 11.2 | 0.005 / 0.083 | 0.028 / 0.17 | 0.005 / 0.22 | 0.030 / 0.24 |
+
+Taken while another job kept the Mac busy: the p95 values are an upper bound, measure again on a quiet
+Mac. Run in turn under that load, the relay with and without the stopwatch gave the same p50 and p95
+(3.0 / 9.4 ms with, 3.4 / 9.7 ms without, median of eight runs each); p99 was too scattered to compare.
+What `pre_model_us` does not see: encoding the photo for Claude comes after it, inside `answer`, and
+took 0.63 ms for 300 KB in a one-off benchmark.
 
 So everything except the model costs roughly 50–70 ms here. The simulator has no camera, so the
 frame-grab path and a real Wi-Fi hop are **not measured**: check them on a device. Real model
@@ -1186,7 +1210,7 @@ without asking the relay, anything that is not shaped like a token, and says wha
 * **Providers:** photos go to the configured LLM provider. Check its retention settings. A local
   agent keeps everything on the Mac, but note that an agent such as Hermes has tools (terminal,
   files): only point the relay at an agent you trust with the photos you take.
-* **Logs:** one line per ask (`user, ask, deadline, model, status, ttfa_ms, total_ms`) and one per
+* **Logs:** one line per ask (`user, ask, deadline, model, status, ttfa_ms, total_ms`, and in the Rust relay the time of each stage) and one per
   account call (`route, status, user id, code`).
   Never images, question text, answers, tokens, emails, passwords or codes. A test reads each relay's log after an ask and
   looks for all of them, and the account and browser tests search the logs for every secret they used.
@@ -1259,11 +1283,12 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 | LLM layer | the answer scanner on partial JSON and on the cases of `shared/scanner_cases.json`, which the Rust unit tests read too; profile parsing; Anthropic request shape (no sampling parameters, schema present, thinking off only for `@off`, no fallbacks for Haiku); refusal → `refused` | the same file, with the SDK client stubbed |
 | Practice and search | next question excludes the answer; grading of QCM and blank (accents, case, `accepted`); stats; search returns the matching question | the same file, `EMBED_MODEL=fake` |
 | Live smoke | a real model on real photos, per deadline | the curl in §6.4. It costs money: run it deliberately. |
-| App Core | the model through every journey with a scripted transport: first contact and its retries, links, sign-in by every method, the 401 rule, the capture flow, asks and retries, history, account; the DTOs against real answers captured from both relays (`Samples.swift`); every sentence of `Notice` | `swift test` in `ios/` (Swift Testing, `ios/AskRelayTests/Core`): 278 tests in 27 suites, on Linux in `swift:6.2` and `swift:latest` with warnings as errors. Also part of the Xcode test target. **Never run on a Mac.** |
+| App Core | the model through every journey with a scripted transport: first contact and its retries, links, sign-in by every method, the 401 rule, the capture flow, asks and retries, history, account; the DTOs against real answers captured from both relays (`Samples.swift`); every sentence of `Notice` | `swift test` in `ios/` (Swift Testing, `ios/AskRelayTests/Core`): 278 tests in 27 suites, on Linux in `swift:6.2` and `swift:latest` with warnings as errors. Also part of the Xcode test target. Run on a Mac on 2026-12-13. |
 | App Core, live | the real `AppModel` over a real `URLSession` against relays that are running: nine journeys (first contact, account with an invite, answer mode with and without the confirmation, history and search, rename / password / sign out everywhere / reset, the QR code, the passkey sheet's app half, LLM settings, deleting the account) | `ios/Tools/live-test.sh`: 12 tests, twice (through the Rust front door, then the Python relay alone), database `askrelay_live`. Linux Foundation's `URLSession`, not iOS's. |
 | App screens, type-check | every file under `ios/AskRelay` compiled in Swift 6 mode against hand-written stand-ins for SwiftUI, UIKit, AVFoundation, AuthenticationServices… | `sh ios/Tools/uicheck/check.sh`: zero errors and zero warnings on both compilers. **It does not prove that Xcode builds the app:** the stand-ins are a subset copied from documentation; it sees no overload the SDK adds, no availability, no layout, nothing at run time. |
 | Relay mode units | HTTP parser, scanner, profiles, Claude request | `ios/AskRelayTests/RelayModeTests.swift`, 6 tests, Xcode only |
-| iOS in Xcode | build for the Simulator, the unit tests, then by hand: the link through `simctl openurl`, demo question → answer and review against the Mac relay with the fake model | `xcodebuild` (CLAUDE.md), or `.github/workflows/ios.yml`, started by hand. **Not run since the app was rebuilt.** |
+| Camera frames | a drawn frame, as the sensor delivers it for each of the four ways to hold the phone, comes out upright and cut like the preview; the same while the simulator's screen really turns, a flip included | `ios/AskRelayTests/CameraTests.swift`, 2 tests, Xcode only. Seen to fail with the two landscapes swapped, and when following the layout. **No camera takes part.** |
+| iOS in Xcode | build for the Simulator, the unit tests, then by hand: the link through `simctl openurl`, demo question → answer and review against the Mac relay with the fake model | `xcodebuild` (CLAUDE.md), or `.github/workflows/ios.yml`, started by hand. Run on 2026-12-13 with Xcode 27.2, on simulators of iOS 26.5 and 27.2 (§11). |
 | iOS on a device | camera, real network, the local-network alert, the QR code read by the Camera app, the sign-in sheet, passkeys, airplane mode in the middle of an ask → retry → no duplicate, speech, Relay mode on a real iPad | manual: the guide of 2026-12-10. **Never run.** |
 | Answer quality and speed | 20–30 photographed questions with known answers, French and English, QCM and blank, each deadline | `evals/` plus a script reporting accuracy, p50 / p95 time to answer and cost per profile |
 
@@ -1282,7 +1307,7 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 | **6. Hardening** | Tailscale setup, eval set, then only what the data asks for (hedging, semantic cache) | Not started. |
 | **7. Rust ask path** | under 10 ms from request in to model call when 30 phones tap at once: the ask path in Rust, no database round trip before the model call (single writer, keys in memory), the photo upload after the answer, a load generator, one contract suite for both relays, a Claude client, the Python relay behind a proxy | **Done on 2026-12-07** ([BUILD_PLAN_RUST.md](BUILD_PLAN_RUST.md)). The Rust relay is the front door on port 8000 and the Python relay runs behind it. With the fake model it holds 2.5 ms median and 8.6 ms p95 at 30 phones (the 10 ms goal at p99 is missed by 0.4 ms), and 1,000 retried taps made no second model call. Against a stand-in provider its Claude client sends the request the SDK sends, and handles refusals, cut replies and provider errors as the Python relay does. **Never run against a real model.** For a relay hosted on several instances, see [BUILD_PLAN_MULTIPROCESS.md](BUILD_PLAN_MULTIPROCESS.md). |
 | **8. Accounts** | accounts on the Mac relay (email + password, invite and reset codes printed on the Mac, Apple and Google ID tokens, passkeys), `app.account`, the page's sign-in card and Account tab, Connect an iPhone by QR code, a token check that follows a changed token at once on both relays | **Done on 2026-12-10.** Tested in process, through both relays, and in Chromium with a virtual authenticator. **Never run: a real passkey (Touch ID, Face ID, iCloud Keychain), Safari, an https address or Tailscale, a real Apple or Google token.** |
-| **9. App rebuilt** | Core / Platform / Views (§3.3): sign-in, answer mode with a photo button and a confirm-to-send button, history, settings, LLM settings, account | **Built on 2026-12-10, on Linux.** Core: tested there, and live against both relays. Screens: type-checked against stand-ins only. **Xcode has never compiled this app. Nothing ran in a simulator or on a device.** The guide of 2026-12-10 (section 10) says what to do if the first build is red. |
+| **9. App rebuilt** | Core / Platform / Views (§3.3): sign-in, answer mode with a photo button and a confirm-to-send button, history, settings, LLM settings, account | **Built on 2026-12-10, on Linux.** Core: tested there, and live against both relays. Screens: type-checked against stand-ins. **On 2026-12-13, Xcode 27.2:** it builds without a warning, its tests pass, and the Answer tab (reworked that day) was driven in the simulator. **No device run is recorded.** |
 
 **What is verified, and by what (2026-12-10).**
 
@@ -1291,10 +1316,15 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 | The 19 account routes, the token rules, the command line | `test_accounts.py` (178), `test_relay_rs.py` (4 of its 11), each ordering rule broken once and seen to fail | the real key sets of Apple and Google; the 150 s wait itself (the test shortens it) |
 | The page | `test_web.py` in Chromium, Python and Rust in front | Safari; a real authenticator; the QR code read by a camera |
 | The app's Core | `swift test` (278), `live-test.sh` (12 × 2) | macOS and iOS: the Keychain store, the iOS `URLSession` transport, `ASWebAuthenticationSession` |
-| The app's screens | `uicheck` (39 files, both compilers) | **everything else**: the Xcode build, layout, Dynamic Type, VoiceOver, the camera under the tab view, the permission alerts, whether the sign-in sheet keeps the `#…` part of its start address and returns by itself |
+| The app's screens | `uicheck` (39 files); the Xcode build. On 2026-12-13 a scripted run in the simulator against the Python relay (fake model): pair by link, one and two pages, send, answer, the time limit in Settings, a notice, upright and on its side, on iPhone SE, 13 mini and iPad mini, up to the largest text size | **the live camera picture, above all on its side** (the simulator has no camera); VoiceOver; the sign-in, account and relay screens beyond their build; the permission alerts; whether the sign-in sheet keeps the `#…` part of its start address and returns by itself |
 | Sign in with Apple, Google | the relay's checks, against test keys; the app's Google flow with a scripted transport | any real sign-in; the Google console steps; the Apple capability |
 | The update of an existing database | migration 003 applied to a database of commit `5cce7cb` with a user in it; its token still accepted | the developer's own database |
 | A real model | nothing | still never called, in Python, Rust or Swift |
+
+**App tests on 2026-12-13** (the reworked Answer tab): `swift test` on a Mac 278 passed in 27 suites;
+`xcodebuild test` 286 passed in 29 suites (Xcode 27.2, iPhone 13 mini simulator, iOS 27.2); `uicheck`
+OK on 39 files with `swift:6.2`, not run with `swift:latest`. `live-test.sh` was not run: no request,
+no DTO and no rule of Core changed.
 
 **Test suites on 2026-12-10:** `relay/tests` 279 passed, 1 skipped (`test_accounts.py` 183,
 `test_api.py` 22, `test_contract.py` 11 in each of its three runs, one of them skipped by design
@@ -1314,9 +1344,8 @@ clean. `ios/AskRelayTests` 10 passed, and no Swift file has changed since 2026-1
 1. Put a real key in `.env` (`LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`) and run the smoke test of
    §6.4 once per deadline. This is the first real check of the Claude request and of the time to answer.
    It goes through the Rust relay. Run it once more with `ASKS_VIA=python`: the answers should not differ.
-2. Build the rebuilt app in Xcode: the compile check of the guide of 2026-12-10, section 10. It is
-   the first time Xcode sees it. Then `xcodebuild test`, then a real iPhone (pick your team in
-   Signing & Capabilities) and the device rows of §10.
+2. A real iPhone (pick your team in Signing & Capabilities) and the device rows of §10. First the
+   camera with the phone on its side, turned each way: the live picture and the photo must both be upright.
 3. Build the eval set (Phase 6) and let it decide the default profile of each deadline.
 
 ---
@@ -1334,7 +1363,6 @@ clean. `ios/AskRelayTests` 10 passed, and no Swift file has changed since 2026-1
 | Provider outage or refusal | SDK retry in the Python relay (the Rust relay makes one attempt), server-side fallbacks on Claude (not Haiku), a clear `refused` or `failed` card; switch `LLM_PROVIDER` without an app release |
 | An agent backend (Hermes) is slow or wraps JSON in prose | `prompt` mode extracts the JSON; use the 30 s and 60 s deadlines |
 | Duplicate charges on retry | Idempotency-Key + `asks.client_id unique` + in-flight map. In the Rust relay: one writer, enforced by a lock, and every key in memory. |
-| The rebuilt app does not build in Xcode at the first try | Its Core is tested on Linux and its screens type-check against stand-ins, so what is left is small and local. `.github/workflows/ios.yml` (by hand) or one `xcodebuild` line gives the errors. Until then the app of commit `5cce7cb` pairs with `app.pair` and still works with this relay. |
 | A password or token read on the Wi-Fi (plain http) | The app warns on its sign-in screen; the QR code and passkeys keep the password off the network; https through Tailscale (§8) |
 | Three implementations drift apart (Python, Rust, Swift) | Shared prompt and schema files, one contract (§6). One black-box suite runs against the Python and the Rust relay, and a stand-in provider compares their Claude requests. The Swift relay has its own contract tests. |
 | The Rust front door misbehaves | `ASKS_VIA=python`, or the Python relay alone on port 8000 (§9) |

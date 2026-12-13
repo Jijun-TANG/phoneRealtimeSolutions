@@ -93,7 +93,7 @@ struct SettingsView: View {
         } header: {
             Text("Capture")
         } footer: {
-            Text("Confirm before sending. On: after each photo you choose \(model.sendLabel), Retake or Add page. Off: each photo is sent the moment it is taken, one page per question.")
+            Text("Confirm before sending. On: each photo waits for the check mark, Retake or Add page. Off: each photo is sent the moment it is taken, one page per question.")
         }
     }
 
@@ -108,7 +108,7 @@ struct SettingsView: View {
         } header: {
             Text("Answers")
         } footer: {
-            Text("The time limit a question starts with. It can also be changed on the Answer tab before each photo.")
+            Text("The time limit applies from your next question.")
         }
     }
 

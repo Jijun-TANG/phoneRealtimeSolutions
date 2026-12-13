@@ -8,17 +8,22 @@ import UIKit
 /// It draws nothing while there is no notice, so a screen can place it unconditionally.
 struct NoticeBanner: View {
     @Bindable var model: AppModel
+    /// How tall the notice is when nothing limits it.
+    @State private var height: CGFloat = 0
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         if let notice = model.notice {
-            // A long notice at a large text size scrolls instead of pushing the screen away.
-            // ponytail: a fixed ceiling, not a share of the screen's height.
-            ViewThatFits(in: .vertical) {
+            // As tall as its text. A long notice at a large text size scrolls instead of covering the
+            // screen: with the phone on its side the buttons of answer mode must stay in sight.
+            // ponytail: two fixed ceilings, not a share of the screen's height.
+            ScrollView {
                 content(notice)
-                ScrollView { content(notice) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             }
-            .frame(maxHeight: 340)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(height, verticalSizeClass == .compact ? 160 : 340))
             .background(.regularMaterial)
         }
     }

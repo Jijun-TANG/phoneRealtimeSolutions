@@ -35,9 +35,9 @@ done: a run against a real model, and a run on a physical iPhone or iPad. See BU
   https address that you set in `PUBLIC_URL`. Browsers refuse them anywhere else, and that
   includes `http://<your-mac>.local:8000`.
 * **The iPhone app was rebuilt:** a sign-in screen, an Answer tab with a photo button and a send
-  button, History, Settings, LLM settings, Account. It was written and tested on Linux. **Xcode
-  has never compiled it.** The guide says how to check the build in one command, what to send
-  back if it is red, and how to get the previous app back (commit `5cce7cb`).
+  button, History, Settings, LLM settings, Account. It turns with the phone. It builds with Xcode
+  27.2 and runs in the Simulator (13 December 2026). The guide says how to check the build in one
+  command, what to send back if it is red, and how to get the previous app back (commit `5cce7cb`).
 * Updating an existing checkout: `git pull`, then start the two programs as below. `uv sync`
   installs one new package and the Python relay adds the account tables at its next start. Old
   tokens and old questions stay.

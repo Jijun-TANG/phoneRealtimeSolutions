@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
-use crate::{auth, config::DEADLINES, error, llm, s3, store, Arrival, KeyState, SessionInfo, Shared};
+use crate::{auth, config::DEADLINES, error, llm, s3, store, timing::Stopwatch, Arrival, KeyState, SessionInfo, Shared};
 
 // -------------------------------------------------------------------------------- flights
 
@@ -213,11 +213,14 @@ pub async fn create_ask(
     body: Bytes,
 ) -> Response {
     let t0 = Instant::now();
+    let mut watch = Stopwatch::since(arrival.0);
+    watch.lap("body"); // the upload: it is read before this handler starts
     let mut db_calls = 0u32; // database round trips this ask waits for before the model call
     let user = match auth::current_user(&app, &headers, &mut db_calls).await {
         Ok(user) => user,
         Err(denied) => return denied,
     };
+    watch.lap("auth");
     let invalid = |detail: &str| error(StatusCode::UNPROCESSABLE_ENTITY, detail);
     let Ok(session) = Uuid::parse_str(&session) else { return invalid("the session id must be a UUID") };
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
@@ -247,8 +250,11 @@ pub async fn create_ask(
             return error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "images must be JPEG");
         }
     }
+    watch.lap("form");
 
-    match decide(&app, key, &user, session, &mut db_calls).await {
+    let decision = decide(&app, key, &user, session, &mut db_calls).await;
+    watch.lap("decide");
+    match decision {
         Decision::Refuse(response) => response,
         Decision::Join(flight) => sse(flight),
         Decision::Replay { flight, ask_id } => {
@@ -261,7 +267,7 @@ pub async fn create_ask(
             sse(flight)
         }
         Decision::Run { flight, ask_id, subject } => {
-            let ask = Ask { key, user, session, subject, images: form.images, deadline, note: form.note, prep_ms, t0, arrival: arrival.0, ask_id, db_calls };
+            let ask = Ask { key, user, session, subject, images: form.images, deadline, note: form.note, prep_ms, t0, watch, ask_id, db_calls };
             tokio::spawn(run_ask(app.clone(), flight.clone(), ask));
             sse(flight)
         }
@@ -280,7 +286,7 @@ struct Ask {
     note: Option<String>,
     prep_ms: Option<i32>,
     t0: Instant,
-    arrival: Instant,
+    watch: Stopwatch, // started when the request's headers arrived
     ask_id: Uuid,
     db_calls: u32,
 }
@@ -372,11 +378,13 @@ fn replay(flight: &Flight, mut ask: Value) {
 /// The ask itself. Runs as its own task: a phone that disconnects doesn't cancel it.
 async fn run_ask(app: Shared, flight: Arc<Flight>, a: Ask) {
     let guard = Guard { app: app.clone(), key: a.key, flight: flight.clone() };
+    let mut watch = a.watch;
     let ms = || a.t0.elapsed().as_millis() as i32;
     let profile = app.cfg.profile_for(a.deadline).clone();
     flight.emit("accepted", &json!({"ask_id": a.ask_id.to_string(), "deadline_s": a.deadline, "model": profile.model}));
     let overhead_ms = ms(); // the handler's part of what the relay did before the model call
-    let pre_model_us = a.arrival.elapsed().as_micros() as i32; // all of it
+    watch.lap("start"); // the hand-over to this task, and the `accepted` event
+    let pre_model_us = watch.total().as_micros() as i32; // all of it
 
     // Beside the model call, never before it: the pending row.
     let pending = tokio::spawn({
@@ -423,6 +431,7 @@ async fn run_ask(app: Shared, flight: Arc<Flight>, a: Ask) {
                     llm_ttfa_ms = Some(t_llm.elapsed().as_millis() as i32);
                     flight.emit("answer", &answer_event(&answers, ms(), a.deadline));
                     uploading.get_or_insert_with(&upload);
+                    watch.lap("answer"); // the model's time, up to the end of its answers
                 }
                 Some(llm::Event::Answers(_)) => {}
                 Some(llm::Event::Final(result)) => { fin = Some(result); break }
@@ -463,6 +472,7 @@ async fn run_ask(app: Shared, flight: Arc<Flight>, a: Ask) {
         if f64::from(ttfa_ms.unwrap_or(total_ms)) > a.deadline * 1000.0 { "late" } else { "answered" }
     };
 
+    watch.lap("review"); // the rest of the model's reply; all of it when no early answer came
     let images = uploading.unwrap_or_else(&upload).await.unwrap_or_else(|_| json!([])); // no early answer: the photo is still kept
     let row_exists = matches!(pending.await, Ok(Ok(())));
     let stored: Result<(), String> = async {
@@ -490,14 +500,15 @@ async fn run_ask(app: Shared, flight: Arc<Flight>, a: Ask) {
         issues.push("the relay could not store this result".into());
     }
 
+    watch.lap("store"); // the photo, then the transaction
     flight.emit("done", &json!({
         "ask_id": a.ask_id.to_string(), "status": status, "deadline_s": a.deadline, "ttfa_ms": ttfa_ms,
         "total_ms": total_ms, "overhead_ms": overhead_ms, "model": fin.model, "issues": issues,
     }));
     // One line per ask: ids, model, status, timings. Never images, question text, answers or tokens.
     eprintln!(
-        "ask user={} ask={} deadline={}s model={} status={status} ttfa_ms={} total_ms={total_ms} overhead_ms={overhead_ms} pre_model_us={pre_model_us} db_before_model={}",
-        a.user.name, a.ask_id, a.deadline, fin.model, ttfa_ms.map_or("None".to_string(), |t| t.to_string()), a.db_calls
+        "ask user={} ask={} deadline={}s model={} status={status} ttfa_ms={} total_ms={total_ms} overhead_ms={overhead_ms} pre_model_us={pre_model_us} db_before_model={} stages={}",
+        a.user.name, a.ask_id, a.deadline, fin.model, ttfa_ms.map_or("None".to_string(), |t| t.to_string()), a.db_calls, watch
     );
     if row_exists {
         // What the database now holds under this key. If only the pending row made it, a retry

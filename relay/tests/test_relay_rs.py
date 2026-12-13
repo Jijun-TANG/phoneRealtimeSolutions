@@ -57,9 +57,20 @@ def test_no_database_round_trip_before_the_model_call(rust):
 
     # The log line carries ids, model, status and timings: nothing from the ask itself.
     line = log_line(rust, f"ask={done['ask_id']}")
-    assert re.fullmatch(
+    match = re.fullmatch(
         r"ask user=rs-alice ask=[0-9a-f-]{36} deadline=10s model=fake status=answered ttfa_ms=\d+ total_ms=\d+ "
-        r"overhead_ms=\d+ pre_model_us=\d+ db_before_model=0", line), line
+        r"overhead_ms=\d+ pre_model_us=(\d+) db_before_model=0 stages=(\S+)", line)
+    assert match, line
+
+    # The stages, in microseconds, in the order they ran. Those before the model call add up to
+    # pre_model_us: no part of it is unaccounted for (each stage is cut to a whole microsecond).
+    stages = [(name, int(us)) for name, us in (stage.split(":") for stage in match[2].split(","))]
+    assert [name for name, _ in stages] == ["body", "auth", "form", "decide", "start", "answer", "review", "store"]
+    assert 0 <= int(match[1]) - sum(us for _, us in stages[:5]) <= 5, line
+    assert dict(stages)["answer"] >= 60_000  # the fake model's delay is the model's, not the relay's
+    # Against another clock: total_ms runs from the handler's start to the end of the model's reply.
+    # A stage counted twice would add the 60 ms of `answer` again.
+    assert abs(sum(us for _, us in stages[1:7]) / 1000 - done["total_ms"]) < 30, line
 
 
 def test_a_second_relay_on_the_same_database_refuses_to_start(rust):

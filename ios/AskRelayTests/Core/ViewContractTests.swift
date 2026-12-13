@@ -249,10 +249,6 @@ struct ViewContractTests {
         let _: String = model.status.text
         let _: String = model.status.label  // accessibilityLabel of the status dot
 
-        // The deadline picker: Picker(selection: $model.settings.deadline) { ForEach(model.deadlines, id: \.self) … }
-        let _: [Int] = model.deadlines
-        let _: Int = model.settings.deadline
-
         // The controls. `==` on the phase, never a switch.
         let _: Bool = model.capture.phase == .aiming
         let _: Bool = model.capture.phase == .capturing
@@ -264,10 +260,10 @@ struct ViewContractTests {
         let _: Bool = model.capture.canAddPage
         let _: Int = model.capture.shots  // .sensoryFeedback(trigger: model.capture.shots)
         let _: Bool = model.settings.haptics
-        let _: Bool = model.settings.confirmBeforeSending  // off: "Take photo and send"
+        let _: Bool = model.settings.confirmBeforeSending  // off: one tap, "Photos are sent as soon as they are taken."
         let _: Int = model.settings.maxLongEdge  // the long edge of the JPEG the view makes
         let _: Bool = model.isAsking  // "Waiting for the previous answer…"
-        let _: String = model.sendLabel  // "Send to Mac"
+        let _: String = model.sendLabel  // what VoiceOver reads for the check mark: "Send to Mac"
 
         // The shutter, and a photo picked from the library: the same three calls.
         if model.shutter() {
@@ -474,7 +470,8 @@ struct ViewContractTests {
         model.setSubject(subject)
         model.setInstruction(instruction)
 
-        // Read only: the provider, and one row per time limit.
+        // Read only: the provider, and one row per time limit. Settings picks from the same list:
+        // Picker("Time limit", selection: $model.settings.deadline) { ForEach(model.deadlines, id: \.self) … }
         let _: String? = model.provider
         for seconds in model.deadlines {  // ForEach(model.deadlines, id: \.self)
             let _: String = model.profiles[String(seconds)] ?? ""

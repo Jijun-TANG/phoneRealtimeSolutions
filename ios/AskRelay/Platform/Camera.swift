@@ -19,6 +19,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private let queue = DispatchQueue(label: "askrelay.camera")
     private let lock = NSLock()
     private var latest: CVPixelBuffer?  // guarded by `lock`
+    private var upright = CGImagePropertyOrientation.right  // guarded by `lock`: the turn of `setUpright(_:)`
     private var wanted = false  // guarded by `lock`: the last of start() / stop() that was called
     private let context = CIContext(options: [.cacheIntermediates: false])
 
@@ -27,7 +28,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil
     }
 
-    /// False on a device whose back camera has no light (some iPads): answer mode then shows no light button.
+    /// False on a device whose back camera has no light (some iPads): the light button is then grey.
     static var hasTorch: Bool {
         AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)?.hasTorch ?? false
     }
@@ -76,6 +77,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return on
     }
 
+    /// How a frame is turned to stand upright on the screen as it is held now (see `cameraTurn`).
+    func setUpright(_ turn: CGImagePropertyOrientation) {
+        lock.lock()
+        upright = turn
+        lock.unlock()
+    }
+
     private func setWanted(_ value: Bool) {
         lock.lock()
         wanted = value
@@ -105,8 +113,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(output) { session.addOutput(output) }
-        if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90  // upright frames for a phone held in portrait
+        // Frames stay as the sensor delivers them. Turning each one costs work on every frame, and a new
+        // angle on a running session rebuilds its pipeline: `snapshotJPEG` turns the one frame it takes.
+        if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(0) {
+            connection.videoRotationAngle = 0
         }
         session.commitConfiguration()
         if (try? device.lockForConfiguration()) != nil {
@@ -124,20 +134,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         lock.unlock()
     }
 
-    /// The newest frame, cropped to what the preview shows (`visibleAspect` = width / height),
+    /// The newest frame, upright, cropped to what the preview shows (`visibleAspect` = width / height),
     /// scaled so its long edge is at most `maxLongEdge`, as JPEG. Safe to call from any thread.
     func snapshotJPEG(maxLongEdge: CGFloat, quality: CGFloat, visibleAspect: CGFloat?) -> Data? {
         lock.lock()
         let buffer = latest
+        let upright = upright
         lock.unlock()
         guard let buffer else { return nil }
-        return Self.jpeg(from: CIImage(cvPixelBuffer: buffer), maxLongEdge: maxLongEdge, quality: quality,
+        return Self.jpeg(from: CIImage(cvPixelBuffer: buffer), upright: upright, maxLongEdge: maxLongEdge, quality: quality,
                          visibleAspect: visibleAspect, context: context)
     }
 
-    static func jpeg(from source: CIImage, maxLongEdge: CGFloat, quality: CGFloat, visibleAspect: CGFloat?,
-                     context: CIContext) -> Data? {
-        var image = source
+    static func jpeg(from frame: CIImage, upright: CGImagePropertyOrientation, maxLongEdge: CGFloat, quality: CGFloat,
+                     visibleAspect: CGFloat?, context: CIContext) -> Data? {
+        var image = frame.oriented(upright)
         if let aspect = visibleAspect, aspect > 0 {  // the preview is aspect-fill: its visible part is a centred crop
             let extent = image.extent
             var crop = extent
@@ -176,24 +187,58 @@ func jpegForUpload(_ image: UIImage, maxLongEdge: CGFloat, quality: CGFloat = 0.
     return resized.jpegData(compressionQuality: quality)
 }
 
+extension UIInterfaceOrientation {
+    /// What makes a picture of the back camera stand upright on a screen held this way: the angle for the
+    /// preview, and the same turn for a frame. The sensor sees upright with the charging port on the right.
+    /// ponytail: a fixed table, for a sensor mounted as on the iPhones and iPads of today. One mounted
+    /// otherwise (a foldable) needs `AVCaptureDevice.RotationCoordinator`, and that device to test it on.
+    var cameraTurn: (angle: CGFloat, frame: CGImagePropertyOrientation) {
+        switch self {
+        case .landscapeRight: (0, .up)
+        case .landscapeLeft: (180, .down)
+        case .portraitUpsideDown: (270, .left)
+        default: (90, .right)  // portrait
+        }
+    }
+}
+
 struct CameraPreview: UIViewRepresentable {
-    let session: AVCaptureSession
+    let camera: CameraController
 
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
-        view.previewLayer.session = session
+        view.camera = camera
+        view.previewLayer.session = camera.session
         view.previewLayer.videoGravity = .resizeAspectFill
         return view
     }
 
-    func updateUIView(_ view: PreviewView, context: Context) {
-        if let connection = view.previewLayer.connection, connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
-        }
-    }
+    func updateUIView(_ view: PreviewView, context: Context) {}
 
+    /// The live picture, upright however the phone is held. It tells the camera, so that the photo
+    /// is what the preview shows.
     final class PreviewView: UIView {
+        var camera: CameraController?
+        private var turns: NSKeyValueObservation?
+
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+
+        /// Watches the scene, not the layout: a flip from one landscape to the other changes no size,
+        /// so no layout pass follows it and the picture would stay upside down.
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            turns = window?.windowScene?.observe(\.effectiveGeometry, options: .initial) { [weak self] scene, _ in
+                MainActor.assumeIsolated { self?.turn(to: scene.effectiveGeometry.interfaceOrientation) }
+            }
+        }
+
+        private func turn(to orientation: UIInterfaceOrientation) {
+            let turn = orientation.cameraTurn
+            if let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(turn.angle) {
+                connection.videoRotationAngle = turn.angle
+            }
+            camera?.setUpright(turn.frame)
+        }
     }
 }

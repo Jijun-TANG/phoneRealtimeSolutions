@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How AskRelay works, and where its milliseconds go</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f3f6f8; --panel: #ffffff; --ink: #15202b; --ink-2: #51606e; --rule: #d3dce3; --soft: #e6ecf1;
+  --relay: #2358c4; --model: #d9690f; --store: #0c9c84; --muted: #a3b1bd;
+  --display: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --body: "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #121920; --panel: #1a232c; --ink: #e6edf3; --ink-2: #9fb0bf; --rule: #2d3a46; --soft: #222e39;
+    --relay: #4f8ae8; --model: #e0782a; --store: #12a78f; --muted: #586877;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.6 var(--body); }
+a { color: var(--relay); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--relay); outline-offset: 2px; border-radius: 3px; }
+
+.shell { max-width: 1320px; margin: 0 auto; padding: 48px 28px 96px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 56px; }
+nav { font-size: 15px; margin: 0 0 32px; }
+nav ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; }
+nav a { color: var(--ink-2); text-decoration: none; }
+nav a:hover, nav a[aria-current] { color: var(--ink); text-decoration: underline; text-decoration-color: var(--relay); text-decoration-thickness: 2px; }
+@media (min-width: 1120px) {
+  .shell { grid-template-columns: 176px minmax(0, 1fr); }
+  nav { position: sticky; top: 48px; align-self: start; margin: 6px 0 0; }
+  nav ul { flex-direction: column; gap: 9px; }
+}
+
+h1, h2, h3 { font-family: var(--display); margin: 0; text-wrap: balance; line-height: 1.12; }
+h1 { font-size: clamp(36px, 5.4vw, 60px); font-weight: 700; letter-spacing: -0.012em; max-width: 18ch; }
+h2 { font-size: 34px; font-weight: 700; }
+h3 { font-size: 22px; font-weight: 600; margin-top: 36px; }
+p, ul.text, ol.text { max-width: 72ch; margin: 14px 0 0; }
+ul.text, ol.text { padding-left: 20px; }
+ul.text li, ol.text li { margin-top: 8px; }
+.lede { font-size: 19px; line-height: 1.55; margin-top: 20px; max-width: 64ch; }
+section { margin-top: 84px; }
+.small { font-size: 14px; color: var(--ink-2); }
+code { font: 0.87em var(--mono); background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+
+figure { margin: 28px 0 0; }
+h3 + .panel { margin-top: 16px; }
+figure + p, .tbl + p, .group + p { margin-top: 26px; }
+figcaption { font-size: 14.5px; color: var(--ink-2); margin-top: 12px; max-width: 78ch; }
+.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 22px 24px; }
+.scroll { overflow-x: auto; }
+
+table { border-collapse: collapse; width: 100%; font-size: 15px; line-height: 1.5; }
+th { text-align: left; font-weight: 600; font-size: 14px; color: var(--ink-2); padding: 0 18px 8px 0; border-bottom: 1px solid var(--ink-2); vertical-align: bottom; }
+td { padding: 10px 18px 10px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+td:last-child, th:last-child { padding-right: 0; }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td b { font-weight: 600; }
+.tbl { margin-top: 22px; overflow-x: auto; }
+
+pre { margin: 18px 0 0; padding: 16px 18px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; overflow-x: auto; font: 13.5px/1.6 var(--mono); tab-size: 4; }
+pre code { background: none; padding: 0; font: inherit; overflow-wrap: normal; }
+pre i { font-style: normal; color: var(--ink-2); }
+
+.f-relay { fill: var(--relay); } .f-model { fill: var(--model); } .f-store { fill: var(--store); }
+.s-relay { stroke: var(--relay); } .s-model { stroke: var(--model); } .s-store { stroke: var(--store); }
+.key { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: 14.5px; margin: 0; padding: 0; list-style: none; }
+.key li::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; background: var(--c); }
+
+/* the trace: one ask drawn twice, whole and magnified */
+.trace { margin-top: 18px; }
+.trace .cap { display: flex; justify-content: space-between; gap: 12px; font-size: 14.5px; margin-bottom: 6px; }
+.trace .cap b { font-weight: 600; }
+.trace .cap span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar { display: flex; gap: 2px; height: 44px; }
+.bar button { appearance: none; border: 0; padding: 0 0 0 9px; margin: 0; min-width: 2px; height: 100%; border-radius: 3px; background: var(--c); color: #fff; font: 600 14px var(--body); text-align: left; overflow: hidden; white-space: nowrap; cursor: default; }
+.bar button.thin { padding: 0; }
+.bar button:hover, .bar button:focus-visible { filter: brightness(1.12); }
+.zoom { display: block; width: 100%; height: 34px; }
+.zoom path { fill: var(--relay); opacity: .13; }
+.readout { min-height: 24px; font-size: 14.5px; color: var(--ink-2); margin: 12px 0 0; max-width: none; }
+
+svg.map, svg.seq { display: block; width: 100%; font-family: var(--body); }
+svg.map { min-width: 860px; } svg.seq { min-width: 980px; }
+.box { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.2; }
+.box.front { stroke: var(--relay); stroke-width: 2.4; }
+.box.alt { stroke-dasharray: 5 4; }
+.bt { font: 600 17px var(--body); fill: var(--ink); } .bs { font: 13.5px var(--body); fill: var(--ink-2); }
+svg line, svg path { fill: none; stroke-width: 1.8; }
+svg marker path { stroke: none; } svg marker path.f-relay { fill: var(--relay); } svg marker path.f-model { fill: var(--model); } svg marker path.f-store { fill: var(--store); }
+.s-plain { stroke: var(--ink-2); } marker path.f-plain { fill: var(--ink-2) !important; }
+.life { stroke: var(--rule); stroke-width: 1.2; }
+.who { font: 600 15px var(--body); fill: var(--ink); text-anchor: middle; }
+.lab { font: 14px var(--body); fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.lab.r { text-anchor: end; }
+.stage { font: 13px var(--body); fill: var(--ink-2); }
+
+/* the designs compared: a table whose p95 column is drawn */
+.cmp td { vertical-align: middle; }
+.cmp .plot { width: 44%; min-width: 260px; position: relative; padding-right: 0; }
+.cmp .hb { display: flex; align-items: center; gap: 8px; }
+.cmp .hb i { display: block; height: 18px; border-radius: 0 4px 4px 0; background: var(--muted); width: calc(var(--v) / 45 * (100% - 48px)); }
+.cmp tr.win .hb i { background: var(--relay); }
+.cmp .hb span { position: relative; z-index: 1; background: var(--panel); padding: 0 4px; margin-left: -4px; font-variant-numeric: tabular-nums; font-size: 14.5px; }
+.cmp .plot::after { content: ""; position: absolute; top: 0; bottom: -1px; left: calc(10 / 45 * (100% - 48px)); border-left: 2px dashed var(--ink-2); opacity: .75; }
+.cmp tr.win td { font-weight: 600; }
+
+details { border-bottom: 1px solid var(--rule); }
+details:first-of-type { border-top: 1px solid var(--rule); }
+.group { margin-top: 22px; }
+summary { cursor: pointer; padding: 14px 0; display: grid; grid-template-columns: 18px minmax(130px, 190px) 1fr auto; gap: 12px; align-items: baseline; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; font-weight: 600; color: var(--relay); }
+details[open] summary::before { content: "−"; }
+summary b { font-weight: 600; }
+summary .small { white-space: nowrap; }
+details > .tbl { margin: 4px 0 22px 30px; }
+td code { white-space: nowrap; }
+@media (max-width: 640px) { .tbl table:not(#tool-table) { min-width: 640px; } summary { grid-template-columns: 18px 1fr; } summary > :nth-child(n+2) { grid-column: 2; } details > .tbl { margin-left: 0; } .shell { padding: 32px 18px 72px; } .panel { padding: 16px; } h2 { font-size: 29px; } }
+
+.flow { margin: 26px 0 0; } .flow dt { font-weight: 600; margin-top: 20px; } .flow dd { margin: 4px 0 0; max-width: 78ch; }
+.flow dd.path { font: 13.5px/1.9 var(--mono); color: var(--ink-2); max-width: none; }
+
+label { font-weight: 600; display: block; }
+textarea { width: 100%; min-height: 132px; margin-top: 8px; padding: 12px 14px; font: 13px/1.55 var(--mono); color: var(--ink); background: var(--page); border: 1px solid var(--ink-2); border-radius: 6px; resize: vertical; }
+#tool-table td:first-child::before, .stages td:first-child::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 9px; background: var(--c); }
+#tool-note { margin-top: 12px; }
+footer { margin-top: 84px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--ink-2); }
+footer p { max-width: 84ch; }
+</style>
+</head>
+<body>
+<div class="shell">
+<nav aria-label="Sections">
+  <ul>
+    <li><a href="#features">What it does</a></li>
+    <li><a href="#system">The system</a></li>
+    <li><a href="#repo">The repository</a></li>
+    <li><a href="#ask">One ask</a></li>
+    <li><a href="#flows">Other flows</a></li>
+    <li><a href="#fast">Why it is fast</a></li>
+    <li><a href="#rust">The Rust parts</a></li>
+    <li><a href="#runtime">Check the run time</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#change">Where to change things</a></li>
+  </ul>
+</nav>
+
+<main>
+<header>
+  <h1>How AskRelay works, and where its milliseconds go</h1>
+  <p class="lede">Point an iPhone at a quiz question, tap, and read the answer before a deadline of 5, 10, 30 or 60 seconds. A vision model does the thinking. Everything else in this repository exists to stay out of its way, and the design rule is written down: under 10 ms between a request arriving and the model call starting.</p>
+
+  <figure class="panel" aria-labelledby="hero-cap">
+    <ul class="key">
+      <li style="--c:var(--relay)">The relay, before the model call</li>
+      <li style="--c:var(--model)">The model</li>
+      <li style="--c:var(--store)">Storage, after the answer</li>
+    </ul>
+    <div id="hero" class="trace"></div>
+    <figcaption id="hero-cap">One real ask through the Rust relay, read from its log line. The model here is the built-in fake, set to 60 ms for the answer and 60 ms more for the review. A real model takes seconds, which would make the blue sliver thinner still.</figcaption>
+  </figure>
+</header>
+
+<section id="features">
+  <h2>What it does</h2>
+  <p>There are four programs: the iOS app, the Rust relay, the Python relay, and a web page the Python relay serves. An iPad can replace the Mac by running the same app in Relay mode.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Feature</th><th>What the user gets</th><th>Answered by</th></tr></thead>
+    <tbody>
+      <tr><td><b>Ask</b></td><td>One tap sends up to 4 photos. The answer comes first, in large type; the question's text, the choices and a short explanation follow.</td><td><code>relay-rs</code>, <code>ask.rs</code></td></tr>
+      <tr><td><b>Deadlines</b></td><td>5, 10, 30 or 60 s. The deadline picks the model and its effort. Past it, the phone is told, and a late answer still arrives, marked late.</td><td><code>config.rs</code> profiles, the watcher in <code>run_ask()</code></td></tr>
+      <tr><td><b>Safe retry</b></td><td>Bad Wi-Fi never buys a second model call. The same key joins the running ask, or replays the stored one.</td><td><code>decide()</code> and <code>Flight</code> in <code>ask.rs</code></td></tr>
+      <tr><td><b>Accounts</b></td><td>Email and password with an invite code, passkeys, and Apple or Google when configured.</td><td>Python, <code>accounts.py</code> and <code>signin.py</code></td></tr>
+      <tr><td><b>Connect a phone</b></td><td>Scan a QR code. The link carries a token or a one-time code.</td><td>Python, <code>accounts.py</code> and <code>pair.py</code></td></tr>
+      <tr><td><b>History and search</b></td><td>Past sessions with photos, and search by meaning across French and English.</td><td>Python, <code>store.py</code> with pgvector</td></tr>
+      <tr><td><b>Practice</b></td><td>Past questions as a quiz, multiple choice or fill in the blank, never-seen questions first.</td><td>Python, <code>main.py</code> and <code>web/index.html</code></td></tr>
+      <tr><td><b>Relay mode</b></td><td>An iPad serves other phones on the same ask contract, with local history only.</td><td>Swift, <code>ios/AskRelay/Relay/</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="system">
+  <h2>The system</h2>
+  <p>The split follows the budget. Only asks have a deadline measured in milliseconds, so only asks moved to Rust. The Rust process is the one door phones know. It answers the ask path itself and streams every other request to Python, unchanged.</p>
+  <figure class="panel scroll">
+<svg class="map" viewBox="0 24 1040 396" role="img" aria-labelledby="map-t map-d">
+  <title id="map-t">The programs and what passes between them</title>
+  <desc id="map-d">The iPhone and the browser call the Rust relay on port 8000. It calls Claude, writes to Postgres and the photo store, and passes other routes to the Python relay on port 8001, which uses the same database and photo store. An iPad in Relay mode can stand in for the Mac.</desc>
+  <defs>
+    <marker id="a-relay" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 .6 7.6 4 0 7.4z" class="f-relay"/></marker>
+    <marker id="a-model" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 .6 7.6 4 0 7.4z" class="f-model"/></marker>
+    <marker id="a-store" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 .6 7.6 4 0 7.4z" class="f-store"/></marker>
+    <marker id="a-plain" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 .6 7.6 4 0 7.4z" class="f-plain"/></marker>
+  </defs>
+  <rect class="box" x="10" y="40" width="210" height="92" rx="8"/><text class="bt" x="28" y="74">iPhone app</text><text class="bs" x="28" y="96">camera, countdown,</text><text class="bs" x="28" y="114">answer and review cards</text>
+  <rect class="box" x="10" y="182" width="210" height="74" rx="8"/><text class="bt" x="28" y="214">Browser</text><text class="bs" x="28" y="236">account and practice page</text>
+  <rect class="box alt" x="10" y="316" width="210" height="92" rx="8"/><text class="bt" x="28" y="350">iPad, Relay mode</text><text class="bs" x="28" y="372">the same ask contract,</text><text class="bs" x="28" y="390">instead of the Mac</text>
+  <rect class="box front" x="390" y="40" width="250" height="122" rx="8"/><text class="bt" x="410" y="74">relay-rs, port 8000</text><text class="bs" x="410" y="98">sessions and asks, on every core</text><text class="bs" x="410" y="117">one writer of asks, by a lock</text><text class="bs" x="410" y="136">every key and session in memory</text>
+  <rect class="box" x="390" y="232" width="250" height="104" rx="8"/><text class="bt" x="410" y="266">Python relay, port 8001</text><text class="bs" x="410" y="290">accounts, practice, search, page</text><text class="bs" x="410" y="309">migrations, embeddings</text>
+  <rect class="box" x="820" y="40" width="210" height="74" rx="8"/><text class="bt" x="838" y="72">Claude</text><text class="bs" x="838" y="94">Messages API, streamed</text>
+  <rect class="box" x="820" y="182" width="210" height="74" rx="8"/><text class="bt" x="838" y="214">PostgreSQL</text><text class="bs" x="838" y="236">rows, and vectors (pgvector)</text>
+  <rect class="box" x="820" y="316" width="210" height="74" rx="8"/><text class="bt" x="838" y="348">RustFS</text><text class="bs" x="838" y="370">photos, over the S3 API</text>
+  <line x1="222" x2="386" y1="74" y2="74" class="s-relay" marker-end="url(#a-relay)"/><text class="bs" x="304" y="64" text-anchor="middle">photo, key</text>
+  <line x1="386" x2="222" y1="104" y2="104" class="s-relay" marker-end="url(#a-relay)"/><text class="bs" x="304" y="122" text-anchor="middle">event stream</text>
+  <path d="M222 219H304V146H386" class="s-plain" marker-end="url(#a-plain)"/>
+  <line x1="642" x2="816" y1="76" y2="76" class="s-model" marker-start="url(#a-model)" marker-end="url(#a-model)"/><text class="bs" x="729" y="66" text-anchor="middle">one request per ask</text>
+  <path d="M642 124H742V210H816" class="s-store" marker-end="url(#a-store)"/>
+  <path d="M642 146H716V343H816" class="s-store" marker-end="url(#a-store)"/>
+  <line x1="515" x2="515" y1="164" y2="228" class="s-plain" marker-end="url(#a-plain)"/><text class="bs" x="527" y="201">everything else</text>
+  <path d="M642 262H766V232H816" class="s-plain" marker-end="url(#a-plain)"/>
+  <path d="M642 312H766V367H816" class="s-plain" marker-end="url(#a-plain)"/>
+</svg>
+    <figcaption>Blue is the ask, orange the model, teal what the ask stores once it is out of the user's way. Grey is everything without a deadline.</figcaption>
+  </figure>
+  <p>If the Rust process misbehaves, <code>ASKS_VIA=python</code> turns it into a plain proxy and Python answers asks again. If Python is down, asks still answer and the other routes return 502.</p>
+</section>
+
+<section id="repo">
+  <h2>The repository</h2>
+  <p>One directory per program, one job per file. Three rules hold it together, and they are the same in every language: all SQL lives in one storage file, request builders are pure functions, and the prompt and answer schema exist once, in <code>shared/</code>, read by all three relays.</p>
+  <div class="group">
+  <details open><summary><b>relay-rs/src</b><span>The front door. Anything here may sit on the 10 ms path.</span><span class="small">2,761 lines</span></summary>
+    <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th><th class="n">Lines</th></tr></thead><tbody>
+      <tr><td><code>main.rs</code></td><td>Start in the right order, route, proxy the rest</td><td><code>main</code>, <code>stamp</code>, <code>proxy</code>, <code>warm</code></td><td class="n">284</td></tr>
+      <tr><td><code>ask.rs</code></td><td>The ask: validate, decide, run, stream</td><td><code>create_ask</code>, <code>decide</code>, <code>run_ask</code>, <code>Flight::stream</code></td><td class="n">565</td></tr>
+      <tr><td><code>llm.rs</code></td><td>One model call, answers out first</td><td><code>stream_answer</code>, <code>claude_body</code>, <code>Reply::feed</code>, <code>scan_answers</code></td><td class="n">598</td></tr>
+      <tr><td><code>store.rs</code></td><td>Every SQL statement, and the writer lock</td><td><code>take_writer_lock</code>, <code>load_keys</code>, <code>insert_ask</code>, <code>finish_ask</code></td><td class="n">252</td></tr>
+      <tr><td><code>auth.rs</code></td><td>Who is calling, from a 30 s cache</td><td><code>current_user</code>, <code>Users::recheck</code></td><td class="n">119</td></tr>
+      <tr><td><code>s3.rs</code></td><td>One signed PUT per photo, no AWS SDK</td><td><code>put_images</code>, <code>authorization</code></td><td class="n">110</td></tr>
+      <tr><td><code>config.rs</code></td><td>Environment to constants, deadline profiles</td><td><code>Config::check</code>, <code>resolve_profile</code></td><td class="n">240</td></tr>
+      <tr><td><code>timing.rs</code></td><td>The stopwatch: where an ask's time went. New.</td><td><code>Stopwatch::lap</code></td><td class="n">72</td></tr>
+      <tr><td><code>bin/burst.rs</code></td><td>The load generator</td><td><code>burst</code>, <code>retry</code>, <code>dbhop</code></td><td class="n">521</td></tr>
+    </tbody></table></div>
+  </details>
+  <details><summary><b>relay/app</b><span>Everything without a millisecond deadline, plus a full ask path as the way back.</span><span class="small">3,353 lines</span></summary>
+    <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th></tr></thead><tbody>
+      <tr><td><code>main.py</code></td><td>Routes, the ask stream, practice and grading</td><td><code>create_ask</code>, <code>run_ask</code>, <code>grade</code>, <code>embed_missing</code></td></tr>
+      <tr><td><code>accounts.py</code></td><td>The 19 account and sign-in routes</td><td><code>email_login</code>, <code>exchange</code>, <code>app_code</code></td></tr>
+      <tr><td><code>signin.py</code></td><td>Passwords, codes, PKCE, passkeys. Pure: no SQL, no FastAPI</td><td>read it with <code>test_accounts.py</code></td></tr>
+      <tr><td><code>users.py</code></td><td>The only token check</td><td><code>current_user</code>, <code>forget</code></td></tr>
+      <tr><td><code>llm.py</code></td><td>Anthropic SDK, OpenAI-compatible providers, the fake</td><td><code>stream_answer</code>, <code>anthropic_request</code></td></tr>
+      <tr><td><code>store.py</code></td><td>Every SQL statement, photos, embeddings</td><td><code>migrate</code>, <code>precheck</code>, <code>next_question</code>, <code>search</code></td></tr>
+      <tr><td><code>account.py</code>, <code>pair.py</code>, <code>purge.py</code></td><td>The command line: invites and resets, pairing, retention</td><td><code>python -m app.account invite</code></td></tr>
+    </tbody></table></div>
+  </details>
+  <details><summary><b>ios/AskRelay</b><span>The app. Core knows no Apple framework beyond Foundation, so it is tested without a simulator.</span><span class="small">6,970 lines</span></summary>
+    <div class="tbl"><table><thead><tr><th>Folder</th><th>May import</th><th>Holds</th></tr></thead><tbody>
+      <tr><td><code>Core/</code></td><td>Foundation</td><td>One <code>AppModel</code>, every request (<code>RelayClient</code>), the wire types, <code>CaptureFlow</code> as a pure state machine, every sentence shown on failure</td></tr>
+      <tr><td><code>Platform/</code></td><td>Apple frameworks</td><td>What stands behind Core's protocols on a device: URLSession, Keychain, camera, speech</td></tr>
+      <tr><td><code>Views/</code></td><td>SwiftUI, UIKit</td><td>Screens. They read the model and call it. No request, no rule</td></tr>
+      <tr><td><code>Relay/</code></td><td>Network</td><td>The iPad relay: <code>HTTPServer</code>, <code>RelayCore</code>, <code>LLMClient</code></td></tr>
+    </tbody></table></div>
+  </details>
+  <details><summary><b>shared, tests, docs</b><span>What keeps three implementations honest.</span><span class="small"></span></summary>
+    <div class="tbl"><table><thead><tr><th>Path</th><th>Why it matters</th></tr></thead><tbody>
+      <tr><td><code>shared/system_prompt.txt</code>, <code>answer_schema.json</code></td><td>The only copy of the prompt and the schema</td></tr>
+      <tr><td><code>shared/scanner_cases.json</code></td><td>Test vectors the Python and Rust answer scanners must both pass</td></tr>
+      <tr><td><code>relay/tests/test_contract.py</code></td><td>One black-box suite, run three times: Python, Rust, and Rust as a proxy</td></tr>
+      <tr><td><code>relay/tests/test_relay_rs.py</code></td><td>The Rust process from outside: <code>kill -9</code>, the lock, startup load, the log line</td></tr>
+      <tr><td><code>relay/tests/test_claude.py</code></td><td>Both relays against a local stand-in for the Messages API. Free</td></tr>
+      <tr><td><code>docs/BUILD_PLAN.md</code></td><td>The source of truth. Code and plan change together</td></tr>
+    </tbody></table></div>
+  </details>
+  </div>
+  <p>Inside the Rust crate the dependencies point one way. <code>main.rs</code> builds one <code>App</code> and shares it as an <code>Arc</code>. <code>ask.rs</code> is the only file that coordinates: it calls <code>auth</code>, <code>llm</code>, <code>s3</code> and <code>store</code>, which never call each other, except that <code>auth</code> reads a user row through <code>store</code>.</p>
+</section>
+
+<section id="ask">
+  <h2>One ask, function by function</h2>
+  <p>The stages on the left are the ones the relay now times. The first five happen before the model call and are the whole budget.</p>
+  <figure class="panel scroll">
+<svg viewBox="0 0 1100 752" role="img" aria-labelledby="seq-t seq-d" class="seq"><title id="seq-t">One ask, function by function</title><desc id="seq-d">Twenty steps between the iPhone, the Rust modules, Claude and storage. The same steps are listed in the table below.</desc><defs>
+<marker id="m-relay" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 .6 7.6 4 0 7.4z" class="f-relay"/></marker>
+<marker id="m-model" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 .6 7.6 4 0 7.4z" class="f-model"/></marker>
+<marker id="m-store" viewBox="0 0 8 8" refX="7.2" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 .6 7.6 4 0 7.4z" class="f-store"/></marker>
+</defs>
+<rect x="4" y="44" width="4" height="65" rx="2" class="f-relay"/><text x="14" y="82" class="stage">body</text>
+<rect x="4" y="112" width="4" height="65" rx="2" class="f-relay"/><text x="14" y="150" class="stage">auth</text>
+<rect x="4" y="180" width="4" height="31" rx="2" class="f-relay"/><text x="14" y="200" class="stage">form</text>
+<rect x="4" y="214" width="4" height="31" rx="2" class="f-relay"/><text x="14" y="234" class="stage">decide</text>
+<rect x="4" y="248" width="4" height="31" rx="2" class="f-relay"/><text x="14" y="268" class="stage">start</text>
+<rect x="4" y="282" width="4" height="235" rx="2" class="f-model"/><text x="14" y="404" class="stage">answer</text>
+<rect x="4" y="520" width="4" height="99" rx="2" class="f-model"/><text x="14" y="574" class="stage">review</text>
+<rect x="4" y="622" width="4" height="65" rx="2" class="f-store"/><text x="14" y="660" class="stage">store</text>
+<line x1="110" x2="110" y1="34" y2="746" class="life"/><text x="110" y="22" class="who">iPhone</text>
+<line x1="262" x2="262" y1="34" y2="746" class="life"/><text x="262" y="22" class="who">main.rs</text>
+<line x1="392" x2="392" y1="34" y2="746" class="life"/><text x="392" y="22" class="who">auth.rs</text>
+<line x1="540" x2="540" y1="34" y2="746" class="life"/><text x="540" y="22" class="who">ask.rs</text>
+<line x1="716" x2="716" y1="34" y2="746" class="life"/><text x="716" y="22" class="who">llm.rs</text>
+<line x1="866" x2="866" y1="34" y2="746" class="life"/><text x="866" y="22" class="who">Claude</text>
+<line x1="1010" x2="1010" y1="34" y2="746" class="life"/><text x="1010" y="22" class="who">store.rs, s3.rs</text>
+<line x1="112" x2="259" y1="64" y2="64" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="119" y="58" class="lab l">POST …/asks</text>
+<path d="M262 91h16v12h-13" class="s-relay" marker-end="url(#m-relay)"/><text x="286" y="101" class="lab l">stamp(), then read the body</text>
+<line x1="264" x2="537" y1="132" y2="132" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="271" y="126" class="lab l">create_ask()</text>
+<line x1="538" x2="395" y1="166" y2="166" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="531" y="160" class="lab r">current_user()</text>
+<path d="M540 193h16v12h-13" class="s-relay" marker-end="url(#m-relay)"/><text x="564" y="203" class="lab l">parse_multipart()</text>
+<path d="M540 227h16v12h-13" class="s-relay" marker-end="url(#m-relay)"/><text x="564" y="237" class="lab l">decide()</text>
+<path d="M540 261h16v12h-13" class="s-relay" marker-end="url(#m-relay)"/><text x="564" y="271" class="lab l">spawn run_ask()</text>
+<line x1="538" x2="113" y1="302" y2="302" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="531" y="296" class="lab r">event: accepted</text>
+<line x1="542" x2="713" y1="336" y2="336" class="s-model" marker-end="url(#m-model)"/>
+<text x="549" y="330" class="lab l">stream_answer()</text>
+<line x1="542" x2="1007" y1="370" y2="370" class="s-store" marker-end="url(#m-store)"/>
+<text x="549" y="364" class="lab l">insert_ask(), beside the call</text>
+<line x1="718" x2="863" y1="404" y2="404" class="s-model" marker-end="url(#m-model)"/>
+<text x="725" y="398" class="lab l">claude_body()</text>
+<line x1="864" x2="719" y1="438" y2="438" class="s-model" marker-end="url(#m-model)"/>
+<text x="857" y="432" class="lab r">text deltas</text>
+<path d="M716 465h16v12h-13" class="s-model" marker-end="url(#m-model)"/><text x="740" y="475" class="lab l">feed(), scan_answers()</text>
+<line x1="714" x2="543" y1="506" y2="506" class="s-model" marker-end="url(#m-model)"/>
+<text x="707" y="500" class="lab r">Event::Answers</text>
+<line x1="538" x2="113" y1="540" y2="540" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="531" y="534" class="lab r">event: answer</text>
+<line x1="542" x2="1007" y1="574" y2="574" class="s-store" marker-end="url(#m-store)"/>
+<text x="549" y="568" class="lab l">put_images(), after the answer</text>
+<line x1="714" x2="543" y1="608" y2="608" class="s-model" marker-end="url(#m-model)"/>
+<text x="707" y="602" class="lab r">Event::Final</text>
+<line x1="538" x2="113" y1="642" y2="642" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="531" y="636" class="lab r">event: review</text>
+<line x1="542" x2="1007" y1="676" y2="676" class="s-store" marker-end="url(#m-store)"/>
+<text x="549" y="670" class="lab l">finish_ask(), one transaction</text>
+<line x1="538" x2="113" y1="710" y2="710" class="s-relay" marker-end="url(#m-relay)"/>
+<text x="531" y="704" class="lab r">event: done</text>
+</svg>
+
+  </figure>
+
+  <h3>On the phone, before the request</h3>
+  <ol class="text">
+    <li><code>AnswerView.shoot()</code> asks <code>AppModel.shutter()</code>, which asks <code>CaptureFlow</code> whether a photo may be taken now.</li>
+    <li><code>CameraController.snapshotJPEG()</code> encodes the newest video frame, already in memory. There is no shutter to wait for.</li>
+    <li>On Send, <code>AppModel.ask()</code> creates the card and its UUID. That UUID is the <code>Idempotency-Key</code> for the life of the ask, retries included.</li>
+    <li><code>RelayClient.ask()</code> posts the photos and turns the reply into <code>AskEvent</code> values. On a network error it sends the same key again after 0.4 s, then 1.5 s.</li>
+  </ol>
+
+  <h3>In the Rust relay</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>Stage</th><th>Function</th><th>What it does</th><th>What it hands on</th></tr></thead>
+    <tbody>
+      <tr><td>body</td><td><code>main::stamp</code></td><td>Stamps the arrival as soon as the headers are in. axum then reads the upload.</td><td><code>Arrival(Instant)</code> and the body as <code>Bytes</code></td></tr>
+      <tr><td>auth</td><td><code>auth::current_user</code></td><td>Recomputes the token's HMAC against the cached user row, compares in constant time.</td><td><code>User</code>, or a 401</td></tr>
+      <tr><td>form</td><td><code>ask::parse_multipart</code></td><td>Finds the boundaries with SIMD search. Checks count, size and JPEG magic bytes.</td><td><code>Form</code>, its photos being slices of the body</td></tr>
+      <tr><td>decide</td><td><code>ask::decide</code></td><td>Looks up the key and the session in memory.</td><td><code>Join</code>, <code>Replay</code>, <code>Run</code> or <code>Refuse</code></td></tr>
+      <tr><td>start</td><td><code>ask::run_ask</code></td><td>Runs as its own task, so a phone that hangs up cancels nothing. Emits <code>accepted</code>.</td><td><code>llm::Request</code></td></tr>
+      <tr><td>answer</td><td><code>llm::stream_answer</code>, <code>scan_answers</code></td><td>Streams the reply and scans it. The moment the <code>answers</code> array closes, it goes out.</td><td><code>Event::Answers</code> over a channel</td></tr>
+      <tr><td>review</td><td><code>Reply::finish</code>, <code>build_questions</code></td><td>Reads the stop reason before the content, then pairs answers with reviews.</td><td><code>Event::Final</code></td></tr>
+      <tr><td>store</td><td><code>s3::put_images</code>, <code>store::finish_ask</code></td><td>Waits for the photo, then writes the call, the questions and the status in one transaction.</td><td><code>done</code>, and the key becomes <code>Stored</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>Back on the phone, <code>SSEParser</code> feeds <code>AskItem.apply()</code>, and the card redraws on <code>answer</code> without waiting for <code>done</code>. Within 30 s the Python relay's <code>embed_missing()</code> picks up the new question and makes it searchable.</p>
+</section>
+
+<section id="flows">
+  <h2>Other flows</h2>
+  <dl class="flow">
+    <dt>A retry</dt>
+    <dd class="path">RelayClient.ask → create_ask → decide → Flight::stream, or store::ask_result → replay</dd>
+    <dd>If the ask is running, the second request joins its <code>Flight</code> and receives every event from the first one. If it finished, the stored result goes out as the same events. If a crash left it pending, it runs again under the same <code>ask_id</code>.</dd>
+    <dt>Any route Rust does not own</dt>
+    <dd class="path">main::proxy → FastAPI route → store.py → streamed back</dd>
+    <dd>Method, path, headers and body pass unchanged, minus the headers that belong to one connection. The reply is forwarded as it arrives, never collected first.</dd>
+    <dt>Signing in</dt>
+    <dd class="path">SignInView → AppModel+SignIn → proxy → accounts.email_login → store.account → signin.py → config.make_token</dd>
+    <dd>The token is <code>user_id.HMAC(secret, user_id:version)</code>. Nothing is stored per token, so any relay with the secret can check it without I/O. Raising the version ends them all.</dd>
+    <dt>Practice</dt>
+    <dd class="path">web/index.html → proxy → practice_next → store.next_question → practice_attempt → grade</dd>
+    <dd>The question is sent without its answer. Grading ignores case, accents and punctuation.</dd>
+    <dt>Relay mode on an iPad</dt>
+    <dd class="path">HTTPServer → RelayCore.handle → LLMClient.stream → HTTPResponder.event</dd>
+    <dd>An actor replaces the locks, a JSON file replaces Postgres. The phone cannot tell the difference on the ask path.</dd>
+  </dl>
+</section>
+
+<section id="fast">
+  <h2>Why it is fast</h2>
+  <p>The obvious move was a rewrite in a faster language. It was measured first: with the original design unchanged, Rust was no faster than Python. Latency came down when work left the critical path. Rust is what let the remainder use every core.</p>
+  <figure class="panel scroll">
+    <table class="cmp">
+      <thead><tr><th>Design, 30 phones at once</th><th>p95, ms (dashed: the 10 ms budget)</th><th class="n">p50</th><th class="n">p99</th></tr></thead>
+      <tbody>
+        <tr><td>Python, photo upload beside the call</td><td class="plot"><div class="hb" style="--v:32.1"><i></i><span>32.1</span></div></td><td class="n">19.5</td><td class="n">74.3</td></tr>
+        <tr><td>Rust, same design</td><td class="plot"><div class="hb" style="--v:41.3"><i></i><span>41.3</span></div></td><td class="n">20.1</td><td class="n">44.2</td></tr>
+        <tr><td>Python, upload after the answer</td><td class="plot"><div class="hb" style="--v:21.3"><i></i><span>21.3</span></div></td><td class="n">12.1</td><td class="n">25.1</td></tr>
+        <tr><td>Rust, upload after the answer</td><td class="plot"><div class="hb" style="--v:15.3"><i></i><span>15.3</span></div></td><td class="n">8.1</td><td class="n">21.4</td></tr>
+        <tr><td>Rust, check in memory, upload beside</td><td class="plot"><div class="hb" style="--v:13.6"><i></i><span>13.6</span></div></td><td class="n">3.4</td><td class="n">20.6</td></tr>
+        <tr class="win"><td>Rust, check in memory, upload after</td><td class="plot"><div class="hb" style="--v:8.4"><i></i><span>8.4</span></div></td><td class="n">2.4</td><td class="n">11.8</td></tr>
+      </tbody>
+    </table>
+    <figcaption>Request headers in to model call start. Fake model, one 300 KB photo per ask, 360 asks a run, median of three runs. Measured on 7 December 2026 on this Mac (BUILD_PLAN_RUST.md, phases 1 to 3), not today.</figcaption>
+  </figure>
+
+  <h3>1. No database before the model call</h3>
+  <p>The old check, "has this key been answered already?", was one Postgres round trip: 0.33 ms in a tight loop, 4.98 ms after one second of idle. Quiz questions are always preceded by idle, so a normal benchmark hides this cost. The Rust relay loads every key and session at startup and answers from a <code>HashMap</code>.</p>
+  <p>That is only correct if no one else writes asks. So it is enforced: at startup the relay takes a Postgres advisory lock on a dedicated connection, then loads. A second relay refuses to start. If the lock's connection drops, the relay exits within seconds rather than trust stale memory.</p>
+
+  <h3>2. Storage waits its turn</h3>
+  <p>An upload that runs beside this ask's model call runs in front of the next ask in the burst. They share the machine's I/O path and its cores. The photo therefore starts uploading when the answer is out. The small <code>asks</code> row is written beside the call, in its own task.</p>
+
+  <h3>3. The answer leaves before the reply is finished</h3>
+  <p>This is the largest gain a person can feel, and no systems language gives it to you. The schema puts <code>answers</code> before <code>reviews</code>, so the model writes the useful tokens first. The scanner sends them when the array closes, while the explanation is still being written.</p>
+
+  <h3>4. Connections are already open</h3>
+  <p>While answer mode is on screen the phone calls <code>/v1/warm</code> every 25 s. That refreshes the cached user row and keeps the TLS connection to the provider open. The session is created before the first tap.</p>
+</section>
+
+<section id="rust">
+  <h2>The Rust parts worth reading</h2>
+  <p>Nothing here is exotic. Each item removes a copy, a wait or a way to be wrong.</p>
+
+  <h3>Photos are never copied on the way in</h3>
+  <pre><code><i>// ask.rs, parse_multipart: a slice shares the request body's buffer</i>
+let part = body.slice(pair[0] + delimiter.len()..pair[1]);
+<i>…</i>
+"images" => form.images.push(data),</code></pre>
+  <p><code>Bytes</code> is a reference-counted view. The form, the model request and the S3 upload hold handles to the same memory, so <code>images.clone()</code> copies a few words, not 300 KB. The first real copy is the base64 text the Messages API requires.</p>
+
+  <h3>One lock, held for a lookup</h3>
+  <pre><code><i>// ask.rs, decide: looked up and inserted under one lock, so one flight per key</i>
+let mut keys = app.keys.lock().unwrap();
+let ask_id = match keys.get(&amp;key) {
+    Some(KeyState::InFlight(flight)) =&gt; return Decision::Join(flight.clone()),
+    <i>…</i>
+};
+keys.insert(key, KeyState::InFlight(flight.clone()));</code></pre>
+  <p>A plain <code>std::sync::Mutex</code> is right here because no <code>await</code> happens while it is held. The compiler checks that for you: its guard is not <code>Send</code>, so a handler holding one across an <code>await</code> does not build. The session lookup that can wait on I/O runs before the lock is taken, and the key is checked again after.</p>
+
+  <h3>Joiners cannot miss an event</h3>
+  <pre><code><i>// ask.rs, Flight::stream: register first, then read the state</i>
+let woken = flight.wake.notified();
+tokio::pin!(woken);
+woken.as_mut().enable();</code></pre>
+  <p>Reading first and registering second leaves a gap in which an event can arrive unseen. Registering first closes it. Events are kept as finished <code>Bytes</code>, so ten readers cost ten handle copies.</p>
+
+  <h3>Cleanup that cannot be skipped</h3>
+  <p><code>Guard</code> implements <code>Drop</code>: on success, on error and on panic, the stream ends and the key stops being in flight. <code>tokio::select!</code> races the model against a hard cap of deadline plus grace, so no ask runs forever.</p>
+
+  <h3>Protocols as state machines</h3>
+  <p><code>Reply::feed()</code> takes one event of Claude's stream at a time and touches no network. The tests replay whole conversations: refusals, cut replies, a model swap halfway through. The Swift <code>SSEParser</code> and <code>CaptureFlow</code> follow the same idea.</p>
+</section>
+
+<section id="runtime">
+  <h2>Check the run time</h2>
+  <p>The repository already measured the total before the model call. It could not say which function spent it. <code>relay-rs/src/timing.rs</code> adds that: a stopwatch with named stages, carried by each ask and printed on its log line.</p>
+
+  <h3>The clock, if you come from C++</h3>
+  <p>Rust's counterpart to <code>std::chrono</code> is <code>std::time</code>, in the standard library. The crate named <code>chrono</code> is something else, a calendar library, and this project does not need it.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>C++</th><th>Rust</th><th>Use it for</th></tr></thead>
+    <tbody>
+      <tr><td><code>steady_clock::now()</code></td><td><code>Instant::now()</code></td><td>Measuring. It never goes backwards.</td></tr>
+      <tr><td><code>duration_cast&lt;microseconds&gt;(b - a)</code></td><td><code>(b - a).as_micros()</code></td><td>The result, as an integer.</td></tr>
+      <tr><td><code>system_clock::now()</code></td><td><code>SystemTime::now()</code></td><td>Dates only, as in <code>s3.rs</code>. The system can move this clock.</td></tr>
+    </tbody>
+  </table></div>
+  <pre><code>let mut watch = Stopwatch::since(arrival.0);   <i>// started when the headers arrived</i>
+watch.lap("body");                             <i>// each lap starts where the last one ended</i>
+let user = match auth::current_user(…).await { … };
+watch.lap("auth");
+<i>…</i>
+let pre_model_us = watch.total().as_micros();  <i>// the stored metric is the sum of the laps</i></code></pre>
+  <p>Because laps share their edges, no time can fall between two stages. Nothing is locked, and the eight laps of an ask cost about 0.4 µs together.</p>
+
+  <h3>Run it</h3>
+  <pre><code>cd relay-rs &amp;&amp; cargo build --release
+caffeinate -is ./target/release/burst burst --relay rust --phones 30 --runs 3   <i># a class taps at once</i>
+caffeinate -is ./target/release/burst burst --relay rust --phones 1  --runs 3   <i># one phone, after idle</i>
+caffeinate -is ./target/release/burst dbhop                                     <i># the database hop alone</i></code></pre>
+  <p><code>burst</code> starts its own relay on the test database with the fake model. It costs nothing and cannot touch your data. It needs Docker up and the migrations applied. Your own relay prints the same stages for every ask, once you rebuild and restart it.</p>
+
+  <h3>What it says on this Mac</h3>
+  <p>For one phone the relay spends 0.3 ms before the model call, at the median. For thirty at once it is 3 ms, and nearly all of it is <code>body</code>: thirty 300 KB photos arriving on eight cores. The relay's own decisions take microseconds. To go faster, make the photo smaller, not the code cleverer.</p>
+  <div class="tbl"><table class="stages">
+    <thead><tr><th>Stage, ms</th><th class="n">One phone, p50</th><th class="n">p95</th><th class="n">Thirty at once, p50</th><th class="n">p95</th></tr></thead>
+    <tbody><tr style="--c:var(--relay)"><td>body</td><td class="n">0.18</td><td class="n">0.52</td><td class="n">2.58</td><td class="n">11.2</td></tr>
+<tr style="--c:var(--relay)"><td>auth</td><td class="n">0.016</td><td class="n">0.046</td><td class="n">0.005</td><td class="n">0.083</td></tr>
+<tr style="--c:var(--relay)"><td>form</td><td class="n">0.036</td><td class="n">0.10</td><td class="n">0.028</td><td class="n">0.17</td></tr>
+<tr style="--c:var(--relay)"><td>decide</td><td class="n">0.024</td><td class="n">0.12</td><td class="n">0.005</td><td class="n">0.22</td></tr>
+<tr style="--c:var(--relay)"><td>start</td><td class="n">0.070</td><td class="n">0.24</td><td class="n">0.029</td><td class="n">0.24</td></tr>
+<tr style="--c:var(--model)"><td>answer</td><td class="n">62.4</td><td class="n">63.5</td><td class="n">67.8</td><td class="n">84.4</td></tr>
+<tr style="--c:var(--model)"><td>review</td><td class="n">62.4</td><td class="n">63.6</td><td class="n">61.3</td><td class="n">63.3</td></tr>
+<tr style="--c:var(--store)"><td>store</td><td class="n">8.43</td><td class="n">158</td><td class="n">328</td><td class="n">2,489</td></tr>
+</tbody>
+  </table></div>
+  <p class="small">Measured on 13 December 2026, 120 asks for one phone, 2,880 for thirty (the median of four passes). The Mac was not quiet: another job was running iOS UI tests the whole time, so read the p95 columns as an upper bound and run it again on an idle machine. Each stage has its own percentile, so a column does not add up.</p>
+  <p><code>store</code> is long in a burst: thirty photo uploads and thirty transactions at once, on a busy Mac. Nobody waits for it: the answer and the review are already on the phone. It only delays <code>done</code>.</p>
+  <p>The stopwatch itself changes nothing that can be measured. The relay with and without it, run in turn, eight runs each under the same load: median p50 3.4 ms without and 3.0 ms with, median p95 9.7 ms and 9.4 ms. The p99 values were too scattered to compare (8 to 21 ms without, 10 to 68 ms with); repeat that on an idle Mac before trusting it.</p>
+
+
+  <h3>Read your own log</h3>
+  <div class="panel">
+    <label for="log">Paste lines from the relay's log</label>
+    <textarea id="log" spellcheck="false" aria-describedby="tool-note">ask user=burst0 ask=7d60ebf7-b933-4a94-9804-040c6cf5a181 deadline=10s model=fake status=answered ttfa_ms=60 total_ms=122 overhead_ms=0 pre_model_us=2378 db_before_model=0 stages=body:2294,auth:5,form:32,decide:10,start:34,answer:60922,review:61840,store:132292
+ask user=burst29 ask=9c2b48a8-f06e-40ce-951f-7981582c4f6a deadline=10s model=fake status=answered ttfa_ms=64 total_ms=125 overhead_ms=1 pre_model_us=3438 db_before_model=0 stages=body:2377,auth:984,form:28,decide:4,start:41,answer:63279,review:61416,store:194403
+ask user=burst10 ask=c553b2aa-c7b6-4534-a54d-b687c7c8053a deadline=10s model=fake status=answered ttfa_ms=74 total_ms=136 overhead_ms=0 pre_model_us=2340 db_before_model=0 stages=body:2275,auth:4,form:37,decide:3,start:18,answer:74905,review:62028,store:181747
+ask user=burst12 ask=0949f527-ab3d-4f95-96c7-673d9319f5eb deadline=10s model=fake status=answered ttfa_ms=62 total_ms=124 overhead_ms=0 pre_model_us=3070 db_before_model=0 stages=body:2308,auth:664,form:30,decide:12,start:54,answer:61471,review:62019,store:197869
+ask user=burst7 ask=3f829322-228e-4415-a14f-9fdfb321abf0 deadline=10s model=fake status=answered ttfa_ms=64 total_ms=125 overhead_ms=0 pre_model_us=2571 db_before_model=0 stages=body:2486,auth:4,form:27,decide:7,start:45,answer:64457,review:60921,store:196941
+ask user=burst17 ask=e274e428-2bbd-4658-a6e1-a5bffc31bd4d deadline=10s model=fake status=answered ttfa_ms=60 total_ms=121 overhead_ms=0 pre_model_us=3596 db_before_model=0 stages=body:3519,auth:4,form:39,decide:3,start:29,answer:60125,review:61495,store:203086
+ask user=burst25 ask=d1885c10-531e-4b53-9f26-8c87bd850521 deadline=10s model=fake status=answered ttfa_ms=63 total_ms=123 overhead_ms=0 pre_model_us=666 db_before_model=0 stages=body:596,auth:4,form:39,decide:5,start:21,answer:62980,review:60493,store:219570
+ask user=burst5 ask=71d9d08f-8afa-4149-9f68-3d6cec6e58a6 deadline=10s model=fake status=answered ttfa_ms=69 total_ms=129 overhead_ms=0 pre_model_us=2544 db_before_model=0 stages=body:2444,auth:4,form:45,decide:6,start:44,answer:69254,review:60590,store:214350
+ask user=burst18 ask=3630046d-83de-4bb3-af41-07784e696023 deadline=10s model=fake status=answered ttfa_ms=63 total_ms=124 overhead_ms=0 pre_model_us=3588 db_before_model=0 stages=body:3539,auth:3,form:23,decide:3,start:18,answer:63164,review:61299,store:220313
+ask user=burst23 ask=b6c5a0fd-c2e8-4725-ae48-852184b0220e deadline=10s model=fake status=answered ttfa_ms=69 total_ms=130 overhead_ms=0 pre_model_us=990 db_before_model=0 stages=body:904,auth:4,form:45,decide:5,start:30,answer:69491,review:61212,store:220663
+ask user=burst4 ask=592851e4-188a-4f2e-9670-7736d93beed7 deadline=10s model=fake status=answered ttfa_ms=68 total_ms=130 overhead_ms=0 pre_model_us=2307 db_before_model=0 stages=body:2250,auth:4,form:28,decide:3,start:20,answer:68555,review:61617,store:224431
+ask user=burst8 ask=d587ea2f-a1ef-48e1-a452-744ec11aa2dc deadline=10s model=fake status=answered ttfa_ms=61 total_ms=123 overhead_ms=0 pre_model_us=1941 db_before_model=0 stages=body:1809,auth:18,form:36,decide:17,start:59,answer:61383,review:61909,store:241285
+ask user=burst16 ask=7b10d1ee-402c-474e-a396-4fd73a789daf deadline=10s model=fake status=answered ttfa_ms=66 total_ms=127 overhead_ms=0 pre_model_us=2491 db_before_model=0 stages=body:2440,auth:4,form:27,decide:3,start:16,answer:66048,review:60974,store:248399
+ask user=burst28 ask=bba86a5c-4bc0-43bc-8ba8-a4567246d598 deadline=10s model=fake status=answered ttfa_ms=63 total_ms=125 overhead_ms=0 pre_model_us=2280 db_before_model=0 stages=body:2223,auth:4,form:28,decide:3,start:20,answer:63838,review:61196,store:252208
+ask user=burst6 ask=22079ec8-57e3-4def-a17f-01eaa806d9cc deadline=10s model=fake status=answered ttfa_ms=64 total_ms=125 overhead_ms=0 pre_model_us=2637 db_before_model=0 stages=body:1796,auth:3,form:25,decide:3,start:808,answer:64133,review:60618,store:255083
+ask user=burst27 ask=4fb4a8a0-88f4-478e-a1f9-d7e00790e9f1 deadline=10s model=fake status=answered ttfa_ms=65 total_ms=126 overhead_ms=0 pre_model_us=2560 db_before_model=0 stages=body:2479,auth:5,form:26,decide:9,start:39,answer:65922,review:60915,store:259232
+ask user=burst15 ask=5b82d284-0639-4925-a9e8-9d14ecb93524 deadline=10s model=fake status=answered ttfa_ms=67 total_ms=129 overhead_ms=0 pre_model_us=3330 db_before_model=0 stages=body:2652,auth:3,form:641,decide:10,start:22,answer:67110,review:61322,store:258013
+ask user=burst21 ask=817be9e5-bc37-4a7c-b3f4-42ba83f92397 deadline=10s model=fake status=answered ttfa_ms=73 total_ms=134 overhead_ms=0 pre_model_us=3245 db_before_model=0 stages=body:3188,auth:4,form:30,decide:3,start:18,answer:73391,review:60713,store:262569
+ask user=burst9 ask=7f472337-c710-49c6-ba8d-d79416137f98 deadline=10s model=fake status=answered ttfa_ms=71 total_ms=134 overhead_ms=0 pre_model_us=2447 db_before_model=0 stages=body:2395,auth:4,form:27,decide:3,start:17,answer:71791,review:62322,store:269951
+ask user=burst19 ask=0d2c661d-298c-4552-a268-ffaaf562e6ee deadline=10s model=fake status=answered ttfa_ms=76 total_ms=138 overhead_ms=1 pre_model_us=2973 db_before_model=0 stages=body:1700,auth:6,form:1241,decide:3,start:21,answer:75039,review:62110,store:268141
+ask user=burst2 ask=3dd23817-4f61-4820-a2e0-df65df7e6291 deadline=10s model=fake status=answered ttfa_ms=76 total_ms=137 overhead_ms=0 pre_model_us=1528 db_before_model=0 stages=body:1457,auth:4,form:31,decide:4,start:30,answer:75976,review:61952,store:270850
+ask user=burst22 ask=aa526a1d-48c3-4ae0-a494-bc7dbe732d88 deadline=10s model=fake status=answered ttfa_ms=73 total_ms=134 overhead_ms=0 pre_model_us=2779 db_before_model=0 stages=body:2694,auth:3,form:57,decide:3,start:20,answer:72964,review:61468,store:275171
+ask user=burst24 ask=de807d7d-ff3e-4c35-af1a-7b1d405f7bdc deadline=10s model=fake status=answered ttfa_ms=71 total_ms=132 overhead_ms=0 pre_model_us=3671 db_before_model=0 stages=body:3616,auth:4,form:28,decide:3,start:18,answer:70992,review:61517,store:279283
+ask user=burst14 ask=ef7ceccf-d202-4d81-b912-1b85048c5e32 deadline=10s model=fake status=answered ttfa_ms=71 total_ms=134 overhead_ms=0 pre_model_us=2298 db_before_model=0 stages=body:2220,auth:4,form:27,decide:14,start:32,answer:71886,review:62380,store:283337
+ask user=burst1 ask=01c3145a-de2e-410d-95aa-3b96465c9f6c deadline=10s model=fake status=answered ttfa_ms=74 total_ms=134 overhead_ms=0 pre_model_us=2832 db_before_model=0 stages=body:2778,auth:4,form:24,decide:9,start:16,answer:74034,review:60507,store:286190
+ask user=burst11 ask=fda47965-5945-436f-a447-036276119df3 deadline=10s model=fake status=answered ttfa_ms=71 total_ms=133 overhead_ms=0 pre_model_us=2118 db_before_model=0 stages=body:2025,auth:4,form:57,decide:3,start:26,answer:71502,review:61473,store:290141
+ask user=burst26 ask=37e0f671-f184-48d6-8ad3-b6ec467e4229 deadline=10s model=fake status=answered ttfa_ms=73 total_ms=134 overhead_ms=0 pre_model_us=5009 db_before_model=0 stages=body:4944,auth:4,form:31,decide:6,start:22,answer:73938,review:60966,store:297896
+ask user=burst13 ask=0f43cba9-2f34-452d-b723-a937e42da3aa deadline=10s model=fake status=answered ttfa_ms=75 total_ms=136 overhead_ms=0 pre_model_us=2527 db_before_model=0 stages=body:2379,auth:4,form:88,decide:12,start:42,answer:74968,review:61192,store:301063
+ask user=burst3 ask=df7665e0-c3c3-45e3-b69e-d78a2cddca21 deadline=10s model=fake status=answered ttfa_ms=75 total_ms=136 overhead_ms=0 pre_model_us=2374 db_before_model=0 stages=body:2279,auth:5,form:30,decide:5,start:54,answer:75214,review:61207,store:305148
+ask user=burst20 ask=fe9a2582-aaf5-45b1-b9ae-ddbab95c04ef deadline=10s model=fake status=answered ttfa_ms=71 total_ms=132 overhead_ms=0 pre_model_us=2207 db_before_model=0 stages=body:2111,auth:5,form:34,decide:10,start:44,answer:71625,review:60559,store:309555</textarea>
+    <p id="tool-note" class="small" role="status"></p>
+    <div id="tool" class="trace"></div>
+    <div class="tbl"><table id="tool-table"><thead><tr><th>Stage</th><th class="n">p50, ms</th><th class="n">p95, ms</th><th class="n">p99, ms</th></tr></thead><tbody></tbody></table></div>
+    <p class="small">The lines stay in this page; nothing is sent. After a <code>burst</code> run they are in <code>relay-rs/target/burst-relay.log</code>.</p>
+  </div>
+
+  <h3>The other programs keep time too</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>Program</th><th>Clock</th><th>What it records</th><th>Where to read it</th></tr></thead>
+    <tbody>
+      <tr><td>iOS app</td><td><code>ContinuousClock</code></td><td>Tap to request, tap to answer</td><td>The answer card; <code>asks.client_prep_ms</code></td></tr>
+      <tr><td>Rust relay</td><td><code>Instant</code></td><td>Eight stages of every ask</td><td><code>stages=</code> in the log; <code>asks.pre_model_us</code></td></tr>
+      <tr><td>Python relay</td><td><code>perf_counter()</code></td><td>The total before the model call, no stages</td><td><code>asks.pre_model_us</code></td></tr>
+      <tr><td>Either relay</td><td></td><td>The model: time to the answers, time to the end</td><td><code>llm_calls.ttfa_ms</code>, <code>latency_ms</code></td></tr>
+    </tbody>
+  </table></div>
+  <pre><code><i>-- the slowest asks before the model call, over the last day</i>
+select id, pre_model_us / 1000.0 as before_model_ms, ttfa_ms, total_ms, model
+from asks where created_at &gt; now() - interval '1 day'
+order by pre_model_us desc nulls last limit 10;</code></pre>
+</section>
+
+<section id="limits">
+  <h2>Limits I would raise in review</h2>
+  <ul class="text">
+    <li><b>No real model call is on record.</b> The plan, last updated on 10 December, says none was ever made from Rust, Python or Swift. Every number here uses the fake model, over loopback. Time to a real answer is unknown.</li>
+    <li><b>The 10 ms budget is met at the median run, not in every run.</b> With the final code on 7 December, three of nine burst runs had a p95 above 10 ms, and the p99 goal was missed by 0.4 ms.</li>
+    <li><b>The metric stops before the request is built.</b> <code>pre_model_us</code> ends when the model task starts. Encoding the photo as base64 and serialising the body come after it, inside <code>answer</code>. For a 300 KB photo that work took 0.63 ms at the median in a one-off benchmark, twice what one phone spends before it. If the budget ever tightens, this is the first thing to measure and stream.</li>
+    <li><b>On Wi-Fi the metric will include the radio.</b> The clock starts when the headers arrive, and the photo arrives after them. Over loopback that gap is tiny. Over a real network <code>body</code> is the transfer time of 300 KB, which can pass 10 ms on its own with the relay idle. Judge the code by <code>auth</code> to <code>start</code>, and the network by <code>body</code>.</li>
+    <li><b>The upload is read whole before any check.</b> A refused token still costs the body. The size limit bounds it, and it keeps the parser simple.</li>
+    <li><b>One writer means one relay.</b> The memory check does not survive a second instance. <code>BUILD_PLAN_MULTIPROCESS.md</code> holds the design for that case, and it costs a database write before each call.</li>
+    <li><b>Keys stay in memory for the life of the process.</b> 110,261 asks loaded in 70 ms, so this is fine for a classroom and worth watching beyond it.</li>
+    <li><b>The Rust client makes one attempt.</b> Python's SDK retries once on 429 and 5xx.</li>
+    <li><b>The app was read, not run, for this page.</b> BUILD_PLAN.md §11, also of 10 December, lists what had never been built in Xcode or tried on a device.</li>
+  </ul>
+</section>
+
+<section id="change">
+  <h2>Where to change things</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>You want to</th><th>Start in</th><th>Do not forget</th></tr></thead>
+    <tbody>
+      <tr><td>Use another model for a deadline</td><td><code>PROFILE_5</code> … <code>PROFILE_60</code> in <code>.env</code></td><td>Restart both relays</td></tr>
+      <tr><td>Change the prompt or the schema</td><td><code>shared/</code></td><td><code>answers</code> stays first</td></tr>
+      <tr><td>Add a field to the ask stream</td><td>BUILD_PLAN.md §6</td><td>Python, Rust and Swift together, and <code>test_contract.py</code></td></tr>
+      <tr><td>Add a route without a deadline</td><td><code>relay/app/main.py</code></td><td>Nothing in Rust: the proxy passes it on</td></tr>
+      <tr><td>Add a column</td><td>A new <code>00N_*.sql</code> in <code>relay/migrations/</code></td><td>Never edit an applied file</td></tr>
+      <tr><td>Time one more step of an ask</td><td><code>watch.lap("name")</code> in <code>ask.rs</code></td><td>The log-line test in <code>test_relay_rs.py</code></td></tr>
+      <tr><td>Touch anything before the model call</td><td><code>ask.rs</code></td><td><code>burst</code>, three runs, before and after</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<footer>
+  <p>Written on 13 December 2026 from the code in this working tree, uncommitted changes included. Stage timings: Apple M3, 8 cores, Postgres and RustFS in Docker, fake model. Design comparisons are quoted from BUILD_PLAN_RUST.md and dated where they appear.</p>
+</footer>
+</main>
+</div>
+
+<script>
+"use strict";
+const KIND = { answer: "model", review: "model", store: "store" };
+const WHAT = {
+  before: "everything before the model call, magnified below",
+  body: "reading the upload", auth: "checking the token", form: "splitting the form, checking the photos",
+  decide: "new ask, retry or replay, from memory", start: "handing over to the ask's own task",
+  answer: "the model, up to the end of its answers", review: "the rest of the model's reply", store: "the photo, then one transaction",
+};
+const kind = stage => KIND[stage] || "relay";
+const ms = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3);
+
+/** Every `stages=a:1,b:2` (microseconds) of a log, as [[stage, ms], …] per ask. */
+function parseLog(text) {
+  return [...text.matchAll(/\bstages=(\S+)/g)]
+    .map(m => m[1].split(",").map(s => s.split(":")).filter(([name, us]) => /^\w+$/.test(name) && /^\d+$/.test(us)).map(([name, us]) => [name, us / 1000]))
+    .filter(laps => laps.length);
+}
+
+/** The same nearest-rank percentile as burst.rs. */
+function pct(values, p) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.round(p / 100 * (sorted.length - 1))];
+}
+
+/** One ask drawn twice: whole, then the part before the model call magnified. */
+function drawTrace(root, laps) {
+  root.replaceChildren();
+  if (!laps) return;
+  const sum = list => list.reduce((total, [, v]) => total + v, 0);
+  const before = laps.filter(([stage]) => kind(stage) === "relay");
+  const readout = document.createElement("p");
+  readout.className = "readout";
+  const hint = readout.textContent = "Point at a block, or tab to it, for its time.";
+  const row = (title, list) => {
+    const cap = document.createElement("div"), bar = document.createElement("div");
+    cap.className = "cap"; bar.className = "bar";
+    const name = document.createElement("b"), total = document.createElement("span");
+    name.textContent = title; total.textContent = `${ms(sum(list))} ms`;
+    cap.append(name, total);
+    for (const [stage, v] of list) {
+      const block = document.createElement("button");
+      block.type = "button";
+      block.style.cssText = `flex: ${v / sum(list) * 1000} 1 0; --c: var(--${kind(stage)})`;
+      const text = `${stage}: ${ms(v)} ms, ${WHAT[stage] || "a stage of the ask"}`;
+      block.setAttribute("aria-label", text);
+      const show = () => { readout.textContent = text; }, hide = () => { readout.textContent = hint; };
+      block.addEventListener("pointerenter", show); block.addEventListener("focus", show);
+      block.addEventListener("pointerleave", hide); block.addEventListener("blur", hide);
+      block.dataset.label = stage;
+      bar.append(block);
+    }
+    root.append(cap, bar);
+    return bar;
+  };
+  // Whole: the relay's five stages are one block, or their five minimum widths would exaggerate them.
+  const after = laps.filter(([stage]) => kind(stage) !== "relay");
+  const bars = [row("The whole ask", before.length ? [["before", sum(before)], ...after] : after)];
+  if (before.length) {
+    const share = Math.max(sum(before) / sum(laps) * 1000, 2);
+    root.insertAdjacentHTML("beforeend", `<svg class="zoom" viewBox="0 0 1000 34" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H${share}L1000 34H0z"/></svg>`);
+    bars.push(row("Before the model call, magnified", before));
+  }
+  root.append(readout);
+  // A label only where it fits: the others are in the readout and the table.
+  const fit = () => bars.forEach(bar => [...bar.children].forEach(b => {
+    const fits = b.clientWidth >= b.dataset.label.length * 8 + 18;
+    b.textContent = fits ? b.dataset.label : ""; b.classList.toggle("thin", !fits);
+  }));
+  fit();
+  new ResizeObserver(fit).observe(root);
+}
+
+const log = document.getElementById("log"), note = document.getElementById("tool-note");
+function readLog() {
+  const asks = parseLog(log.value), body = document.querySelector("#tool-table tbody");
+  body.replaceChildren();
+  document.querySelector("#tool-table").hidden = !asks.length;
+  if (!asks.length) {
+    note.textContent = "No ask with stages in this text. Look for lines that start with \"ask user=\" and end with \"stages=\". An older relay does not print them: rebuild and restart it.";
+    return drawTrace(document.getElementById("tool"), null);
+  }
+  note.textContent = asks.length === 1 ? "1 ask." : `${asks.length} asks. The bars show the last one, the table all of them. Percentiles of separate stages do not add up.`;
+  drawTrace(document.getElementById("tool"), asks.at(-1));
+  const stages = new Map();
+  for (const laps of asks) for (const [stage, v] of laps) stages.set(stage, [...(stages.get(stage) || []), v]);
+  for (const [stage, values] of stages) {
+    const tr = body.insertRow();
+    tr.style.setProperty("--c", `var(--${kind(stage)})`);
+    tr.insertCell().textContent = stage;
+    for (const p of [50, 95, 99]) { const td = tr.insertCell(); td.className = "n"; td.textContent = ms(pct(values, p)); }
+  }
+}
+log.addEventListener("input", readLog);
+readLog();
+drawTrace(document.getElementById("hero"), parseLog("stages=body:249,auth:14,form:32,decide:17,start:57,answer:63034,review:62179,store:8172")[0]);
+
+// The smallest check that fails if the reading of a log breaks. Open the console to see it.
+console.assert(JSON.stringify(parseLog("x stages=body:1500,auth:2\nno\nstages=bad:x")) === '[[["body",1.5],["auth",0.002]]]', "parseLog");
+console.assert(pct([3, 1, 2], 50) === 2 && pct([1], 99) === 1, "pct");
+
+const links = [...document.querySelectorAll("nav a")];
+const seen = new IntersectionObserver(entries => entries.forEach(entry => {
+  if (entry.isIntersecting) links.forEach(a => a.hash === "#" + entry.target.id ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current"));
+}), { rootMargin: "-10% 0px -80% 0px" });
+document.querySelectorAll("section").forEach(section => seen.observe(section));
+</script>
+</body>
+</html>

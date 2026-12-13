@@ -515,6 +515,7 @@ dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p
     <li><b>p50, p95, p99</b>: half of the requests, 19 out of 20, and 99 out of 100 were faster than this.</li>
     <li><b>asks 360</b> is 30 phones times 12 rounds. <b>failures</b> must be 0.</li>
     <li><b>handler part</b> is the relay's own code. The rest is the 30 photos arriving at once.</li>
+    <li><b>where the time went</b> (Rust relay, since 13 December 2026, not shown above) follows with one line per stage. <a href="../2026-12-13/how_it_works.html#runtime">What each stage is</a>.</li>
     <li><b>The targets</b>: with 30 phones, p50 at most 5 ms and p95 at most 10 ms. With one phone, p95 at most 2 ms and p99 at most 10 ms.</li>
     <li><b>retry</b> passes when the model calls equal the taps and the three other counts are 0.</li>
     <li>Compare the <b>median of runs</b>, and treat a difference smaller than the <b>range over runs</b> as no difference.</li>
@@ -564,7 +565,7 @@ dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p
   <h2><span class="num">8</span>The iOS app</h2>
   <p>Needs Xcode 26 or later. The app targets iOS 18 and uses no outside package. Steps 8.1 to 8.5 use the Simulator, steps 8.6 to 8.12 a real iPhone.</p>
   <div class="callout warn">
-    <p><b>The app was rebuilt on 10 December 2026, and Xcode has never compiled the new one.</b> Build it with <a href="../2026-12-10/connect_and_sign_in.html#build">section 10 of the newer guide</a>, which also says what to do if the build is red. The steps below were corrected to the new screens, from the app's code.</p>
+    <p><b>The app was rebuilt on 10 December 2026. Xcode 27.2 builds it (13 December).</b> Build it with <a href="../2026-12-10/connect_and_sign_in.html#build">section 10 of the newer guide</a>, which also says what to do if the build is red. The steps below were corrected to the new screens, from the app's code.</p>
     <p><b>Not run in this check.</b> The check ran on Linux, which has no Xcode. These commands come from the project's own documents. Nothing has ever run on a physical iPhone or iPad: steps 8.9 to 8.11 are written from the app's code. Only the Mac side of steps 8.7, 8.8 and 8.12 was run, on Linux.</p>
   </div>
   <div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Terminal</div><div class="what"><h3>Run the app's tests</h3>
@@ -581,8 +582,8 @@ xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platf
 <div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c28">Copy</button></div><pre id="c28"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
 <p>Copy the line that starts with <code>xcrun simctl openurl booted</code> from its output and run it. The app opens and asks, under the title <b>New relay</b>: “Connect to localhost? Only continue if this is your own relay.” Click <b>Continue</b>. The app shows its three tabs: Answer, History, Settings.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.4</b>Simulator</div><div class="what"><h3>Ask a question</h3>
-<p>The Simulator has no camera, so the Answer tab shows a built-in demo question. Tap <b>Take photo</b>, then <b>Send to Mac</b>. With the fake model the first answer is B, followed by the review; the next ones are Au, C, Molière, then B again. Then repeat step 5.3's database query: one more ask, one more model call.</p>
-<p>To repeat the crash test of step 5.6 with the app, start the relay with <code>FAKE_TTFA_S=4</code>, tap <b>Take photo</b> and <b>Send to Mac</b>, kill the relay, and start it again within a few seconds. The app retries by itself and shows one answer.</p>
+<p>The Simulator has no camera, so the Answer tab shows a built-in demo question. Tap the camera button, then the check mark. With the fake model the first answer is B, followed by the review; the next ones are Au, C, Molière, then B again. Then repeat step 5.3's database query: one more ask, one more model call.</p>
+<p>To repeat the crash test of step 5.6 with the app, start the relay with <code>FAKE_TTFA_S=4</code>, tap the camera button and the check mark, kill the relay, and start it again within a few seconds. The app retries by itself and shows one answer.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.5</b>Simulator</div><div class="what"><h3>An iPad as the relay</h3>
 <p>Start an iPad simulator, run the app on it, choose "Use this device as a relay", and pick the provider "Demo answers (no model)" to stay free. A simulator build writes its pairing link to a file. Read it, then open it on the simulated iPhone:</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c29">Copy</button></div><pre id="c29"><code>xcrun simctl list devices booted            # note the two device ids
@@ -642,8 +643,8 @@ Practice page (keep this URL private, it contains the token):
 <p>This step pairs the phone with a token. To sign the phone in to an account instead, with the QR code of the relay's page or with an email and a password, follow <a href="../2026-12-10/connect_and_sign_in.html#qr">sections 6 and 7 of the newer guide</a>.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.11</b>iPhone</div><div class="what"><h3>Ask a question, then open the practice page</h3>
 <ol>
-  <li>At the bottom, choose the time to answer: 5, 10, 30 or 60 s.</li>
-  <li>Point the camera at a question and tap <b>Take photo</b>. The photo stays on screen with three buttons: <b>Retake</b>, <b>Send to Mac</b>, <b>Add page</b>. Tap <b>Send to Mac</b>. A countdown runs, then the answer appears in large type with the time it took, then the review under it. The time limit starts at <b>Send to Mac</b>.</li>
+  <li>The time to answer is 10 s. To choose 5, 30 or 60 s: <b>Settings</b>, part <b>Answers</b>, <b>Time limit</b>.</li>
+  <li>Point the camera at a question and tap the camera button. The photo stays on screen, with <b>Retake</b> and <b>Add page</b> above the buttons. Tap the check mark. A countdown runs, then the answer appears in large type with the time it took, then the review under it. The time limit starts at the check mark.</li>
   <li>With the fake model the answers come in turn, whatever the camera sees: <b>B</b> (the capital of Australia), <b>Au</b>, <b>C</b>, <b>Molière</b>, then B again. That is the result to expect from this test: it proves the way from the camera to the relay and back.</li>
   <li>Tap the <b>Settings</b> tab, then <b>Open the practice page</b>. Safari opens the page of step 5.4, already signed in, with your question in History.</li>
 </ol>

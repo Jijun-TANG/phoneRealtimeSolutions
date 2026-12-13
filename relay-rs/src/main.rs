@@ -8,6 +8,7 @@ mod config;
 mod llm;
 mod s3;
 mod store;
+mod timing;
 
 use std::{
     collections::HashMap,

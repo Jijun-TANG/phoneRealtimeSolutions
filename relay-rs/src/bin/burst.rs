@@ -7,12 +7,14 @@
 //! It starts the relay under test itself, on the TEST database and bucket with the fake model,
 //! so nothing it does can reach the development data or spend money. Results are read from
 //! Postgres (`asks.pre_model_us`: request headers in -> model call starts), which both relays write.
+//! For the Rust relay `burst` also says where that time went, stage by stage: `stages=` in its log.
 //!
 //!   cargo run --release --bin burst -- burst --relay python --phones 30 --runs 3
 //!   cargo run --release --bin burst -- retry --relay rust --taps 1000
 //!   cargo run --release --bin burst -- dbhop
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     process::Stdio,
     sync::Arc,
@@ -102,6 +104,29 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().expect("repository root").to_path_buf()
 }
 
+fn relay_log() -> PathBuf {
+    root().join("relay-rs/target/burst-relay.log")
+}
+
+/// Adds `body:1834,auth:3,…` (microseconds, relay-rs/src/timing.rs) of each measured ask to its
+/// stage, in milliseconds. The Python relay logs no stages: nothing is added.
+fn add_stages(log: &str, asks: &HashSet<String>, stages: &mut Vec<(String, Vec<f64>)>) {
+    for line in log.lines() {
+        let field = |name: &str| line.split(' ').find_map(|word| word.strip_prefix(name));
+        let (Some(id), Some(laps)) = (field("ask="), field("stages=")) else { continue };
+        if !asks.contains(id) {
+            continue; // a warm-up round
+        }
+        for (name, us) in laps.split(',').filter_map(|lap| lap.split_once(':')) {
+            let Ok(us) = us.parse::<f64>() else { continue };
+            match stages.iter_mut().find(|(stage, _)| stage == name) {
+                Some((_, all)) => all.push(us / 1000.0),
+                None => stages.push((name.to_string(), vec![us / 1000.0])),
+            }
+        }
+    }
+}
+
 fn secret() -> String {
     format!("test-secret-{}", "x".repeat(32)) // the same test secret as relay/tests
 }
@@ -125,7 +150,7 @@ async fn start_relay(o: &Opts) -> Option<Child> {
     }
     let root = root();
     let port = o.base.rsplit(':').next().unwrap().to_string();
-    let log = std::fs::File::create(root.join("relay-rs/target/burst-relay.log")).expect("log file");
+    let log = std::fs::File::create(relay_log()).expect("log file");
     let mut cmd = if o.relay == "rust" {
         let mut c = Command::new(root.join("relay-rs/target/release/relay-rs"));
         c.current_dir(&root);
@@ -293,6 +318,7 @@ async fn ask(mut stream: TcpStream, request: Vec<u8>) -> Reply {
 async fn burst(o: &Opts, pool: &PgPool) {
     let photo = Arc::new(photo(o.size));
     let (mut p50s, mut p95s, mut p99s) = (Vec::new(), Vec::new(), Vec::new());
+    let mut stages = Vec::new();
     println!(
         "burst: {} relay, {} phone(s) at once x {} rounds x {} runs, {} KB photo{}",
         o.relay, o.phones, o.rounds, o.runs, o.size / 1000,
@@ -301,7 +327,7 @@ async fn burst(o: &Opts, pool: &PgPool) {
     for run in 1..=o.runs {
         let relay = start_relay(o).await;
         let who = phones(pool, &o.base, o.phones).await;
-        let (mut keys, mut failures) = (Vec::new(), 0usize);
+        let (mut keys, mut asks, mut failures) = (Vec::new(), HashSet::new(), 0usize);
         for round in 0..o.rounds + 2 {
             let barrier = Arc::new(Barrier::new(o.phones));
             let mut handles = Vec::new();
@@ -325,6 +351,7 @@ async fn burst(o: &Opts, pool: &PgPool) {
                 if reply.status.as_deref() != Some("answered") {
                     failures += 1;
                 }
+                asks.extend(reply.ask_id);
             }
             tokio::time::sleep(Duration::from_millis(o.idle_ms)).await;
         }
@@ -345,12 +372,21 @@ async fn burst(o: &Opts, pool: &PgPool) {
         p95s.push(b);
         p99s.push(c);
         stop(relay).await;
+        if o.relay == "rust" {
+            add_stages(&std::fs::read_to_string(relay_log()).unwrap_or_default(), &asks, &mut stages);
+        }
     }
     let range = |xs: &[f64]| format!("{:.1}-{:.1}", xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
     println!(
         "  median of runs: p50 {:.1}  p95 {:.1}  p99 {:.1} ms   | range over runs: p50 {}  p95 {}  p99 {}",
         median(p50s.clone()), median(p95s.clone()), median(p99s.clone()), range(&p50s), range(&p95s), range(&p99s)
     );
+    if !stages.is_empty() {
+        println!("  where the time went, every run together (percentiles of each stage on its own: they do not add up)");
+    }
+    for (stage, mut ms) in stages {
+        println!("    {stage:<7} p50 {:8.3}  p95 {:8.3}  p99 {:8.3} ms", pct(&mut ms, 50.0), pct(&mut ms, 95.0), pct(&mut ms, 99.0));
+    }
 }
 
 async fn retry(o: &Opts, pool: &PgPool) {
@@ -465,4 +501,21 @@ fn main() {
                             [--size BYTES] [--idle-ms MS] [--taps N] [--gap-ms MS] [--model-ms MS] [--threads N] [--env KEY=VALUE]..."),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_are_read_from_the_log_for_the_measured_asks_only() {
+        let log = "relay-rs: single-writer lock held\n\
+                   ask user=a ask=warm-up deadline=10s stages=body:9000,auth:9\n\
+                   ask user=a ask=one deadline=10s stages=body:1500,auth:2\n\
+                   ask one: photo 1 not stored\n\
+                   ask user=b ask=two deadline=10s stages=body:500,auth:4\n";
+        let mut stages = Vec::new();
+        add_stages(log, &HashSet::from(["one".to_string(), "two".to_string()]), &mut stages);
+        assert_eq!(stages, vec![("body".to_string(), vec![1.5, 0.5]), ("auth".to_string(), vec![0.002, 0.004])]);
+    }
 }

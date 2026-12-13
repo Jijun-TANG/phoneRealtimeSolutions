@@ -58,6 +58,8 @@ public enum UIUserInterfaceIdiom: Int, Sendable { case unspecified = -1, phone, 
     open var contentMode: UIView.ContentMode { get { fatalError() } set {} }
     public enum ContentMode: Int, Sendable { case scaleToFill, scaleAspectFit, scaleAspectFill, redraw, center }
     open func layoutSubviews() {}
+    // doc: https://developer.apple.com/documentation/uikit/uiview/didmovetowindow() — iOS 2.0
+    open func didMoveToWindow() {}
     open func setNeedsLayout() {}
 }
 

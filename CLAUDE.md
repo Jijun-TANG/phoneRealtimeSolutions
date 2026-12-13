@@ -41,19 +41,21 @@ relay-rs/            Rust relay (Mac), the front door on port 8000: answers the 
   src/store.rs       all SQL of the Rust relay     src/s3.rs  photo upload, signed by hand
   src/auth.rs        signed tokens                 src/config.rs  environment, deadline profiles
   src/llm.rs         answers-first scanner, Claude over the Messages API (reqwest, no SDK), the fake model
-  src/bin/burst.rs   load generator: burst | retry | dbhop (fake model, test database)
+  src/timing.rs      stopwatch with named stages: where the time of an ask went (`stages=` in its log line)
+  src/bin/burst.rs   load generator: burst | retry | dbhop (fake model, test database). Reads the stages.
 ios/AskRelay/        SwiftUI app, iOS 18+, Swift 6: Scanner role
   Core/              Foundation only: AppModel (+SignIn, +Links, +Asks, +History, +Account), RelayClient,
                      Wire + AccountWire (the DTOs of §6), CaptureFlow, Notice, RelayAddress, Transport
   Platform/          behind Core's seams: LiveEnvironment (URLSession), Keychain, Camera, Speaker
   Views/             SwiftUI screens: Welcome, SignIn, MainTabs (Answer, History, Settings), Account, …
   Relay/             Relay mode: HTTPServer, LLMClient, RelayCore, RelayModeView
-ios/AskRelayTests/   Swift Testing. Core/ runs with `swift test`, on Linux too. RelayModeTests: Xcode only.
+ios/AskRelayTests/   Swift Testing. Core/ runs with `swift test`, on Linux too. CameraTests, RelayModeTests: Xcode only.
 ios/Package.swift    builds Core and its tests without Xcode
 ios/Tools/uicheck/   type-checks every app file on Linux against stand-ins for Apple's frameworks
 ios/Tools/live-test.sh  the app's Core against both relays, running (database askrelay_live)
 .github/workflows/ios.yml  Xcode build and tests on GitHub's Macs. Started by hand only. Never run.
 docs/2026-12-10/connect_and_sign_in.html  the user's guide: accounts, passkeys, https, Xcode, the app
+docs/2026-12-13/how_it_works.html  for developers: modules, flows, why it is fast, and a reader for the relay's log
 docker-compose.yml   Postgres 17 + pgvector (5432), RustFS S3 (9000), both on 127.0.0.1
 iphone-screen-llm-kit/  OLD prototype: reference only, do not edit
 ```
@@ -88,7 +90,7 @@ xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=i
 xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
 ```
 
-Simulator: no camera, so Take photo uses a built-in demo question. To pair it, run
+Simulator: no camera, so the photo button uses a built-in demo question. To pair it, run
 `uv run python -m app.pair --name me --url http://localhost:8000` and then the
 `xcrun simctl openurl booted '…'` line it prints. An app in Relay mode writes its own pairing link
 to `Documents/pairing-link.txt` in simulator builds.
@@ -163,10 +165,19 @@ to `Documents/pairing-link.txt` in simulator builds.
 
 ## Conventions
 
+**Algorithms:** The easiest ways to realize the desired functionalities are preferred (Keep it simple and clear). Extensibilities should also be concerned while several simple solutions are available, and ask questions to user/developer when you are not sure. SOLID principles should also be applied while crafting new functions and modules.
+
+```SOLID
+• Single Responsibility Principle: A class or module should have one clear job—and therefore only one main reason to change.
+• Open/Closed Principle: Code should be easy to extend with new behavior without rewriting existing, working code.
+• Liskov Substitution Principle: Subtypes should be usable wherever their parent type is expected without breaking expected behavior.
+• Interface Segregation Principle: Keep interfaces small and specific so callers aren't forced to depend on methods they don't use.
+• Dependency Inversion Principle: High-level logic and low-level details should both depend on abstractions (like interfaces), rather than high-level code depending directly on concrete implementations.
+```
+
 **Python:** raw SQL with psycopg 3 async, every query in `store.py`. Async all the way: blocking
 work (boto3, fastembed) goes through `asyncio.to_thread`. Request builders (`anthropic_request`,
-`openai_request`) stay pure so tests can check their shape. No new dependency when stdlib or an
-installed package does the job.
+`openai_request`) stay pure so tests can check their shape. Use google style comments on every functions you created. 
 
 **Swift:** Swift 6 strict concurrency, zero warnings. One `@MainActor @Observable` `AppModel`.
 Core imports Foundation only and holds every request, rule and sentence shown to the user, each with a test that runs under `swift test`.
@@ -201,8 +212,8 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
 - Say plainly what was not verified. As of 2026-12-10: no real model has ever been called (Python,
   Swift or Rust), and nothing has run on a physical device (camera, speech, Wi-Fi, a real iPad
   relay). The two Mac relays have only answered the fake model and a stand-in for the Claude API.
-  The app rebuilt on 2026-12-10 has never been compiled by Xcode or run in a simulator: its Core is
-  tested on Linux, its screens are type-checked against stand-ins. No real passkey, Safari, https
+  As of 2026-12-13 the app builds with Xcode 27.2 and its Answer tab was driven in the simulator, upright
+  and on its side; the simulator has no camera, so the live picture on its side is not verified. No real passkey, Safari, https
   address, Apple or Google sign-in has been tried (BUILD_PLAN §11).
 
 ## Gotchas
@@ -213,6 +224,8 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
   re-enabled in Settings › Privacy › Local Network.
 - School, office and hotel Wi-Fi often isolate clients. Use Tailscale (`tailscale serve --bg 8000`),
   set `PUBLIC_URL` to the HTTPS URL, pair again.
+- Turning an iPhone from one landscape straight to the other changes no size: no layout pass follows.
+  What must follow the screen watches the scene's `effectiveGeometry` (`CameraPreview`).
 - The iPad relay only runs while its app is on screen: iPadOS suspends it in the background.
 - The Mac sleeping kills a session: run the relay under `caffeinate -i`. It also ruins a
   measurement without any error: a `burst` run that slept showed a 65 ms p95 and took 17 minutes.

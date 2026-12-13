@@ -1,6 +1,7 @@
-//  AnswerView.swift — answer mode: the live camera on top, the answer cards under it, and at the
-//  bottom the time limit and the buttons. One button takes the photo; then, unless the setting
-//  "Confirm before sending" is off, a second one sends it to the relay.
+//  AnswerView.swift — answer mode: the live camera, the answer cards, and one row of four buttons of
+//  one size: library, photo, check mark, light. The photo button takes the photo; then, unless the
+//  setting "Confirm before sending" is off, the check mark sends it to the relay. The camera is above
+//  the cards, or beside them when the phone is on its side. The time limit is in Settings.
 
 import Accessibility
 import PhotosUI
@@ -58,14 +59,20 @@ struct AnswerView: View {
 
     private var screen: some View {
         GeometryReader { geometry in
-            VStack(spacing: 0) {
+            let size = geometry.size
+            let onItsSide = size.width > size.height
+            // One layout that changes, not two screens: the live picture survives the turn.
+            let layout = onItsSide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
                 cameraArea
-                    .frame(height: geometry.size.height * 0.4)
-                results
-                // The buttons keep their full height and the cards, which scroll, give way: a stack
-                // otherwise shares what is left equally, and text cut to fit is how it would show.
-                controls
-                    .layoutPriority(1)
+                    .frame(width: size.width * (onItsSide ? 0.55 : 1), height: size.height * (onItsSide ? 1 : 0.4))
+                VStack(spacing: 0) {
+                    results
+                    // The buttons keep their full height and the cards, which scroll, give way: a stack
+                    // otherwise shares what is left equally, and text cut to fit is how it would show.
+                    controls
+                        .layoutPriority(1)
+                }
             }
         }
         .background(Color(uiColor: .systemBackground))
@@ -97,12 +104,13 @@ struct AnswerView: View {
         ZStack(alignment: .top) {
             picture
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black)
             topBar
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { previewSize = $0 }
         .overlay(alignment: .bottom) { pageCaption }
         .clipped()
+        // Black beside the notch too, when the phone is on its side. Not under the tab bar: its labels would vanish.
+        .background(Color.black, ignoresSafeAreaEdges: .horizontal)
     }
 
     @ViewBuilder private var picture: some View {
@@ -112,7 +120,7 @@ struct AnswerView: View {
                 .scaledToFit()
                 .accessibilityLabel("The photo you took")
         } else if cameraState == .ready {
-            CameraPreview(session: camera.session)
+            CameraPreview(camera: camera)
                 .accessibilityLabel("Camera")
         } else if cameraState == .noCamera {
             DemoQuestionView()  // no camera (simulator): a built-in question stands in for the scene
@@ -211,39 +219,32 @@ struct AnswerView: View {
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    /// What to do, while no question has been asked yet.
+    /// The next button to tap, in words, while no question has been asked yet: the buttons have none.
     private var hint: String {
+        if model.capture.phase == .reviewing {
+            return "Tap the check mark to send the photo."
+        }
         if cameraState == .noCamera {
-            return "No camera here. Tap \(shutterLabel) to use the demo question, or choose a photo."
+            return "No camera here. Tap the camera button to use the demo question, or choose a photo."
         }
-        if model.settings.confirmBeforeSending {
-            return "Point at a question and tap Take photo. Then tap \(model.sendLabel)."
-        }
-        return "Point at a question and tap Take photo and send."
+        return "Point at a question and tap the camera button."
     }
 
     // MARK: Controls
 
     private var controls: some View {
         VStack(spacing: 10) {
-            Picker("Seconds to answer", selection: $model.settings.deadline) {
-                ForEach(model.deadlines, id: \.self) { Text("\($0) s").tag($0) }
-            }
-            .pickerStyle(.segmented)
             if let caption {
                 Text(caption)
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
             }
-            if model.capture.phase == .reviewing {
-                reviewBar
-            } else {
-                keptPagesBar
-                aimingBar
-            }
+            pagesBar
+            buttonRow
         }
-        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 6)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
         .background(.bar)
         // Up to the first accessibility size the stacked buttons fit under the camera on the smallest
         // iPhone; beyond it they would not, and a button cut off the screen cannot be tapped.
@@ -276,134 +277,77 @@ struct AnswerView: View {
         cameraState == .ready || cameraState == .noCamera
     }
 
-    // Aiming: library, shutter, light. Side by side when the shutter's label fits, else the shutter on its own line.
-    private var aimingBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
+    /// Always the same four, in the same places: one that has nothing to do now is grey, none moves.
+    private var buttonRow: some View {
+        HStack(spacing: 0) {
+            Group {
                 libraryButton
                 shutterButton
+                sendButton
                 torchButton
             }
-            VStack(spacing: 8) {
-                shutterButton
-                HStack {
-                    libraryButton
-                    Spacer()
-                    torchButton
-                }
-            }
+            .frame(maxWidth: .infinity)
         }
-    }
-
-    private var shutterButton: some View {
-        Button(action: shoot) {
-            Label(shutterLabel, systemImage: "camera.fill")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(!canShoot || !cameraWorks)
+        .frame(maxWidth: 420)  // an iPad is wide: the four stay together
     }
 
     private var libraryButton: some View {
         // The label closure of PhotosPicker cannot read the view's state: constants only.
         PhotosPicker(selection: $photoItem, matching: .images) {
-            Image(systemName: "photo.on.rectangle").font(.title2).frame(width: 56, height: 56)
+            Label("Choose a photo from the library", systemImage: "photo.on.rectangle")
         }
-        .accessibilityLabel("Choose a photo from the library")
+        .buttonStyle(RoundButtonStyle())
         .disabled(!canShoot)
     }
 
-    @ViewBuilder private var torchButton: some View {
-        if hasTorch {
-            Button {
-                torchOn = camera.setTorch(!torchOn)
-            } label: {
-                Image(systemName: torchOn ? "flashlight.on.fill" : "flashlight.off.fill")
-                    .font(.title2).frame(width: 56, height: 56)
-            }
-            .accessibilityLabel(torchOn ? "Turn the light off" : "Turn the light on")
-        } else {
-            Color.clear.frame(width: 56, height: 56)  // keeps the shutter centred
-        }
+    private var shutterButton: some View {
+        Button(shutterLabel, systemImage: "camera.fill", action: shoot)
+            .buttonStyle(RoundButtonStyle(isNextStep: true))
+            .disabled(!canShoot || !cameraWorks)
     }
 
-    /// While the camera aims for one more page: the way back to the pages already taken.
-    @ViewBuilder private var keptPagesBar: some View {
-        if !model.capture.pages.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    reviewPagesButton
-                    Spacer()
-                    discardPagesButton
-                }
-                VStack(spacing: 8) {
-                    reviewPagesButton
-                    discardPagesButton
-                }
-            }
-        }
-    }
-
-    private var reviewPagesButton: some View {
-        Button("Back to the photos taken") { model.reviewPages() }
-            .buttonStyle(.bordered)
-            .controlSize(.large)  // a target of 44 points or more
-            .disabled(model.capture.phase != .aiming)
-    }
-
-    private var discardPagesButton: some View {
-        Button("Discard all", role: .destructive) { model.discardPages() }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-    }
-
-    // After the photo: Retake, Send to Mac, Add page. In one row when every label fits, else stacked
-    // (large text): no label is ever cut.
-    private var reviewBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                retakeButton(wide: false)
-                sendButton
-                addPageButton(wide: false)
-            }
-            VStack(spacing: 8) {
-                sendButton
-                addPageButton(wide: true)
-                retakeButton(wide: true)
-            }
-        }
-    }
-
+    /// The check mark: the photo is good, it goes to the relay.
     private var sendButton: some View {
-        Button {
-            model.sendPages()
-        } label: {
-            Label(model.sendLabel, systemImage: "paperplane.fill")
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(.borderedProminent)
-        .disabled(model.isAsking)
+        Button(model.sendLabel, systemImage: "checkmark") { model.sendPages() }
+            .buttonStyle(RoundButtonStyle(isNextStep: true))
+            .disabled(model.capture.phase != .reviewing || model.isAsking)
     }
 
-    private func retakeButton(wide: Bool) -> some View {
-        Button {
-            model.retakePage()
-        } label: {
-            Text("Retake").frame(maxWidth: wide ? .infinity : nil, minHeight: 44)
+    private var torchButton: some View {
+        Button(torchOn ? "Turn the light off" : "Turn the light on",
+               systemImage: torchOn ? "flashlight.on.fill" : "flashlight.off.fill") {
+            torchOn = camera.setTorch(!torchOn)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(RoundButtonStyle())
+        .disabled(!hasTorch)
     }
 
-    private func addPageButton(wide: Bool) -> some View {
-        Button {
-            model.addPage()
-        } label: {
-            Text("Add page").frame(maxWidth: wide ? .infinity : nil, minHeight: 44)
+    /// Above the row, only while there are pages: with a photo on screen, take it again or add one;
+    /// while the camera aims for one more page, the way back to those already taken.
+    @ViewBuilder private var pagesBar: some View {
+        if model.capture.phase == .reviewing {
+            sideBySide {
+                Button("Retake") { model.retakePage() }
+                Button("Add page") { model.addPage() }
+                    .disabled(!model.capture.canAddPage)
+            }
+        } else if !model.capture.pages.isEmpty {
+            sideBySide {
+                Button("Back to the photos taken") { model.reviewPages() }
+                    .disabled(model.capture.phase != .aiming)
+                Button("Discard all", role: .destructive) { model.discardPages() }
+            }
+        }
+    }
+
+    /// Two buttons in one row when both labels fit, else stacked (large text): no label is ever cut.
+    private func sideBySide(@ViewBuilder _ buttons: () -> some View) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { buttons() }
+            VStack(spacing: 8) { buttons() }
         }
         .buttonStyle(.bordered)
-        .disabled(!model.capture.canAddPage)
+        .controlSize(.large)  // targets of 44 points or more
     }
 
     // MARK: Taking the photo
@@ -483,5 +427,23 @@ struct AnswerView: View {
         guard !model.settings.speakAnswers, let item = model.asks.first(where: { !$0.answers.isEmpty }) else { return }
         let spoken = AskCard.spoken(item) + (item.late ? ", late" : "")
         AccessibilityNotification.Announcement(spoken).post()
+    }
+}
+
+/// The four buttons under the camera: a symbol in a circle, all of one size. VoiceOver reads the title.
+private struct RoundButtonStyle: ButtonStyle {
+    /// Filled while it can be tapped: the photo, then the check mark.
+    var isNextStep = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let filled = isNextStep && isEnabled
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(.title2)
+            .foregroundStyle(filled ? Color.white : isEnabled ? Color.accentColor : Color.secondary)
+            .frame(width: 56, height: 56)
+            .background(filled ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Circle())
+            .opacity(isEnabled && !configuration.isPressed ? 1 : 0.5)
     }
 }
