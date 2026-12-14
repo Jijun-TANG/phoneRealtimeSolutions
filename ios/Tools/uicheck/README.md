@@ -33,18 +33,18 @@ Docker must be running (`docker info`). From the repository root:
 
 ```bash
 sh ios/Tools/uicheck/check.sh                                   # every .swift under ios/AskRelay + the cookbook
-UICHECK_SKIP="ScannerView.swift Views/History*" sh ios/Tools/uicheck/check.sh    # leave files out
-UICHECK_ONLY="Views/Answer* Platform/*" sh ios/Tools/uicheck/check.sh            # Core/ plus only these
+UICHECK_SKIP="AskRelayApp.swift Relay/*" sh ios/Tools/uicheck/check.sh            # leave files out
+UICHECK_ONLY="Views/Answer/* Views/Shared/* Platform/*" sh ios/Tools/uicheck/check.sh   # Core/ plus only these
 UICHECK_IMAGE=swift:latest UICHECK_VOLUME=askrelay-uicheck-latest sh ios/Tools/uicheck/check.sh   # the newer compiler
 UICHECK_VERBOSE=1 sh ios/Tools/uicheck/check.sh                 # source lines and carets, not only the diagnostics
 ```
 
 * Exit code 0 only with no error and no warning. The last line says `uicheck: OK — N app files…` or
   `uicheck: FAILED — E error(s), W warning(s)…`. Diagnostics carry repository paths
-  (`ios/AskRelay/Views/X.swift:12:8: error: …`).
-* Patterns are relative to `ios/AskRelay`, shell patterns, space-separated. `UICHECK_ONLY` always
-  keeps `Core/`. A subset must be complete: a file that names a type of a file you left out fails
-  with `cannot find … in scope`.
+  (`ios/AskRelay/Views/Answer/X.swift:12:8: error: …`).
+* Patterns are relative to `ios/AskRelay`, shell patterns, space-separated; `*` also matches the folders
+  below (`Views/*` is every screen). `UICHECK_ONLY` always keeps `Core/`. A subset must be complete: a
+  file that names a type of a file you left out fails with `cannot find … in scope`.
 * `UICHECK_VOLUME` (default `askrelay-uicheck`) is the Docker volume that keeps the build. **Two
   agents running at the same time must use two volumes** (`UICHECK_VOLUME=askrelay-uicheck-b3a`,
   `…-b3b`): one volume cannot hold two builds at once. Each image needs its own volume too.
@@ -96,8 +96,8 @@ The pages describe the newest SDK, which is later than the one Xcode 26.0 ships:
 | Module | Families |
 |---|---|
 | `AppleFoundation` | Re-exports Linux Foundation. Adds what Linux lacks: `URLSession` with `bytes(for:)`/`AsyncBytes.lines` and a settable `URLSessionConfiguration`, `URL.documentsDirectory` and friends, key-value observation (`observe(_:options:changeHandler:)`), `CGAffineTransform`, `CGImage`, `CGColorSpace`, `CFTypeRef`, `CFDictionary`, `OSStatus`, the Darwin shapes of `sockaddr`/`ifaddrs`/`getifaddrs`/`getnameinfo` |
-| `SwiftUI` | `View`, `ViewBuilder`, `App`/`Scene`/`WindowGroup`, `ViewModifier`; `State`, `Binding`, `Bindable`, `FocusState`, `Environment` and the environment values the app reads; `Text`, `LocalizedStringKey`, `Font`, `Image`, `Label`; colours, shape styles, materials, gradients, shapes, animations, transitions; stacks, lazy stacks, `LazyVGrid`, `ScrollView`, `ScrollViewReader`, `GeometryReader`, `ViewThatFits`, `AnyLayout` with `HStackLayout` and `VStackLayout`, `List`, `ForEach`, `Form`, `Section`; `Button`, `Toggle`, `Picker`, `TextField`, `SecureField`, `TextEditor`, `Link`, `ProgressView`, `DisclosureGroup`, `LabeledContent`, `Menu`, `Stepper`, `Slider`, `TimelineView`, `ContentUnavailableView`; `NavigationStack`, `NavigationLink(value:)`, `navigationDestination`, `TabView` with `Tab` (iOS 18), toolbars, `searchable`, `refreshable`; `sheet`, `fullScreenCover`, `alert`, `confirmationDialog`, presentation detents; layout, drawing, text, list, scroll and accessibility modifiers; `task`, `onChange`, `onOpenURL`, `sensoryFeedback`; the control styles; `UIViewRepresentable`, `ImageRenderer` |
-| `UIKit` | `UIApplication`, `UIDevice`, `UIView`, `UIWindow`, `UIWindowScene.effectiveGeometry`, `UIInterfaceOrientation`, `UIImage`, `UIGraphicsImageRenderer`, `UIColor` system colours, keyboard and content types, `UINotificationFeedbackGenerator`, `UIPasteboard` |
+| `SwiftUI` | `View`, `ViewBuilder`, `App`/`Scene`/`WindowGroup`, `ViewModifier`; `State`, `Binding`, `Bindable`, `FocusState`, `Environment` and the environment values the app reads, `ScaledMetric`; `Text`, `LocalizedStringKey`, `Font`, `Image`, `Label`; colours, shape styles, materials, gradients, shapes, animations, transitions; stacks, lazy stacks, `LazyVGrid`, `ScrollView`, `ScrollViewReader`, `GeometryReader`, `ViewThatFits`, `AnyLayout` with `HStackLayout` and `VStackLayout`, `List`, `ForEach`, `Form`, `Section`; `Button`, `Toggle`, `Picker`, `TextField`, `SecureField`, `TextEditor`, `Link`, `ProgressView`, `DisclosureGroup`, `LabeledContent`, `Menu`, `Stepper`, `Slider`, `TimelineView`, `ContentUnavailableView`; `NavigationStack`, `NavigationLink(value:)`, `navigationDestination`, `TabView` with `Tab` (iOS 18), toolbars, `searchable`, `refreshable`; `sheet`, `fullScreenCover`, `alert`, `confirmationDialog`, presentation detents; layout, drawing, text, list, scroll and accessibility modifiers; `task`, `onChange`, `onOpenURL`, `sensoryFeedback`; the control styles; `UIViewRepresentable`, `ImageRenderer` |
+| `UIKit` | `UIApplication`, `UIDevice`, `UIView`, `UIWindow`, `UIWindowScene.effectiveGeometry`, `UIInterfaceOrientation`, `UIImage`, `UIGraphicsImageRenderer`, `UIColor` system colours and colours with a light and a dark value, keyboard and content types, `UINotificationFeedbackGenerator`, `UIPasteboard` |
 | `PhotosUI` | `PhotosPicker`, `PhotosPickerItem.loadTransferable(type:)`, `PHPickerFilter`, `photosPicker(isPresented:…)` |
 | `AuthenticationServices` | `SignInWithAppleButton`, `ASAuthorization`, `ASAuthorizationAppleIDCredential`, `ASAuthorizationError`, `WebAuthenticationSession` and `\.webAuthenticationSession`, `ASWebAuthenticationSession.Callback`, `ASWebAuthenticationSessionError` |
 | `Accessibility` | `AccessibilityNotification.Announcement`, `.LayoutChanged`, `.ScreenChanged` |
@@ -194,9 +194,9 @@ A file can pass here and still fail in Xcode in these places.
 * **Everything outside the compiler**: Info.plist keys, entitlements, the asset catalogue, symbol
   names (`Image(systemName:)` takes any string), localisation, the project file, signing, runtime.
 * **The tests.** `ios/AskRelayTests/RelayModeTests.swift` is not part of this check. Compiled by
-  hand against `Relay/RelayCore.swift`, `LLMClient.swift` and `HTTPServer.swift` it builds and five
-  of its six tests pass on Linux. The sixth needs the prompt and schema from the app bundle, which
-  only an Xcode build has.
+  hand against `Relay/RelayCore.swift`, `LLMClient.swift`, `LLMReply.swift` and `HTTPServer.swift` it
+  builds and five of its six tests pass on Linux. The sixth needs the prompt and schema from the app
+  bundle, which only an Xcode build has.
 
 ## Declarations not confirmed in the documentation
 

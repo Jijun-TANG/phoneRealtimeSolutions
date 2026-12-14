@@ -3,16 +3,19 @@
 #
 # Runs ios/AskRelayTests/Core/LiveRelayTests.swift (the real AppModel over a real URLSession) twice:
 #   1. through the Rust front door (127.0.0.1:8810) with the Python relay behind it (127.0.0.1:8811);
-#   2. against the Python relay alone (127.0.0.1:8811), the Rust relay stopped — the Rust relay is
+#   2. against the Python relay alone (127.0.0.1:8811), the Rust relay stopped: the Rust relay is
 #      the single writer of asks while it runs, so no ask goes straight into Python behind its back.
 # Both use the fake model, a database of their own (askrelay_live) and a bucket of their own
 # (askrelay-live): the developer database of .env and the test database of pytest are never opened.
 # No token, password or code is printed; the relays' logs stay in a temporary folder that is
 # removed when everything passed.
+# Linux only: on a Mac, Docker Desktop's host network does not reach relays bound to 127.0.0.1.
 #
-#   ios/Tools/live-test.sh            # needs Docker (Postgres + S3 from docker-compose.yml, the swift image)
+#   ios/Tools/live-test.sh            # needs Docker (Postgres + S3 from docker-compose.yml, the swift image), uv, cargo
 #   ASKRELAY_SWIFT_IMAGE=swift:latest ios/Tools/live-test.sh
 #   ASKRELAY_LIVE_ONLY=rust ios/Tools/live-test.sh   # or: python
+#
+# ASKRELAY_SWIFT_VOLUME names the Docker volume that keeps the Swift build, default askrelay-build-live.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -26,9 +29,20 @@ LOGS=$(mktemp -d "${TMPDIR:-/tmp}/askrelay-live.XXXXXX")
 RUN_ID=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 PIDS=()
 
+# Prints one line of progress.
+# Arguments:
+#   $* (string): the words.
 say() { printf '%s\n' "live-test: $*"; }
+
+# Ends the script with the reason. The relays' logs are kept, and their folder is named.
+# Arguments:
+#   $* (string): what went wrong.
+# Returns:
+#   Never: exits with 1.
 fail() { say "FAILED: $*"; say "relay logs: $LOGS"; exit 1; }
 
+# Stops every relay this script started: SIGTERM to all, then SIGKILL to one that is still there after 5 seconds.
+# The EXIT trap calls it too: a round that fails leaves no relay behind.
 stop_relays() {
     for pid in "${PIDS[@]:-}"; do
         [ -n "$pid" ] || continue
@@ -43,9 +57,16 @@ stop_relays() {
 }
 trap stop_relays EXIT
 
-# The live environment. Every name the repository's .env may define is set here (empty = "not
-# set"), because a variable already in the environment wins over .env: nothing of the developer's
-# setup reaches these relays or the command line run below.
+# Runs a command in the live environment.
+# Every name the repository's .env may define is set here (empty = "not set"), because a variable
+# already in the environment wins over .env: nothing of the developer's setup reaches these relays
+# or the command line run below.
+# PUBLIC_URL (the address the round uses) must be set before. PORT and LIVE_EXEC are given in front of the
+# call: with LIVE_EXEC=exec the command takes the place of the shell that runs it.
+# Arguments:
+#   $@ (string): the command and its arguments.
+# Returns:
+#   The status of the command.
 live_env() {
     ${LIVE_EXEC:-} env \
         RELAY_SECRET="live-secret-$(printf 'x%.0s' $(seq 32))" \
@@ -64,19 +85,35 @@ live_env() {
         "$@"
 }
 
-# A failed expectation prints the values it compared. A token (and a password this run made up)
-# never reaches the terminal: this filter stands between the tests and it.
+# What a token, and a password made up by the Swift tests, look like. The relays' logs are searched for them too.
 TOKEN_SHAPE='[0-9a-f]{32}\.[0-9a-f]{64}'
 PASSWORD_SHAPE='pw [0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'
+
+# Hides tokens and passwords in the text that passes through it, line by line.
+# A failed expectation prints the values it compared. A token (and a password this run made up)
+# never reaches the terminal: this filter stands between the tests and it.
 masked() {
     sed -u -E -e "s/$TOKEN_SHAPE/<token>/g" -e "s/$PASSWORD_SHAPE/<password>/g"
 }
 
+# Tells whether nothing listens on a port of this machine.
+# Arguments:
+#   $1 (port number)
+# Returns:
+#   0 when a connection to it fails, else 1.
 port_is_free() {
     ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-wait_for() {  # wait_for <url> <pid> <name>
+# Waits until a relay says it is healthy. Ends the script if it stops or stays silent.
+# 300 tries, 0.2 s apart: about a minute when nothing listens, more when it is slow to answer (2 s at most for one try).
+# Arguments:
+#   $1 (URL): its address, without a path.
+#   $2 (process id): looked at before each try, so that a relay that refused to start is not waited for.
+#   $3 (string): its name, for the message.
+# Returns:
+#   0 once it is healthy, never anything else.
+wait_for() {
     for _ in $(seq 300); do
         kill -0 "$2" 2>/dev/null || fail "the $3 relay stopped while starting"
         [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$1/healthz" || true)" = 200 ] && return 0
@@ -85,31 +122,48 @@ wait_for() {  # wait_for <url> <pid> <name>
     fail "the $3 relay did not answer at $1"
 }
 
+# Starts the Python relay and waits for it. It applies the migrations: start it before the Rust relay.
+# Arguments:
+#   $1 (string): front or alone, for the name of its log file.
 start_python() {
     # `exec`: the pid kept in PIDS is the relay itself, not a shell in front of it.
-    (cd "$ROOT/relay" && LIVE_EXEC=exec PORT=$PYTHON_PORT live_env "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$PYTHON_PORT") \
+    (cd "$ROOT/relay-py" && LIVE_EXEC=exec PORT=$PYTHON_PORT live_env "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$PYTHON_PORT") \
         >"$LOGS/python-$1.log" 2>&1 &
     PIDS+=($!)
     wait_for "http://127.0.0.1:$PYTHON_PORT" $! Python
 }
 
+# Starts the Rust relay, the front door, and waits for it.
 start_rust() {
     (cd "$ROOT" && LIVE_EXEC=exec PORT=$FRONT_PORT live_env "$ROOT/relay-rs/target/release/relay-rs") >"$LOGS/rust.log" 2>&1 &
     PIDS+=($!)
     wait_for "http://127.0.0.1:$FRONT_PORT" $! Rust
 }
 
-account_cli() {  # the relay's command line, with the live environment; its output is captured, never shown
-    (cd "$ROOT/relay" && live_env "$PYTHON" -m app.account "$@" 2>&1)
+# Runs the relay's command line in the live environment. Capture what it prints, never show it: it holds codes.
+# Arguments:
+#   $@ (string): what follows `python -m app.account`.
+# Returns:
+#   The status of the command.
+account_cli() {
+    (cd "$ROOT/relay-py" && live_env "$PYTHON" -m app.account "$@" 2>&1)
 }
 
-sql() {  # one value from the live database
+# Prints one value from the live database.
+# Arguments:
+#   $1 (SQL): a query of one row and one column.
+sql() {
     docker compose -f "$ROOT/docker-compose.yml" exec -T db psql -U askrelay -d "$DATABASE" -tAc "$1"
 }
 
-# One round: invites and a reset code from the command line, the Swift live tests in Docker, then
-# what only the database can show (the note of each ask).
-run_round() {  # run_round <kind: rust | python> <url>
+# Runs one round against the relay that is up, and ends the script at the first thing that is wrong.
+# Invites and a reset code from the command line, the Swift live tests in Docker, then what only the
+# database can show (the note of each ask, the subject of a session, that a deleted account is gone), and
+# that no log holds a token, a password, the reset code or an email.
+# Arguments:
+#   $1 (string): rust or python, the relay that answers the asks.
+#   $2 (URL): its address, without a path.
+run_round() {
     local kind=$1 url=$2 invites="" code out status email password reset
     say "round '$kind' at $url"
     for _ in $(seq 12); do
@@ -181,7 +235,7 @@ fi
 port_is_free $FRONT_PORT || fail "port $FRONT_PORT is in use"
 port_is_free $PYTHON_PORT || fail "port $PYTHON_PORT is in use"
 [ -x "$ROOT/relay-rs/target/release/relay-rs" ] || (cd "$ROOT/relay-rs" && cargo build --release) || fail "cargo build --release"
-PYTHON=$(cd "$ROOT/relay" && uv run python -c 'import sys; print(sys.executable)') || fail "uv run (cd relay && uv sync)"
+PYTHON=$(cd "$ROOT/relay-py" && uv run python -c 'import sys; print(sys.executable)') || fail "uv run (cd relay-py && uv sync)"
 
 # Built once, before any relay runs, so a compile error costs no relay start.
 docker run --rm -v "$ROOT/ios:/work:ro" -v "$VOLUME:/build" -w /work "$IMAGE" \

@@ -4,6 +4,7 @@
 import Accessibility
 import SwiftUI
 
+/// The app: one window, and the one model every screen shares.
 @main
 struct AskRelayApp: App {
     @State private var model = AppModel(environment: .live())
@@ -15,6 +16,7 @@ struct AskRelayApp: App {
     }
 }
 
+/// The screen the model's route names, with what all of them share: the tint, the banner, the links, one alert.
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
@@ -22,8 +24,9 @@ struct RootView: View {
     var body: some View {
         screen
             .safeAreaInset(edge: .top, spacing: 0) { NoticeBanner(model: model) }
-            // askrelay://pair, invite, reset, app-code. The web sign-in sheet receives its own
-            // askrelay://auth answer; the model ignores that one if it ever comes here.
+            .tint(Theme.pen)  // once, for every screen
+            // askrelay://pair?… and askrelay://account?… (an invite, a password reset, a one-time code). The web
+            // sign-in sheet receives its own askrelay://auth?… answer; the model ignores that one if it comes here.
             .onOpenURL { model.handle(link: $0) }
             .onChange(of: scenePhase) { _, phase in
                 // The moment iOS's local-network alert closes: a first request it failed is sent again.

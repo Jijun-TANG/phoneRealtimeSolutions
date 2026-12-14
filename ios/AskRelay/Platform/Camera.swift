@@ -10,10 +10,19 @@ import UIKit
 enum CameraState: Equatable, Sendable {
     case starting  // not asked yet, or on its way
     case ready
-    case noCamera  // the simulator: the demo question stands in
+    case noCamera  // the simulator, or a camera that cannot be opened: the demo question stands in
     case denied  // camera access is off in Settings
+
+    /// Whether a tap on the shutter gives a photo. Without a camera it is one of the demo question.
+    var shutterWorks: Bool {
+        self == .ready || self == .noCamera
+    }
 }
 
+/// The back camera: a running session whose newest frame is kept, ready to become a photo.
+///
+/// Safe to share between threads: the session is set up, started and stopped on `queue` only, and what threads share is
+/// behind `lock`.
 final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "askrelay.camera")
@@ -33,9 +42,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)?.hasTorch ?? false
     }
 
-    /// Asks for permission if needed, configures once, starts. `.ready` when frames are on their way.
-    /// A `stop()` that arrives while this still waits (for the permission alert, for the queue) wins:
-    /// the session is not started and the answer is `.starting`.
+    /// Asks for permission if needed, configures once, starts.
+    ///
+    /// A `stop()` that arrives while this still waits (for the permission alert, for the queue) wins: the session is
+    /// not started and the answer is `.starting`.
+    ///
+    /// - Returns: `CameraState`, `.ready` when frames are on their way, `.denied` without the permission, `.noCamera`
+    ///   when there is none or it cannot be opened.
     func start() async -> CameraState {
         guard Self.hasCamera else { return .noCamera }
         setWanted(true)
@@ -59,6 +72,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
+    /// Stops the session, switches the light off and forgets the last frame.
+    ///
+    /// Returns at once: the work is done on the camera's queue. A `start()` still on its way gives up.
     func stop() {
         setWanted(false)
         queue.async {
@@ -68,43 +84,61 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// Switches the back camera's light. Returns whether it is on now.
+    /// Switches the back camera's light.
+    ///
+    /// - Parameter on: `Bool`.
+    /// - Returns: `Bool`, whether it is on now: false too when there is no light or iOS refuses it.
     func setTorch(_ on: Bool) -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              device.hasTorch, device.isTorchAvailable, (try? device.lockForConfiguration()) != nil else { return false }
+            device.hasTorch, device.isTorchAvailable, (try? device.lockForConfiguration()) != nil
+        else { return false }
         device.torchMode = on ? .on : .off
         device.unlockForConfiguration()
         return on
     }
 
-    /// How a frame is turned to stand upright on the screen as it is held now (see `cameraTurn`).
+    /// Sets how the next photo is turned to stand upright on the screen as it is held now.
+    ///
+    /// - Parameter turn: `CGImagePropertyOrientation`, the `frame` half of `cameraTurn`.
     func setUpright(_ turn: CGImagePropertyOrientation) {
         lock.lock()
         upright = turn
         lock.unlock()
     }
 
+    /// Notes whether the camera should run: the last call of `start()` or `stop()` decides.
+    ///
+    /// - Parameter value: `Bool`.
     private func setWanted(_ value: Bool) {
         lock.lock()
         wanted = value
         lock.unlock()
     }
 
+    /// Reads the note of `setWanted(_:)`, on any thread.
+    ///
+    /// - Returns: `Bool`, false when a `stop()` came last.
     private func isWanted() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return wanted
     }
 
+    /// Forgets the newest frame, so that no photo is made of a scene long gone.
     private func clearLatest() {
         lock.lock()
         latest = nil
         lock.unlock()
     }
 
+    /// Sets the session up: the back camera in, frames out, focus on what is near. Runs on `queue`, until it succeeds
+    /// once.
+    ///
+    /// - Returns: `Bool`, false when the camera cannot be opened.
     private func configure() -> Bool {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { return false }
+            let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input)
+        else { return false }
         session.beginConfiguration()
         // 4K frames scaled down keep small print legible. 1080p is the fallback.
         session.sessionPreset = session.canSetSessionPreset(.hd4K3840x2160) ? .hd4K3840x2160 : .hd1920x1080
@@ -127,27 +161,55 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         return true
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+    /// Keeps the newest frame. AVFoundation calls it on `queue`, for each frame of the running session.
+    ///
+    /// - Parameters:
+    ///   - output: `AVCaptureOutput`, not used.
+    ///   - sampleBuffer: `CMSampleBuffer`, the frame as the sensor delivers it, not turned.
+    ///   - connection: `AVCaptureConnection`, not used.
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection
+    ) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lock.lock()
         latest = buffer
         lock.unlock()
     }
 
-    /// The newest frame, upright, cropped to what the preview shows (`visibleAspect` = width / height),
-    /// scaled so its long edge is at most `maxLongEdge`, as JPEG. Safe to call from any thread.
+    /// Makes the photo: the newest frame, upright and cut to what the preview shows. Safe to call from any thread.
+    ///
+    /// - Parameters:
+    ///   - maxLongEdge: `CGFloat`, the most pixels on the long edge. A smaller picture is not enlarged.
+    ///   - quality: `CGFloat`, of the JPEG, 0 to 1.
+    ///   - visibleAspect: `CGFloat?`, width / height of the preview, nil for the whole frame.
+    /// - Returns: `Data?`, a JPEG, nil when no frame has come yet or it could not be encoded.
     func snapshotJPEG(maxLongEdge: CGFloat, quality: CGFloat, visibleAspect: CGFloat?) -> Data? {
         lock.lock()
         let buffer = latest
         let upright = upright
         lock.unlock()
         guard let buffer else { return nil }
-        return Self.jpeg(from: CIImage(cvPixelBuffer: buffer), upright: upright, maxLongEdge: maxLongEdge, quality: quality,
-                         visibleAspect: visibleAspect, context: context)
+        return Self.jpeg(
+            from: CIImage(cvPixelBuffer: buffer), upright: upright, maxLongEdge: maxLongEdge, quality: quality,
+            visibleAspect: visibleAspect, context: context)
     }
 
-    static func jpeg(from frame: CIImage, upright: CGImagePropertyOrientation, maxLongEdge: CGFloat, quality: CGFloat,
-                     visibleAspect: CGFloat?, context: CIContext) -> Data? {
+    /// Turns a frame upright, crops it to the shape of the preview, scales it down and encodes it.
+    ///
+    /// It reads nothing of the camera, so that the tests can give it a frame they drew.
+    ///
+    /// - Parameters:
+    ///   - frame: `CIImage`, as the sensor delivers it.
+    ///   - upright: `CGImagePropertyOrientation`, the turn that makes it stand upright.
+    ///   - maxLongEdge: `CGFloat`, the most pixels on the long edge.
+    ///   - quality: `CGFloat`, of the JPEG, 0 to 1.
+    ///   - visibleAspect: `CGFloat?`, width / height of the preview, nil for the whole frame.
+    ///   - context: `CIContext`, the renderer: slow to make, so the caller keeps one.
+    /// - Returns: `Data?`, nil when it could not be encoded.
+    static func jpeg(
+        from frame: CIImage, upright: CGImagePropertyOrientation, maxLongEdge: CGFloat, quality: CGFloat,
+        visibleAspect: CGFloat?, context: CIContext
+    ) -> Data? {
         var image = frame.oriented(upright)
         if let aspect = visibleAspect, aspect > 0 {  // the preview is aspect-fill: its visible part is a centred crop
             let extent = image.extent
@@ -163,8 +225,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         let longEdge = max(image.extent.width, image.extent.height)
         if longEdge > maxLongEdge {
-            image = image.applyingFilter("CILanczosScaleTransform",
-                                         parameters: [kCIInputScaleKey: maxLongEdge / longEdge, kCIInputAspectRatioKey: 1.0])
+            image = image.applyingFilter(
+                "CILanczosScaleTransform",
+                parameters: [kCIInputScaleKey: maxLongEdge / longEdge, kCIInputAspectRatioKey: 1.0])
         }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let options = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]
@@ -172,7 +235,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 }
 
-/// Photos and rendered images take the same path as camera frames: scaled, re-encoded, no EXIF.
+/// Makes the JPEG of a picture that did not come from the camera: a photo from the library, the demo question.
+///
+/// The result is like that of a camera frame: scaled, re-encoded, no EXIF.
+///
+/// - Parameters:
+///   - image: `UIImage`.
+///   - maxLongEdge: `CGFloat`, the most pixels on the long edge. A smaller picture is not enlarged.
+///   - quality: `CGFloat`, of the JPEG, 0 to 1.
+/// - Returns: `Data?`, nil for an empty picture.
 func jpegForUpload(_ image: UIImage, maxLongEdge: CGFloat, quality: CGFloat = 0.7) -> Data? {
     let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
     guard pixels.width > 0, pixels.height > 0 else { return nil }
@@ -202,9 +273,14 @@ extension UIInterfaceOrientation {
     }
 }
 
+/// The live picture of the camera, as a SwiftUI view.
 struct CameraPreview: UIViewRepresentable {
     let camera: CameraController
 
+    /// Makes the live picture. It fills the view: what does not fit is cut, here and in the photo.
+    ///
+    /// - Parameter context: `Context`, not used.
+    /// - Returns: `PreviewView`.
     func makeUIView(context: Context) -> PreviewView {
         let view = PreviewView()
         view.camera = camera
@@ -213,6 +289,11 @@ struct CameraPreview: UIViewRepresentable {
         return view
     }
 
+    /// Nothing to do: the picture follows the session and the screen by itself.
+    ///
+    /// - Parameters:
+    ///   - view: `PreviewView`.
+    ///   - context: `Context`.
     func updateUIView(_ view: PreviewView, context: Context) {}
 
     /// The live picture, upright however the phone is held. It tells the camera, so that the photo
@@ -221,7 +302,10 @@ struct CameraPreview: UIViewRepresentable {
         var camera: CameraController?
         private var turns: NSKeyValueObservation?
 
+        /// The preview is the view's own layer: it is resized with the view.
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+
+        /// That layer under its real type.
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
 
         /// Watches the scene, not the layout: a flip from one landscape to the other changes no size,
@@ -233,6 +317,9 @@ struct CameraPreview: UIViewRepresentable {
             }
         }
 
+        /// Turns the live picture, and the photos from now on, the way the screen is held.
+        ///
+        /// - Parameter orientation: `UIInterfaceOrientation`.
         private func turn(to orientation: UIInterfaceOrientation) {
             let turn = orientation.cameraTurn
             if let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(turn.angle) {

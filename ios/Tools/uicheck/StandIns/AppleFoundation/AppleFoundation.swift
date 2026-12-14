@@ -103,7 +103,7 @@ public final class CGImage: @unchecked Sendable {
 }
 public final class CGColor: @unchecked Sendable {}
 
-// MARK: Darwin — the C names `Relay/RelayModeView.swift` uses, with Darwin's shapes (BSD `sa_len`)
+// MARK: Darwin — the C names `Relay/RelayHost.swift` uses, with Darwin's shapes (BSD `sa_len`)
 
 public struct sockaddr {
     public var sa_len: UInt8

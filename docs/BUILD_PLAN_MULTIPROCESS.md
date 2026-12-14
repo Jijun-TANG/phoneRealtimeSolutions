@@ -10,6 +10,7 @@ latency budget. This file is the script for the recorded task and the engineerin
 
 | | |
 |---|---|
+| Files | Since 2026-12-13 `relay/` is `relay-py/`; `main.py` is split into `main.py`, `routes/` and `asks/`, `store.py` into `store/`, `photos.py` and `embeddings.py`, `llm.py` into `llm/`. The file names and line numbers below are older. |
 | Status | Plan, not started. Written 2026-12-06 from a probe of the current code (§1). |
 | Parent | [BUILD_PLAN.md](BUILD_PLAN.md): row 7 of §11, and the blocker behind "Cloud hosting of the relay" in §0. |
 | Recorded in | PyCharm (main app). Docker Desktop runs Postgres and the S3 store. Xcode's iOS Simulator for the last check. |
@@ -22,14 +23,15 @@ latency budget. This file is the script for the recorded task and the engineerin
 ## 0. The problem
 
 The relay keeps asks in flight in a Python dict: `INFLIGHT` at
-[main.py:126](../relay/app/main.py). So the rule "a retry joins the running ask or replays the
+[`INFLIGHT`](../relay-py/app/asks/flights.py). So the rule "a retry joins the running ask or replays the
 stored one, never a second model call" holds inside one process only. The code says so in a
-`ponytail:` note, and CLAUDE.md makes "one uvicorn worker" an invariant.
+`ponytail:` note, and CLAUDE.md makes "one uvicorn worker" an invariant. (Since 2026-12-13 an ask that *failed* is run
+again by the next request with its key, on purpose: BUILD_PLAN §4.3. The problem below is unchanged.)
 
 That invariant gets broken without anyone deciding to break it:
 
 * **A restart during an ask.** The Mac sleeps, the relay crashes, or a new version is started.
-  The phone retries with the same key 400 ms later ([RelayClient.swift:256](../ios/AskRelay/RelayClient.swift)).
+  The phone retries with the same key 400 ms later ([RelayClient.swift](../ios/AskRelay/Core/Network/RelayClient.swift)).
 * **Any hosted runtime.** A deploy keeps the old and the new instance alive at the same time,
   even with "one instance" configured.
 * **`uvicorn --workers 2`**, which looks like a free speed-up.
@@ -95,7 +97,7 @@ All of these were written in the repository before this plan.
 | Applied migrations are never edited | CLAUDE.md | changing `001_init.sql` |
 | Only required data is stored | BUILD_PLAN §5.1 | keeping event copies after an ask ends |
 | Every model attempt writes an `llm_calls` row | CLAUDE.md | dropping the row of an attempt that lost its lease |
-| 10 pooled connections per process, `max_connections` 100, `statement_timeout` 5 s | [store.py:52](../relay/app/store.py), Postgres defaults | one connection or one lock held per ask in flight |
+| 10 pooled connections per process, `max_connections` 100, `statement_timeout` 5 s | [store/db.py](../relay-py/app/store/db.py), Postgres defaults | one connection or one lock held per ask in flight |
 | A model call costs money (about $0.03–0.11 per ask on the 10–60 s tiers) | BUILD_PLAN §4.5 | measuring with a real model |
 | No new dependency when an installed package does the job | CLAUDE.md conventions | a load-testing tool, an async S3 client, a queue |
 
@@ -198,7 +200,7 @@ Each phase ends with all tests green and one commit, so PyCharm's diff shows wha
 
 ### Phase 0. Preflight (10 min)
 
-1. PyCharm: open the repository root, interpreter `relay/.venv`, mark `relay` as a sources root.
+1. PyCharm: open the repository root, interpreter `relay-py/.venv`, mark `relay-py` as a sources root.
 2. `git init` and a first commit. Nothing is pushed.
 3. Docker Desktop running, then `docker compose up -d`.
 4. Run the relay tests in PyCharm's test runner: **19 passed**.
@@ -211,10 +213,10 @@ Goal: numbers that can be trusted, and a guard on the invariant before touching 
 
 | Step | File | What |
 |---|---|---|
-| 1.1 | `relay/app/config.py`, `llm.py`, `.env.example` | `FAKE_TTFA_S` and `FAKE_REVIEW_S` read from the environment, so the bench can make the fake model as slow as a real one. `llm.FAKE_TTFA_S` stays a module attribute: the existing tests patch it. |
-| 1.2 | `relay/migrations/002_recv_ms.sql`, `main.py`, `store.py` | A pure ASGI middleware stamps the moment the headers arrive. `recv_ms` = arrival → handler entry (upload, multipart parsing, auth). Today's clock starts at [main.py:349](../relay/app/main.py), after all of that. `overhead_ms` keeps its meaning, so stored history stays comparable. Not on the wire. |
-| 1.3 | `relay/tests/test_api.py` | Count pool checkouts between handler entry and the first call to `llm.stream_answer`: assert 1. Note the cold case in the plan: a process that has not seen the user for 30 s does 2. |
-| 1.4 | `relay/bench/burst.py` (new, about 150 lines, `httpx` + `psycopg`, both installed) | Sets the test environment itself (as `tests/test_api.py` does) and starts the relay processes, so nothing it does can reach the dev database. Modes: `burst` (N phones at the same instant), `retry` (same key again while the first ask runs, sent to another process), `steady` (background load), `migrate` (run the migration runner on the test database). `--procs N` gives one process per port, `--workers N` one shared socket. Reads `recv_ms`, `overhead_ms`, `ttfa_ms` and `llm_calls` counts from Postgres. Prints p50 / p95 / p99 per run and each process's share of the asks. |
+| 1.1 | `relay-py/app/config.py`, `llm.py`, `.env.example` | `FAKE_TTFA_S` and `FAKE_REVIEW_S` read from the environment, so the bench can make the fake model as slow as a real one. `llm.FAKE_TTFA_S` stays a module attribute: the existing tests patch it. |
+| 1.2 | `relay-py/migrations/002_recv_ms.sql`, `main.py`, `store.py` | A pure ASGI middleware stamps the moment the headers arrive. `recv_ms` = arrival → handler entry (upload, multipart parsing, auth). Today's clock starts at [main.py:349](../relay-py/app/asks/run.py), after all of that. `overhead_ms` keeps its meaning, so stored history stays comparable. Not on the wire. |
+| 1.3 | `relay-py/tests/test_api.py` | Count pool checkouts between handler entry and the first call to `llm.stream_answer`: assert 1. Note the cold case in the plan: a process that has not seen the user for 30 s does 2. |
+| 1.4 | `relay-py/bench/burst.py` (new, about 150 lines, `httpx` + `psycopg`, both installed) | Sets the test environment itself (as `tests/test_api.py` does) and starts the relay processes, so nothing it does can reach the dev database. Modes: `burst` (N phones at the same instant), `retry` (same key again while the first ask runs, sent to another process), `steady` (background load), `migrate` (run the migration runner on the test database). `--procs N` gives one process per port, `--workers N` one shared socket. Reads `recv_ms`, `overhead_ms`, `ttfa_ms` and `llm_calls` counts from Postgres. Prints p50 / p95 / p99 per run and each process's share of the asks. |
 | 1.5 | terminal | Baseline on one process at 1, 10 and 30 phones, 3 runs each. Double the generator's own process count once: the numbers must not move, otherwise the generator is the bottleneck. |
 
 ```bash
@@ -234,8 +236,8 @@ Uses the harness and the baseline from Phase 1.
 | 2.2 | `bench burst --procs 4 --phones 30` (one process per port, even spread) | median down from 12–14 to 7–9 ms, tails overlap |
 | 2.3 | `bench retry --procs 2 --taps 200 --model-s 1.0` | two model calls per tap, every response 200 |
 | 2.4 | PostgreSQL console | the evidence: `llm_calls` per key, `ask_id`s that are not stored, question ids that no longer exist |
-| 2.5 | two processes, fake model at 2 s: `kill -9` the one that owns an ask, send the retry to the other | the `ask_id` changes ([store.py:164](../relay/app/store.py): the upsert keeps the old row id, the stream reports a new one) |
-| 2.6 | `relay/tests/test_processes.py` (new) | two real relay processes on two ports: a retry on the other process must share one `llm_calls` row and one `ask_id`; a `pending` row left by a kill must keep its id. **Red.** |
+| 2.5 | two processes, fake model at 2 s: `kill -9` the one that owns an ask, send the retry to the other | the `ask_id` changes ([store.py:164](../relay-py/app/store/asks.py): the upsert keeps the old row id, the stream reports a new one) |
+| 2.6 | `relay-py/tests/test_processes.py` (new) | two real relay processes on two ports: a retry on the other process must share one `llm_calls` row and one `ask_id`; a `pending` row left by a kill must keep its id. **Red.** |
 
 ```sql
 select a.client_id, count(c.id) as model_calls
@@ -277,13 +279,13 @@ Assumes A. Uses the Phase 3 statement, the Phase 1 burst (for the lease), and th
 | Step | File | What |
 |---|---|---|
 | 4.1 | `store.py` | The migration runner takes `pg_advisory_xact_lock` and re-checks inside it, so two processes starting together do not both apply a file. Commit. |
-| 4.2 | `relay/migrations/003_claims.sql`, terminal, PostgreSQL console | **Apply it live.** Order matters: start `bench steady` first, so the relay serving traffic was started before the file existed. Then save the file (`owner uuid`, `lease_until timestamptz`, `answer_event jsonb`: all nullable, so metadata only; first line `set local lock_timeout = '2s'`) and run `bench migrate` beside the load. Watch `pg_locks`, the bench's per-second maximum and its failure count (T7). Then show the hazard in a transaction that is rolled back: one idle transaction on `asks` plus an `ALTER` without `lock_timeout` stalls the bench; with it, the `ALTER` gives up after 2 s and the bench does not notice. |
+| 4.2 | `relay-py/migrations/003_claims.sql`, terminal, PostgreSQL console | **Apply it live.** Order matters: start `bench steady` first, so the relay serving traffic was started before the file existed. Then save the file (`owner uuid`, `lease_until timestamptz`, `answer_event jsonb`: all nullable, so metadata only; first line `set local lock_timeout = '2s'`) and run `bench migrate` beside the load. Watch `pg_locks`, the bench's per-second maximum and its failure count (T7). Then show the hazard in a transaction that is rolled back: one idle transaction on `asks` plus an `ALTER` without `lock_timeout` stalls the bench; with it, the `ALTER` gives up after 2 s and the bench does not notice. |
 | 4.3 | `store.py` | `claim()` replaces `precheck()`. `insert_ask()` becomes a fenced update of `images` and `overhead_ms`. `finish_ask()` writes `where client_id = … and owner = …`; when that matches no row, it writes only the `llm_calls` row. `answer_event` is set to NULL at the end. |
 | 4.4 | `main.py` | `create_ask` branches on the claim: replay, own, or follow. `INFLIGHT` stays as the same-process fast path and its `ponytail:` note is rewritten. |
 | 4.5 | `main.py` | Owner: stores `answer_event` when the answer arrives (beside the stream), renews the lease every third of it, logs how late each renewal ran. Follower: `accepted` at once, `answer` when `answer_event` appears, replay when the status changes, claim again when the lease has run out. |
 | 4.6 | terminal | **Set the lease from data.** Run the 30-phone burst and read the worst renewal lateness. Lease = the larger of 1 s and 10 × that lateness. Check the other side: lease + model time must leave the 5 s tier a chance. |
 | 4.7 | `main.py`, `llm.py` | Per-process state. Each process keeps its own provider connection warm on a timer, because a phone's `POST /v1/warm` reaches one process only. Its effect needs a real key and is **not measured here**. The embedder also loads once per process: a `ponytail:` note, not a fix. |
-| 4.8 | `relay/tests/test_processes.py` | Add: owner killed → taken over once under the same id; owner paused for less than the lease → no takeover; paused for longer → takeover and the old write refused, two `llm_calls` rows, one stored result. |
+| 4.8 | `relay-py/tests/test_processes.py` | Add: owner killed → taken over once under the same id; owner paused for less than the lease → no takeover; paused for longer → takeover and the old write refused, two `llm_calls` rows, one stored result. |
 | 4.9 | `main.py` | Delete candidate B, the switch and the spike follower. |
 | 4.10 | `docs/BUILD_PLAN.md`, `CLAUDE.md`, `.env.example` | BUILD_PLAN §1.3 (a new decision row), §4.1, §4.3, §5.2–5.3, §10, §12. In CLAUDE.md the "one uvicorn worker" invariant is replaced, and "nothing before the model call except one local DB round trip" now says that the round trip writes the claim. |
 
@@ -481,12 +483,12 @@ Operations: the relay must survive a restart or a second process with no operato
 Input: the AskRelay repository as it stands. The relay is 1,564 lines of Python with 19 passing tests and one migration, and it is correct with one process only.
 
 After the recording:
-- relay/app/main.py: a request-arrival stamp; the ask path claims its key in the one pre-model round trip and branches into owner, follower or replay; a lease heartbeat; the in-memory flight map remains only as the same-process fast path.
-- relay/app/store.py: precheck() becomes claim(); finish_ask() is fenced by owner; the migration runner takes an advisory lock.
-- relay/migrations/002_recv_ms.sql and 003_claims.sql (new): recv_ms, owner, lease_until and answer_event on asks.
-- relay/app/config.py, llm.py, .env.example: fake-model delays from the environment; each process keeps its own provider connection warm.
-- relay/bench/burst.py (new): the load harness.
-- relay/tests/test_api.py and relay/tests/test_processes.py (new): round-trip count, two-process retry, kill and pause of the owner, fencing.
+- relay-py/app/main.py: a request-arrival stamp; the ask path claims its key in the one pre-model round trip and branches into owner, follower or replay; a lease heartbeat; the in-memory flight map remains only as the same-process fast path.
+- relay-py/app/store.py: precheck() becomes claim(); finish_ask() is fenced by owner; the migration runner takes an advisory lock.
+- relay-py/migrations/002_recv_ms.sql and 003_claims.sql (new): recv_ms, owner, lease_until and answer_event on asks.
+- relay-py/app/config.py, llm.py, .env.example: fake-model delays from the environment; each process keeps its own provider connection warm.
+- relay-py/bench/burst.py (new): the load harness.
+- relay-py/tests/test_api.py and relay-py/tests/test_processes.py (new): round-trip count, two-process retry, kill and pause of the owner, fencing.
 - docs/BUILD_PLAN.md and CLAUDE.md: the "one uvicorn worker" invariant is replaced, the ask path and schema sections describe the claim, the latency section gains a measured burst table, and the status section says what is and is not verified.
 - ios/: unchanged on purpose. Its 10 tests are the proof that the contract did not move.
 

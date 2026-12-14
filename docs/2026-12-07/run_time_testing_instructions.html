@@ -172,12 +172,12 @@ footer { margin-top: 64px; padding-top: 18px; border-top: 1px solid var(--rule);
       <tbody>
         <tr><td class="k">PostgreSQL 17 + pgvector</td><td class="path"><code>docker-compose.yml</code></td><td>Users, sessions, asks, questions and their embeddings.</td><td>127.0.0.1:5432</td></tr>
         <tr><td class="k">RustFS, an S3 store</td><td class="path"><code>docker-compose.yml</code></td><td>The photos of the questions.</td><td>127.0.0.1:9000 <small>(console: 9001)</small></td></tr>
-        <tr><td class="k">Python relay</td><td class="path"><code>relay/</code></td><td>Creates the database tables when it starts. Serves the practice page, search and history, and embeds the stored questions. Start it first.</td><td>127.0.0.1:8001</td></tr>
+        <tr><td class="k">Python relay</td><td class="path"><code>relay-py/</code></td><td>Creates the database tables when it starts. Serves the practice page, search and history, and embeds the stored questions. Start it first.</td><td>127.0.0.1:8001</td></tr>
         <tr><td class="k">Rust relay</td><td class="path"><code>relay-rs/</code></td><td>The front door. Answers the questions (fake model or Claude) and passes every other request to the Python relay.</td><td>port 8000</td></tr>
-        <tr><td class="k">Practice page</td><td class="path"><code>relay/app/web/index.html</code></td><td>Train on past questions: multiple choice or fill in the blank, French or English.</td><td>served at <code>/</code> on port 8000</td></tr>
-        <tr><td class="k"><code>pair</code></td><td class="path"><code>relay/app/pair.py</code></td><td>Creates a user and prints the pairing QR code, the Simulator link and the practice page link.</td><td></td></tr>
-        <tr><td class="k"><code>purge</code></td><td class="path"><code>relay/app/purge.py</code></td><td>Deletes old sessions and their photos.</td><td></td></tr>
-        <tr><td class="k"><code>burst</code></td><td class="path"><code>relay-rs/src/bin/burst.rs</code></td><td>The load generator: 30 phones at the same instant, retries, and the database round trip on its own. It starts its own relay.</td><td>127.0.0.1:8790 <small>(its own relay)</small></td></tr>
+        <tr><td class="k">Practice page</td><td class="path"><code>relay-py/app/web/index.html</code></td><td>Train on past questions: multiple choice or fill in the blank, French or English.</td><td>served at <code>/</code> on port 8000</td></tr>
+        <tr><td class="k"><code>pair</code></td><td class="path"><code>relay-py/app/pair.py</code></td><td>Creates a user and prints the pairing QR code, the Simulator link and the practice page link.</td><td></td></tr>
+        <tr><td class="k"><code>purge</code></td><td class="path"><code>relay-py/app/purge.py</code></td><td>Deletes old sessions and their photos.</td><td></td></tr>
+        <tr><td class="k"><code>burst</code></td><td class="path"><code>relay-rs/src/bin/burst/</code></td><td>The load generator: 30 phones at the same instant, retries, and the database round trip on its own. It starts its own relay.</td><td>127.0.0.1:8790 <small>(its own relay)</small></td></tr>
         <tr><td class="k">iOS app</td><td class="path"><code>ios/</code></td><td>The scanner on an iPhone. On an iPad the same app can be the relay.</td><td>port 8010 <small>(Relay mode only)</small></td></tr>
       </tbody>
     </table>
@@ -274,14 +274,14 @@ phonerealtimesolutions-db-1   pgvector/pgvector:pg17   db        Up 19 seconds (
 phonerealtimesolutions-s3-1   rustfs/rustfs:latest     s3        Up 19 seconds             127.0.0.1:9000-9001-&gt;9000-9001/tcp</code></pre></div>
 <p>Wait until the <code>db</code> line says <code>healthy</code>. The data lives in two Docker volumes and survives a restart of the Mac.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.3</b>repository root</div><div class="what"><h3>Install the Python packages</h3>
-<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>(cd relay &amp;&amp; uv sync)</code></pre></div>
-<p>It creates <code>relay/.venv</code> on Python 3.12, the version pinned in <code>relay/.python-version</code>. The load generator of section 7 uses that folder too.</p>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c6">Copy</button></div><pre id="c6"><code>(cd relay-py &amp;&amp; uv sync)</code></pre></div>
+<p>It creates <code>relay-py/.venv</code> on Python 3.12, the version pinned in <code>relay-py/.python-version</code>. The load generator of section 7 uses that folder too.</p>
 <p>Do not create or activate a virtual environment yourself. <code>uv run</code> uses this one for every command on this page, and rebuilds it when it is missing or was made with another Python version.</p>
 <p><b>Which Python 3.12.</b> uv takes the first Python 3.12 it finds, and that can be Homebrew's. To build the environment from the interpreter of your choice, name it once. This is the one the installer from python.org puts on a Mac:</p>
-<div class="code"><div class="code-head"><span class="where">Command · once</span><button class="copy" type="button" data-for="c41">Copy</button></div><pre id="c41"><code>(cd relay &amp;&amp; uv sync --python /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12)
-(cd relay &amp;&amp; uv run python -c &quot;import sys; print(sys.version.split()[0], sys.base_prefix)&quot;)</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Command · once</span><button class="copy" type="button" data-for="c41">Copy</button></div><pre id="c41"><code>(cd relay-py &amp;&amp; uv sync --python /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12)
+(cd relay-py &amp;&amp; uv run python -c &quot;import sys; print(sys.version.split()[0], sys.base_prefix)&quot;)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>3.12.x /Library/Frameworks/Python.framework/Versions/3.12</code></pre></div>
-<p>uv keeps that interpreter for every later <code>uv run</code>, as long as <code>relay/.venv</code> exists. If you delete the folder, run the first line again.</p>
+<p>uv keeps that interpreter for every later <code>uv run</code>, as long as <code>relay-py/.venv</code> exists. If you delete the folder, run the first line again.</p>
 </div></div><div class="phase"><div class="when"><b>Step 3.4</b>repository root</div><div class="what"><h3>Build the Rust relay and the load generator</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c7">Copy</button></div><pre id="c7"><code>(cd relay-rs &amp;&amp; cargo build --release)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>   Compiling relay-rs v0.1.0 (…/relay-rs)
@@ -294,14 +294,14 @@ phonerealtimesolutions-s3-1   rustfs/rustfs:latest     s3        Up 19 seconds  
   <h2><span class="num">4</span>Start the service</h2>
   <p>Two programs, each in its own terminal, in this order. Docker must be running (step 3.2).</p>
   <div class="phases"><div class="phase"><div class="when"><b>Step 4.1</b>Terminal 1</div><div class="what"><h3>The Python relay, first</h3>
-<div class="code"><div class="code-head"><span class="where">Terminal 1</span><button class="copy" type="button" data-for="c8">Copy</button></div><pre id="c8"><code>cd relay
+<div class="code"><div class="code-head"><span class="where">Terminal 1</span><button class="copy" type="button" data-for="c8">Copy</button></div><pre id="c8"><code>cd relay-py
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8001</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see, the first time</span></div><pre><code>INFO relay.store applied migration 001_init.sql
 INFO relay.store applied migration 002_pre_model.sql
 INFO relay.store created bucket askrelay
 INFO relay relay &#x27;your Mac&#x27; ready: provider=fake profiles={5: &#x27;fake&#x27;, 10: &#x27;fake&#x27;, 30: &#x27;fake&#x27;, 60: &#x27;fake&#x27;}
 INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)</code></pre></div>
-<p>There is no virtual environment to activate. If one is active in this terminal, uv prints a warning that starts with <code>warning: `VIRTUAL_ENV=…` does not match the project environment path</code> and carries on with <code>relay/.venv</code>. Type <code>deactivate</code> to get rid of the warning.</p>
+<p>There is no virtual environment to activate. If one is active in this terminal, uv prints a warning that starts with <code>warning: `VIRTUAL_ENV=…` does not match the project environment path</code> and carries on with <code>relay-py/.venv</code>. Type <code>deactivate</code> to get rid of the warning.</p>
 <p>The three <code>store</code> lines appear only on the first start: it creates the tables and the bucket. It must start first, because the Rust relay refuses to start on a database without those tables.</p>
 </div></div><div class="phase"><div class="when"><b>Step 4.2</b>Terminal 2</div><div class="what"><h3>The Rust relay, the front door</h3>
 <div class="code"><div class="code-head"><span class="where">Terminal 2</span><button class="copy" type="button" data-for="c9">Copy</button></div><pre id="c9"><code>cd relay-rs
@@ -329,7 +329,7 @@ curl -s http://127.0.0.1:8000/healthz; echo</code></pre></div>
   <h2><span class="num">5</span>Check by hand</h2>
   <p>With the service of section 4 running and the fake model. These six checks take a few minutes and cost nothing.</p>
   <div class="phases"><div class="phase"><div class="when"><b>Step 5.1</b>repository root</div><div class="what"><h3>Create a user and get the token</h3>
-<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c12">Copy</button></div><pre id="c12"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c12">Copy</button></div><pre id="c12"><code>(cd relay-py &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>(a QR code)
 User: me   Relay: your Mac (http://localhost:8000)
 Scan the QR code with the iPhone Camera app, then open it in AskRelay.
@@ -344,7 +344,7 @@ Practice page (keep this URL private, it contains the token):
 </div></div><div class="phase"><div class="when"><b>Step 5.2</b>repository root</div><div class="what"><h3>Send one question with curl</h3>
 <p>This is what the phone does: open a session, then send a photo with a key that identifies this tap. <code>sample.jpg</code> is in the repository root.</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c13">Copy</button></div><pre id="c13"><code>export R=http://localhost:8000
-export T=$(cd relay &amp;&amp; uv run python -m app.pair --name me --print-token)
+export T=$(cd relay-py &amp;&amp; uv run python -m app.pair --name me --print-token)
 SID=$(curl -s -X POST $R/v1/sessions -H &quot;Authorization: Bearer $T&quot; \
       -H &#x27;Content-Type: application/json&#x27; -d &#x27;{&quot;device_label&quot;:&quot;curl&quot;}&#x27; | jq -r .session_id)
 KEY=$(uuidgen | tr &#x27;A-Z&#x27; &#x27;a-z&#x27;)
@@ -360,7 +360,7 @@ event: review
 data: {&quot;questions&quot;:[{&quot;id&quot;:&quot;5af19870-…&quot;,&quot;index&quot;:1,&quot;kind&quot;:&quot;mcq&quot;,&quot;lang&quot;:&quot;fr&quot;,&quot;question_text&quot;:&quot;Quelle est la capitale de l&#x27;Australie ?&quot;, …
 
 event: done
-data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;status&quot;:&quot;answered&quot;,&quot;deadline_s&quot;:10.0,&quot;ttfa_ms&quot;:61,&quot;total_ms&quot;:123,&quot;overhead_ms&quot;:0,&quot;model&quot;:&quot;fake&quot;,&quot;issues&quot;:[]}</code></pre></div>
+data: {&quot;ask_id&quot;:&quot;11c00d27-…&quot;,&quot;status&quot;:&quot;answered&quot;,&quot;deadline_s&quot;:10.0,&quot;ttfa_ms&quot;:61,&quot;total_ms&quot;:123,&quot;overhead_ms&quot;:0,&quot;model&quot;:&quot;fake&quot;,&quot;issues&quot;:[],&quot;photos_stored&quot;:true}</code></pre></div>
 <p>Four events, in this order: <code>accepted</code>, <code>answer</code>, <code>review</code>, <code>done</code>. The fake model gives four canned answers in turn, whatever the photo shows: B (the capital of Australia), then Au, C, Molière, then B again. The first question after the relay starts gets B, as above.</p>
 </div></div><div class="phase"><div class="when"><b>Step 5.3</b>same terminal</div><div class="what"><h3>Send it again: a retry must not ask the model twice</h3>
 <p>Run the last command again without changing <code>KEY</code>.</p>
@@ -420,10 +420,10 @@ data: {&quot;ask_id&quot;:&quot;0d4e6fc4-…&quot;,&quot;status&quot;:&quot;answ
     <table>
       <thead><tr><th>Suite</th><th>What it covers</th><th>Result to expect</th><th class="n">Time in the check</th></tr></thead>
       <tbody>
-        <tr><td class="k">Rust unit tests</td><td>Splitting the upload, deadline profiles, the answer scanner, the request to Claude and the reading of its reply, the upload signature, the token check.</td><td>13 passed <small>(12 on 7 December)</small></td><td class="n">5 s</td></tr>
+        <tr><td class="k">Rust unit tests</td><td>Splitting the upload, deadline profiles, the answer scanner, the request to Claude and the reading of its reply, the upload signature, the token check.</td><td>17 passed <small>(12 on 7 December)</small></td><td class="n">5 s</td></tr>
         <tr><td class="k">Rust linter</td><td><code>clippy</code> with every warning treated as an error.</td><td>ends with <code>Finished</code>, no warning</td><td class="n">14 s</td></tr>
-        <tr><td class="k">Python suite</td><td>280 tests in six files on 10 December: the four listed below (95 tests), <code>test_accounts.py</code> (183) and <code>test_web.py</code> (2, in a browser; skipped without Node and Playwright). It starts both relays.</td><td>279 passed, 1 skipped by design <small>(88 on 7 December, the output below)</small></td><td class="n">138 s <small>(80 s then)</small></td></tr>
-        <tr><td class="k">iOS tests</td><td>The rebuilt app's logic: <code>cd ios &amp;&amp; swift test</code>, no simulator. In Xcode, the same tests and Relay mode. See <a href="../2026-12-10/connect_and_sign_in.html#checks">section 12 of the newer guide</a>.</td><td>278 passed in 27 suites <small>(run on Linux only; in Xcode, 6 more for Relay mode, never run)</small></td><td class="n"></td></tr>
+        <tr><td class="k">Python suite</td><td>454 tests: the five files listed below (269 tests), the folder <code>tests/accounts/</code> (183) and <code>test_web.py</code> (2, in a browser; skipped without Node and Playwright). It starts both relays.</td><td>453 passed, 1 skipped by design <small>(88 on 7 December, the output below)</small></td><td class="n">226 s <small>(80 s then)</small></td></tr>
+        <tr><td class="k">iOS tests</td><td>The rebuilt app's logic: <code>cd ios &amp;&amp; swift test</code>, no simulator. In Xcode, the same tests, Relay mode, the camera and the theme. See <a href="../2026-12-10/connect_and_sign_in.html#checks">section 12 of the newer guide</a>.</td><td>295 passed in 28 suites <small>(on a Mac; in Xcode 316 tests in 32 suites)</small></td><td class="n"></td></tr>
       </tbody>
     </table>
   </div>
@@ -436,7 +436,7 @@ cargo clippy --release --all-targets -- -D warnings</code></pre></div>
 test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 …
     Finished `release` profile [optimized] target(s) in 13.81s</code></pre></div>
-    <div class="code"><div class="code-head"><span class="where">Python · after the Rust build</span><button class="copy" type="button" data-for="c22">Copy</button></div><pre id="c22"><code>cd relay
+    <div class="code"><div class="code-head"><span class="where">Python · after the Rust build</span><button class="copy" type="button" data-for="c22">Copy</button></div><pre id="c22"><code>cd relay-py
 uv run pytest -q</code></pre></div>
     <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>........................................................................ [ 81%]
 ................                                                         [100%]
@@ -448,18 +448,19 @@ uv run pytest -q</code></pre></div>
 
   <div class="table-wrap" style="margin-top:22px">
     <table>
-      <caption>The four Python test files</caption>
+      <caption>The five Python test files beside the accounts and the page</caption>
       <thead><tr><th>File</th><th class="n">Tests</th><th>What it proves</th></tr></thead>
       <tbody>
-        <tr><td class="k"><code>tests/test_api.py</code></td><td class="n">22</td><td>The Python relay from the inside: access control, the answer stream, retries, deadlines, limits, the model layer, practice and search.</td></tr>
-        <tr><td class="k"><code>tests/test_contract.py</code></td><td class="n">30</td><td>The same 10 tests, through HTTP only, against three setups: the Python relay <code>[python]</code>, the Rust relay <code>[rust]</code>, and the Rust relay passing everything to Python <code>[proxy]</code>.</td></tr>
-        <tr><td class="k"><code>tests/test_relay_rs.py</code></td><td class="n">7</td><td>The Rust relay as a process: nothing before the model call, a second relay refused, killed in the middle of an answer, 100,000 stored asks loaded in under a second, the two relays as one.</td></tr>
-        <tr><td class="k"><code>tests/test_claude.py</code></td><td class="n">29</td><td>Both relays against a local stand-in for Claude's API: refusals, cut replies, errors, rate limits. No real call, nothing billed.</td></tr>
+        <tr><td class="k"><code>tests/test_api.py</code></td><td class="n">28</td><td>The Python relay from the inside: access control, the answer stream, retries, deadlines, limits, the model layer, practice and search.</td></tr>
+        <tr><td class="k"><code>tests/test_contract.py</code></td><td class="n">78</td><td>The same 26 tests, through HTTP only, against three setups: the Python relay <code>[python]</code>, the Rust relay <code>[rust]</code>, and the Rust relay passing everything to Python <code>[proxy]</code>.</td></tr>
+        <tr><td class="k"><code>tests/test_grading.py</code></td><td class="n">117</td><td>Which practice answers are right: the table of cases, symbols, minus signs and other scripts included.</td></tr>
+        <tr><td class="k"><code>tests/test_relay_rs.py</code></td><td class="n">15</td><td>The Rust relay as a process: nothing before the model call, a second relay refused, killed in the middle of an answer, what a key means after a restart, 100,000 stored asks loaded in under a second, the two relays as one.</td></tr>
+        <tr><td class="k"><code>tests/test_claude.py</code></td><td class="n">31</td><td>Both relays against a local stand-in for Claude's API: refusals, cut replies, errors, rate limits. No real call, nothing billed.</td></tr>
       </tbody>
     </table>
   </div>
   <div class="stack" style="margin-top:18px">
-    <div class="code"><div class="code-head"><span class="where">Python · run a part of the suite</span><button class="copy" type="button" data-for="c23">Copy</button></div><pre id="c23"><code>cd relay
+    <div class="code"><div class="code-head"><span class="where">Python · run a part of the suite</span><button class="copy" type="button" data-for="c23">Copy</button></div><pre id="c23"><code>cd relay-py
 uv run pytest -q tests/test_contract.py             # one file
 uv run pytest -q tests/test_contract.py -k rust     # one setup: python, rust or proxy  (10 tests, 15 s)
 uv run pytest -q tests/test_relay_rs.py -k killed   # tests whose name contains a word
@@ -472,7 +473,7 @@ uv run pytest -q -rs                                # say why a test was skipped
       <caption>What to run after a change</caption>
       <thead><tr><th>You changed</th><th>Run</th></tr></thead>
       <tbody>
-        <tr><td class="k">Python relay, <code>relay/</code></td><td><code>uv run pytest -q</code></td></tr>
+        <tr><td class="k">Python relay, <code>relay-py/</code></td><td><code>uv run pytest -q</code></td></tr>
         <tr><td class="k">Rust relay, <code>relay-rs/</code></td><td><code>cargo build --release</code>, <code>cargo test --release</code>, clippy, then the whole pytest suite.</td></tr>
         <tr><td class="k">The request to Claude, or how a reply is read</td><td>The same, and add the case to <code>tests/test_claude.py</code>.</td></tr>
         <tr><td class="k">Anything on the path of a question</td><td>The same, then the timing tests of section 7: a slower path is a bug.</td></tr>
@@ -571,7 +572,7 @@ dbhop: 30 round trip(s) at once, 1000 ms idle before each: p50 1.72  p95 3.57  p
   <div class="phases"><div class="phase"><div class="when"><b>Step 8.1</b>Terminal</div><div class="what"><h3>Run the app's tests</h3>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c25">Copy</button></div><pre id="c25"><code>cd ios
 xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build</code></pre></div>
-<p>It ends with <code>** TEST SUCCEEDED **</code>. The project recorded 10 tests passing on 7 December, for the app before it was rebuilt. The rebuilt app has 284 (278 for its logic, 6 for Relay mode) and this command has not been run on it. If the Simulator has no device called iPhone 17, list the names and use one of them:</p>
+<p>It ends with <code>** TEST SUCCEEDED **</code>. On 13 December it ran 316 tests in 32 suites: 295 tests for the app's logic, the others for Relay mode, the camera and the theme. If the Simulator has no device called iPhone 17, list the names and use one of them:</p>
 <div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c26">Copy</button></div><pre id="c26"><code>xcrun simctl list devices available | grep iPhone</code></pre></div>
 </div></div><div class="phase"><div class="when"><b>Step 8.2</b>Xcode</div><div class="what"><h3>Run the app in the Simulator</h3>
 <p>Open <code>ios/AskRelay.xcodeproj</code> in Xcode, choose an iPhone simulator at the top, and press Run (⌘R). To only check that it compiles, from a terminal:</p>
@@ -579,7 +580,7 @@ xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;
 xcodebuild -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build build</code></pre></div>
 </div></div><div class="phase"><div class="when"><b>Step 8.3</b>Terminal</div><div class="what"><h3>Pair the simulated phone with the relay</h3>
 <p>With the service of section 4 running and the app open in the Simulator:</p>
-<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c28">Copy</button></div><pre id="c28"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c28">Copy</button></div><pre id="c28"><code>(cd relay-py &amp;&amp; uv run python -m app.pair --name me --url http://localhost:8000)</code></pre></div>
 <p>Copy the line that starts with <code>xcrun simctl openurl booted</code> from its output and run it. The app opens and asks, under the title <b>New relay</b>: “Connect to localhost? Only continue if this is your own relay.” Click <b>Continue</b>. The app shows its three tabs: Answer, History, Settings.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.4</b>Simulator</div><div class="what"><h3>Ask a question</h3>
 <p>The Simulator has no camera, so the Answer tab shows a built-in demo question. Tap the camera button, then the check mark. With the fake model the first answer is B, followed by the review; the next ones are Au, C, Molière, then B again. Then repeat step 5.3's database query: one more ask, one more model call.</p>
@@ -606,7 +607,7 @@ curl -s &quot;http://$NAME.local:8000/healthz&quot;; echo</code></pre></div>
 {&quot;ok&quot;:true,&quot;name&quot;:&quot;your Mac&quot;,&quot;kind&quot;:&quot;mac&quot;}</code></pre></div>
 <p>The first line is the address the phone will use. Try it from the phone before you install anything: in Safari on the iPhone, open <code>http://your-mac.local:8000/healthz</code> with your Mac's name. The same line of text must appear. If it does not, go to step 8.12 first: the app would not get through either.</p>
 </div></div><div class="phase"><div class="when"><b>Step 8.8</b>Mac, terminal 3</div><div class="what"><h3>Create your user and the pairing QR code</h3>
-<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c43">Copy</button></div><pre id="c43"><code>(cd relay &amp;&amp; uv run python -m app.pair --name me)</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c43">Copy</button></div><pre id="c43"><code>(cd relay-py &amp;&amp; uv run python -m app.pair --name me)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>(a QR code)
 User: me   Relay: your Mac (http://your-mac.local:8000)
 Scan the QR code with the iPhone Camera app, then open it in AskRelay.
@@ -659,7 +660,7 @@ Practice page (keep this URL private, it contains the token):
   <li><b>The name <code>your-mac.local</code> is not found</b> (Safari on the phone cannot open the address of step 8.7). Pair with the Mac's numeric address, and scan the new code:</li>
 </ul>
 <div class="code"><div class="code-head"><span class="where">repository root</span><button class="copy" type="button" data-for="c44">Copy</button></div><pre id="c44"><code>IP=$(ipconfig getifaddr en0); echo $IP        # en0 is the Wi-Fi on most Macs. If it prints nothing, try en1.
-(cd relay &amp;&amp; uv run python -m app.pair --name me --url http://$IP:8000)</code></pre></div>
+(cd relay-py &amp;&amp; uv run python -m app.pair --name me --url http://$IP:8000)</code></pre></div>
 <ul>
   <li>The router can give the Mac another address later: pair again then. To put one address in every new QR code, set <code>PUBLIC_URL</code> in <code>.env</code>.</li>
   <li><b>The Wi-Fi keeps devices apart</b> (school, office, hotel). Use Tailscale on both devices: <code>tailscale serve --bg 8000</code>, put the HTTPS address in <code>PUBLIC_URL</code> in <code>.env</code>, and pair again.</li>
@@ -706,13 +707,13 @@ done</code></pre></div>
 <p>Never open a second door: questions enter through port 8000 only, never straight into port 8001 while the Rust relay runs.</p>
 </div></div>
   <div class="phase"><div class="when"><b>Users</b>repository root</div><div class="what"><h3>Add a person, or cut a phone off</h3>
-<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c34">Copy</button></div><pre id="c34"><code>(cd relay &amp;&amp; uv run python -m app.pair --name alice)       # a new person: QR code and practice link
-(cd relay &amp;&amp; uv run python -m app.pair --revoke alice)     # her token stops working on every device</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c34">Copy</button></div><pre id="c34"><code>(cd relay-py &amp;&amp; uv run python -m app.pair --name alice)       # a new person: QR code and practice link
+(cd relay-py &amp;&amp; uv run python -m app.pair --revoke alice)     # her token stops working on every device</code></pre></div>
 </div></div>
   <div class="phase"><div class="when"><b>Retention</b>repository root</div><div class="what"><h3>Delete old sessions and their photos</h3>
-<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c35">Copy</button></div><pre id="c35"><code>(cd relay &amp;&amp; uv run python -m app.purge)                    # older than RETENTION_DAYS (30)
-(cd relay &amp;&amp; uv run python -m app.purge --days 7)           # older than a week
-(cd relay &amp;&amp; uv run python -m app.purge --session SESSION_ID)</code></pre></div>
+<div class="code"><div class="code-head"><span class="where">Command</span><button class="copy" type="button" data-for="c35">Copy</button></div><pre id="c35"><code>(cd relay-py &amp;&amp; uv run python -m app.purge)                    # older than RETENTION_DAYS (30)
+(cd relay-py &amp;&amp; uv run python -m app.purge --days 7)           # older than a week
+(cd relay-py &amp;&amp; uv run python -m app.purge --session SESSION_ID)</code></pre></div>
 <div class="code out"><div class="code-head"><span class="where">You should see</span></div><pre><code>deleted 0 session(s)</code></pre></div>
 <p>Deleting cannot be undone.</p>
 </div></div>
@@ -739,17 +740,18 @@ docker compose down -v       # remove the data too: every user, question and pho
       <tbody>
         <tr><td><code>Cannot connect to the Docker daemon</code></td><td>Docker Desktop is not running.</td><td><code>open -a Docker</code>, wait, then <code>docker compose up -d</code>.</td></tr>
         <tr><td><code>RELAY_SECRET is missing or shorter than 32 characters</code></td><td>No <code>.env</code>, or an empty secret.</td><td>Step 3.1.</td></tr>
-        <tr><td>Python relay: <code>error: Distribution `onnxruntime==…` can't be installed because it doesn't have a source distribution or wheel for the current platform</code></td><td><code>relay/.venv</code> was made with Python 3.15, for instance by running <code>uv venv</code> yourself. One package has no build for 3.15 yet.</td><td>Make sure <code>relay/.python-version</code> exists and says <code>3.12</code>, then <code>(cd relay &amp;&amp; uv sync)</code>. uv rebuilds the environment.</td></tr>
-        <tr><td><code>uv run</code> uses a Python you did not choose, for instance Homebrew's</td><td>uv takes the first interpreter that matches <code>relay/.python-version</code>. Until 8 December the file said 3.13, so a Python 3.12 was passed over.</td><td>Step 3.3: name the interpreter once with <code>uv sync --python</code>.</td></tr>
-        <tr><td>Python relay: <code>ModuleNotFoundError: No module named 'fastapi'</code>, or <code>No module named uvicorn</code></td><td><code>uvicorn</code> was started without <code>uv run</code>, from an environment that does not have the packages.</td><td>Use the command of step 4.1 as written, from <code>relay/</code>.</td></tr>
-        <tr><td>Python relay: <code>warning: `VIRTUAL_ENV=…` does not match the project environment path `.venv` and will be ignored</code></td><td>Another virtual environment is active in this terminal. Harmless: uv uses <code>relay/.venv</code>.</td><td><code>deactivate</code>, or ignore it.</td></tr>
+        <tr><td>Python relay: <code>error: Distribution `onnxruntime==…` can't be installed because it doesn't have a source distribution or wheel for the current platform</code></td><td><code>relay-py/.venv</code> was made with Python 3.15, for instance by running <code>uv venv</code> yourself. One package has no build for 3.15 yet.</td><td>Make sure <code>relay-py/.python-version</code> exists and says <code>3.12</code>, then <code>(cd relay-py &amp;&amp; uv sync)</code>. uv rebuilds the environment.</td></tr>
+        <tr><td><code>uv run</code> uses a Python you did not choose, for instance Homebrew's</td><td>uv takes the first interpreter that matches <code>relay-py/.python-version</code>. Until 8 December the file said 3.13, so a Python 3.12 was passed over.</td><td>Step 3.3: name the interpreter once with <code>uv sync --python</code>.</td></tr>
+        <tr><td>Python relay: <code>ModuleNotFoundError: No module named 'fastapi'</code>, or <code>No module named uvicorn</code></td><td><code>uvicorn</code> was started without <code>uv run</code>, from an environment that does not have the packages.</td><td>Use the command of step 4.1 as written, from <code>relay-py/</code>.</td></tr>
+        <tr><td>Python relay: <code>warning: `VIRTUAL_ENV=…` does not match the project environment path `.venv` and will be ignored</code></td><td>Another virtual environment is active in this terminal. Harmless: uv uses <code>relay-py/.venv</code>.</td><td><code>deactivate</code>, or ignore it.</td></tr>
         <tr><td>Python relay: <code>[Errno 48] error while attempting to bind on address ('127.0.0.1', 8001): address already in use</code></td><td>A Python relay is already running, perhaps started by the Claude desktop app as <code>relay-python</code>.</td><td><code>lsof -nP -iTCP:8001 -sTCP:LISTEN</code> names it. Use that one, or stop it.</td></tr>
+        <tr><td>The card in the app says “Photo store failed to respond.”, or <code>done</code> has <code>"photos_stored":false</code></td><td>The photo store did not take the photos within 3 seconds. The answer is good, only the photos are missing.</td><td><code>docker compose restart s3</code>, then <b>Try again</b> on the card. <b>Quit</b> leaves the photos out.</td></tr>
         <tr><td>Python relay: <code>psycopg.OperationalError: connection failed: … port 5432 failed: Connection refused</code>, then <code>Application startup failed</code></td><td>The database is not up.</td><td><code>docker compose up -d</code>, wait for <code>healthy</code>.</td></tr>
         <tr><td><code>relay-rs cannot start: Postgres cannot be reached at DATABASE_URL</code></td><td>The database is not up.</td><td><code>docker compose up -d</code>, wait for <code>healthy</code>.</td></tr>
         <tr><td><code>relay-rs cannot start: migration 002_pre_model.sql is not applied</code></td><td>The Python relay has never started on this database.</td><td>Start the Python relay once (step 4.1), then the Rust relay.</td></tr>
         <tr><td><code>relay-rs cannot start: another relay is already writing asks to this database</code></td><td>A Rust relay is already running. This is the single-writer lock doing its job.</td><td><code>pgrep -fl relay-rs</code>, stop the other one.</td></tr>
         <tr><td><code>relay-rs cannot start: 0.0.0.0:8000: Address already in use</code></td><td>Another program holds port 8000.</td><td><code>lsof -nP -iTCP:8000 -sTCP:LISTEN</code> names it.</td></tr>
-        <tr><td>The practice page, history or search answer 502</td><td>The Python relay is down. Questions are still answered.</td><td>Start it again (step 4.1).</td></tr>
+        <tr><td>The practice page, history or search answer 502. The practice page tries three more times, then says “Internal errors. Your answer was not sent.” with <b>Try again</b> and <b>Quit</b></td><td>The Python relay is down. Questions are still answered.</td><td>Start it again (step 4.1).</td></tr>
         <tr><td><code>{"detail":"Idempotency-Key must be a UUID"}</code></td><td><code>KEY</code> is empty or mistyped.</td><td><code>KEY=$(uuidgen | tr 'A-Z' 'a-z')</code></td></tr>
         <tr><td>The page shows a sign-in card</td><td>This browser is not signed in, or the token it had is no longer accepted. The card wants an email and a password, or a passkey.</td><td>With an account: sign in (<a href="../2026-12-10/connect_and_sign_in.html#signin">newer guide, section 4</a>). Without one: step 5.1, run <code>pair</code> and open the practice link it prints.</td></tr>
         <tr><td>“This is not a token. A token is 32 characters, a dot, then 64 more, and only the command above prints it…”</td><td>What was typed under <b>Use a token instead</b> is not a token. A line of <code>.env</code> such as <code>S3_SECRET_KEY</code>, or a password, is not one. Before 10 December the page answered “This token was not accepted.” to this mistake.</td><td>Sign in with the email and the password, above the token field. A token is only what <code>pair</code> prints (step 5.1).</td></tr>
@@ -757,8 +759,8 @@ docker compose down -v       # remove the data too: every user, question and pho
         <tr><td>A request answers 401</td><td>The token no longer matches: <code>RELAY_SECRET</code> changed, the user was revoked, or <code>T</code> is empty.</td><td>Run <code>pair</code> again and pair the phone again.</td></tr>
         <tr><td>pytest shows <code>s</code> or "skipped"</td><td><code>relay-rs</code> is not built.</td><td><code>(cd relay-rs &amp;&amp; cargo build --release)</code>, run again.</td></tr>
         <tr><td>pytest cannot connect to 127.0.0.1:5432</td><td>Docker services are down.</td><td><code>docker compose up -d</code></td></tr>
-        <tr><td><code>burst</code>: <code>database "askrelay_test" does not exist</code></td><td>The Python suite has never run on this machine.</td><td><code>(cd relay &amp;&amp; uv run pytest -q)</code> once.</td></tr>
-        <tr><td><code>burst</code>: <code>cannot start the python relay</code>, or <code>did not answer /healthz</code></td><td><code>relay/.venv</code> or the Rust binary is missing, or the relay stopped at startup.</td><td>Steps 3.3 and 3.4. The reason is in <code>relay-rs/target/burst-relay.log</code>.</td></tr>
+        <tr><td><code>burst</code>: <code>database "askrelay_test" does not exist</code></td><td>The Python suite has never run on this machine.</td><td><code>(cd relay-py &amp;&amp; uv run pytest -q)</code> once.</td></tr>
+        <tr><td><code>burst</code>: <code>cannot start the python relay</code>, or <code>did not answer /healthz</code></td><td><code>relay-py/.venv</code> or the Rust binary is missing, or the relay stopped at startup.</td><td>Steps 3.3 and 3.4. The reason is in <code>relay-rs/target/burst-relay.log</code>.</td></tr>
         <tr><td>A <code>burst</code> run takes many minutes, or shows numbers far from the others</td><td>The Mac slept during the run.</td><td>Throw the run away. Use <code>caffeinate -is</code>, plugged in. <code>pmset -g log | grep -E 'Sleep|Wake' | tail</code> shows it.</td></tr>
         <tr><td><code>xcodebuild</code>: unable to find a destination</td><td>No simulator has that name.</td><td><code>xcrun simctl list devices available</code>, change the name in the command.</td></tr>
         <tr><td>The iPhone cannot reach the Mac</td><td>The relay was started without <code>HOST=0.0.0.0</code>, the local-network prompt was declined, or the Wi-Fi keeps devices apart.</td><td>Step 8.12.</td></tr>
@@ -809,11 +811,11 @@ docker compose down -v       # remove the data too: every user, question and pho
   <p>Once the setup of section 3 is done, this is all of it.</p>
   <div class="stack" style="margin-top:14px">
     <div class="code"><div class="code-head"><span class="where">Run · from the repository root</span><button class="copy" type="button" data-for="c38">Copy</button></div><pre id="c38"><code>docker compose up -d                                                  # database and photo store
-(cd relay &amp;&amp; uv run uvicorn app.main:app --host 127.0.0.1 --port 8001)   # terminal 1, first
+(cd relay-py &amp;&amp; uv run uvicorn app.main:app --host 127.0.0.1 --port 8001)   # terminal 1, first
 (cd relay-rs &amp;&amp; HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs)    # terminal 2, the front door
 curl -s http://127.0.0.1:8000/healthz; echo                              # terminal 3</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Test · from the repository root</span><button class="copy" type="button" data-for="c39">Copy</button></div><pre id="c39"><code>(cd relay-rs &amp;&amp; cargo build --release &amp;&amp; cargo test --release &amp;&amp; cargo clippy --release --all-targets -- -D warnings)
-(cd relay &amp;&amp; uv run pytest -q)
+(cd relay-py &amp;&amp; uv run pytest -q)
 (cd ios &amp;&amp; swift test)                         # the app's logic, no simulator
 (cd ios &amp;&amp; xcodebuild test -project AskRelay.xcodeproj -scheme AskRelay -destination &#x27;platform=iOS Simulator,name=iPhone 17&#x27; -derivedDataPath build)</code></pre></div>
     <div class="code"><div class="code-head"><span class="where">Measure · after a change to the path of a question</span><button class="copy" type="button" data-for="c40">Copy</button></div><pre id="c40"><code>cd relay-rs

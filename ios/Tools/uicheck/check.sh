@@ -5,7 +5,7 @@
 #    UICHECK_IMAGE    Docker image, default swift:6.2 (nearest to Xcode 26); swift:latest for the newer compiler
 #    UICHECK_VOLUME   Docker volume that keeps the build between runs, default askrelay-uicheck
 #    UICHECK_SKIP     files to leave out: paths relative to ios/AskRelay, shell patterns allowed
-#                     (UICHECK_SKIP="ScannerView.swift Views/History*")
+#                     (UICHECK_SKIP="AskRelayApp.swift Relay/*")
 #    UICHECK_ONLY     check only Core/ plus these files (same form as UICHECK_SKIP)
 #    UICHECK_SRC      another AskRelay folder to check instead of ios/AskRelay (an old commit, a mutated copy)
 #    UICHECK_VERBOSE  1 = print the compiler's whole output (source lines and carets), not only the diagnostics
@@ -25,7 +25,13 @@ fi
 
 # ---- inside the container: /tool = this folder (read-only), /src = AskRelay (read-only), /build = the volume ----
 
-matches() {  # matches <relative path> <patterns…>
+# Tells whether a path fits one of the patterns. A `*` also crosses folders.
+# Arguments:
+#   $1 (path): a source file, relative to ios/AskRelay.
+#   $2… (shell patterns): any number of them.
+# Returns:
+#   0 when one fits, else 1.
+matches() {
     path=$1; shift
     for pattern in "$@"; do
         # shellcheck disable=SC2254

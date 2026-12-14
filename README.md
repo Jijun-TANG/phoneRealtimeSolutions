@@ -51,14 +51,14 @@ docker compose up -d            # Postgres + pgvector, and a local S3 store for 
 The Mac relay is two programs. Start them in this order, each in its own terminal:
 
 ```bash
-cd relay && uv sync && uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
+cd relay-py && uv sync && uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 ```bash
 cd relay-rs && cargo build --release && HOST=0.0.0.0 caffeinate -i ./target/release/relay-rs
 ```
 
-uv builds `relay/.venv` on Python 3.12 (`relay/.python-version`). To choose which Python 3.12, name
+uv builds `relay-py/.venv` on Python 3.12 (`relay-py/.python-version`). To choose which Python 3.12, name
 it once: `uv sync --python /path/to/python3.12`.
 
 The second one is the front door, on port 8000: it answers the phone's questions, and it is
@@ -85,7 +85,7 @@ and put the same key in `LLM_API_KEY`. All settings are explained in `.env.examp
 ## 2. Create an account and connect a phone
 
 ```bash
-cd relay && uv run python -m app.account invite
+cd relay-py && uv run python -m app.account invite
 ```
 
 It prints a code that works once, for 24 hours, and a link. Open the link on the Mac, or open
@@ -97,7 +97,7 @@ without typing a password. The other commands: `app.account reset <email>` (a ne
 A user without an account still works:
 
 ```bash
-cd relay && uv run python -m app.pair --name alice
+cd relay-py && uv run python -m app.pair --name alice
 ```
 
 It prints a QR code (scan it with the iPhone Camera app, then open it in AskRelay) and the link
@@ -139,7 +139,7 @@ cd relay-rs && cargo build --release && cargo test --release
 ```
 
 ```bash
-cd relay && uv run pytest -q
+cd relay-py && uv run pytest -q
 ```
 
 Build `relay-rs` first: the Python test suite starts both relays and holds them to the same contract.

@@ -1,23 +1,45 @@
 //! The photo store: any S3-compatible server at S3_ENDPOINT. One PUT, signed by hand
 //! (AWS Signature Version 4) with the hashing crates already in the project: no AWS SDK.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
 use crate::config::Config;
 
+/** What the photo store gets for all the photos of an ask together. STORE_LIMIT_S in relay-py/app/photos.py. */
+const STORE_LIMIT: Duration = Duration::from_millis(3000);
+
+/**
+ * One HMAC-SHA256, the step the signature is made of.
+ *
+ * Args:
+ * - `key` (`&[u8]`): any length.
+ * - `msg` (`&[u8]`): what is signed.
+ *
+ * Returns:
+ * `Vec<u8>`: 32 bytes.
+ */
 fn hmac256(key: &[u8], msg: &[u8]) -> Vec<u8> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length");
     mac.update(msg);
     mac.finalize().into_bytes().to_vec()
 }
 
-/// ("20261206T214500Z", "20261206") from a Unix time, without a date crate (days to civil, H. Hinnant).
+/**
+ * Writes a Unix time the two ways the signature needs it, without a date crate (days to civil, H. Hinnant).
+ *
+ * Args:
+ * - `secs` (`i64`): seconds since 1970, UTC.
+ *
+ * Returns:
+ * `(String, String)`: such as `20261206T214500Z` and `20261206`.
+ */
 fn utc_stamp(secs: i64) -> (String, String) {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let z = days + 719_468;
@@ -32,14 +54,38 @@ fn utc_stamp(secs: i64) -> (String, String) {
     (format!("{date}T{:02}{:02}{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60), date)
 }
 
-/// The Authorization header of one request. Pure, so a test can check it against a known vector.
-fn authorization(access: &str, secret: &str, host: &str, path: &str, payload_hash: &str, amz_date: &str, date: &str) -> String {
+/**
+ * Signs the upload of one object, for the region us-east-1, as the Python relay does. Pure, so that a test can
+ * check it without a server.
+ *
+ * Args:
+ * - `access` (`&str`): the access key.
+ * - `secret` (`&str`): the secret key. It only goes into the HMAC.
+ * - `host` (`&str`): host and port, as the request sends them.
+ * - `path` (`&str`): bucket and key, with the leading slash.
+ * - `payload_hash` (`&str`): the SHA-256 of the body, in hexadecimal.
+ * - `amz_date` (`&str`): the long form of `utc_stamp`.
+ * - `date` (`&str`): the short one.
+ *
+ * Returns:
+ * `String`: the value of the Authorization header.
+ */
+fn authorization(
+    access: &str,
+    secret: &str,
+    host: &str,
+    path: &str,
+    payload_hash: &str,
+    amz_date: &str,
+    date: &str,
+) -> String {
     let canonical = format!(
         "PUT\n{path}\n\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n\n\
          host;x-amz-content-sha256;x-amz-date\n{payload_hash}"
     );
     let scope = format!("{date}/us-east-1/s3/aws4_request");
-    let to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", hex::encode(Sha256::digest(canonical.as_bytes())));
+    let to_sign =
+        format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}", hex::encode(Sha256::digest(canonical.as_bytes())));
     let mut key = hmac256(format!("AWS4{secret}").as_bytes(), date.as_bytes());
     for part in ["us-east-1", "s3", "aws4_request"] {
         key = hmac256(&key, part.as_bytes());
@@ -48,6 +94,18 @@ fn authorization(access: &str, secret: &str, host: &str, path: &str, payload_has
     format!("AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={signature}")
 }
 
+/**
+ * Uploads one photo. One attempt, without a time limit: `put_images` sets it, and drops this when it passes.
+ *
+ * Args:
+ * - `http` (`&reqwest::Client`): the client of the relay.
+ * - `cfg` (`&Config`): the address, the bucket and the keys of the photo store.
+ * - `key` (`&str`): the name of the object, sent and signed as it is: nothing in it may need escaping.
+ * - `body` (`Bytes`): the JPEG.
+ *
+ * Returns:
+ * `Result<String, String>`: the SHA-256 of the photo in hexadecimal, or why it is not stored.
+ */
 async fn put(http: &reqwest::Client, cfg: &Config, key: &str, body: Bytes) -> Result<String, String> {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
     let (amz_date, date) = utc_stamp(secs);
@@ -71,24 +129,56 @@ async fn put(http: &reqwest::Client, cfg: &Config, key: &str, body: Bytes) -> Re
     }
 }
 
-/// Store the photos. Returns [{page, key, sha256, bytes}] for asks.images. A photo that cannot be
-/// stored is logged (its key only) and left out: the answer is still delivered.
-pub async fn put_images(http: &reqwest::Client, cfg: &Config, session: Uuid, ask: Uuid, images: &[Bytes]) -> Value {
-    let mut stored = Vec::new();
-    for (page, image) in images.iter().enumerate() {
-        let key = format!("sessions/{session}/{ask}-{}.jpg", page + 1);
-        match put(http, cfg, &key, image.clone()).await {
-            Ok(sha256) => stored.push(json!({"page": page + 1, "key": key, "sha256": sha256, "bytes": image.len()})),
-            Err(err) => eprintln!("ask {ask}: photo {} not stored: {err}", page + 1),
+/**
+ * Stores the photos of an ask, one after the other, in `STORE_LIMIT` at most.
+ *
+ * A photo that cannot be stored is logged (ask, page and reason) and left out: the answer is still delivered. An
+ * upload that is dropped at the limit closes its connection. If the store kept that photo after all, the next try
+ * writes it again under the same name.
+ *
+ * Args:
+ * - `http` (`&reqwest::Client`): the client of the relay.
+ * - `cfg` (`&Config`): the photo store.
+ * - `session` (`Uuid`): the folder of the photos.
+ * - `ask` (`Uuid`): the start of their names.
+ * - `images` (`&[Bytes]`): the JPEGs, in the order of the pages.
+ * - `stored` (`Vec<Value>`): the pages that an earlier try stored, as below. They are not sent again.
+ *
+ * Returns:
+ * `Vec<Value>`: `{page, key, sha256, bytes}` for `asks.images`, the stored ones only, in the order of the pages.
+ */
+pub(crate) async fn put_images(
+    http: &reqwest::Client,
+    cfg: &Config,
+    session: Uuid,
+    ask: Uuid,
+    images: &[Bytes],
+    mut stored: Vec<Value>,
+) -> Vec<Value> {
+    let limit = Instant::now() + STORE_LIMIT;
+    for (page, image) in (1..).zip(images) {
+        if stored.iter().any(|photo| photo["page"] == page) {
+            continue;
+        }
+        let key = format!("sessions/{session}/{ask}-{page}.jpg");
+        match timeout_at(limit, put(http, cfg, &key, image.clone())).await {
+            Ok(Ok(sha256)) => stored.push(json!({"page": page, "key": key, "sha256": sha256, "bytes": image.len()})),
+            Ok(Err(err)) => eprintln!("ask {ask}: photo {page} not stored: {err}"),
+            Err(_) => {
+                eprintln!("ask {ask}: photo {page} and later not stored: no answer within {STORE_LIMIT:?}");
+                break;
+            }
         }
     }
-    Value::Array(stored)
+    stored.sort_by_key(|photo| photo["page"].as_i64());
+    stored
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /** The first second, a 29 February of a century year, and a time with every part below ten. */
     #[test]
     fn dates_are_formatted_without_a_date_crate() {
         assert_eq!(utc_stamp(0), ("19700101T000000Z".to_string(), "19700101".to_string()));
@@ -96,9 +186,12 @@ mod tests {
         assert_eq!(utc_stamp(1_796_601_600 + 3_723).0, "20261207T010203Z");
     }
 
+    /** The same request signs the same twice; another secret, path or photo does not. */
     #[test]
     fn the_signature_is_stable_and_depends_on_every_signed_part() {
-        let sign = |secret: &str, path: &str, hash: &str| authorization("key", secret, "127.0.0.1:9000", path, hash, "20261207T010203Z", "20261207");
+        let sign = |secret: &str, path: &str, hash: &str| {
+            authorization("key", secret, "127.0.0.1:9000", path, hash, "20261207T010203Z", "20261207")
+        };
         let base = sign("secret", "/bucket/a.jpg", "00");
         assert!(base.starts_with("AWS4-HMAC-SHA256 Credential=key/20261207/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="));
         assert_eq!(base.rsplit('=').next().unwrap().len(), 64);

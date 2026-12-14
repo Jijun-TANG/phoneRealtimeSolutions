@@ -1,0 +1,249 @@
+diff --git a/relay-py/tests/test_relay_rs.py b/relay-py/tests/test_relay_rs.py
+index f9c3da0..5e63008 100644
+--- a/relay-py/tests/test_relay_rs.py
++++ b/relay-py/tests/test_relay_rs.py
+@@ -7,10 +7,12 @@ Python relay behind it. Skipped until `cargo build --release` has run.
+ 
+ import os
+ import re
++import socket
+ import subprocess
+ import threading
+ import time
+ import uuid
++from urllib.parse import urlsplit
+ 
+ import httpx
+ import psycopg
+@@ -131,6 +133,75 @@ def test_a_second_relay_on_the_same_database_refuses_to_start(rust):
+     assert httpx.get(f"{rust.base}/healthz").status_code == 200  # the first one is untouched
+ 
+ 
++class LineToPostgres:
++    """The way to Postgres for one relay. It can fall silent, as a network does that goes away without a word."""
++
++    def __init__(self) -> None:
++        """Open the line on a port of its own, for as long as the tests run."""
++        self.silent = False  # set by the test: bytes get lost in both directions, and neither end learns of it
++        self._listener = socket.create_server(("127.0.0.1", 0))
++        at = urlsplit(config.DATABASE_URL)
++        self._postgres = at.hostname, at.port
++        self.url = at._replace(
++            netloc=f"{at.username}:{at.password}@127.0.0.1:{self._listener.getsockname()[1]}"
++        ).geturl()
++        self._sockets: list[socket.socket] = []  # kept: a socket that is collected is closed, and the other end told
++        threading.Thread(target=self._accept, daemon=True).start()
++
++    def _accept(self) -> None:
++        """Connect every caller to Postgres, one thread for each direction."""
++        while True:
++            near, far = self._listener.accept()[0], socket.create_connection(self._postgres)
++            self._sockets += [near, far]
++            for pair in ((near, far), (far, near)):
++                threading.Thread(target=self._pass_on, args=pair, daemon=True).start()
++
++    def _pass_on(self, source: socket.socket, sink: socket.socket) -> None:
++        """Copy one direction of a connection, and its end, unless the line is silent.
++
++        Args:
++            source (socket.socket): Read from.
++            sink (socket.socket): Written to.
++        """
++        try:
++            while data := source.recv(65536):
++                if not self.silent:
++                    sink.sendall(data)
++            if not self.silent:
++                sink.shutdown(socket.SHUT_WR)
++        except OSError:
++            pass  # the other direction ended first
++
++
++def test_a_relay_whose_database_goes_silent_stops_before_its_lock_is_given_away():
++    """Never two writers, and never a lock that nobody holds: first the relay stops, then Postgres frees the lock.
++
++    The network goes away without a word, so each side must notice alone: the relay by its check, which gives up after
++    5 s, and Postgres by 20 s without a word from the session.
++    """
++    held = (
++        "select pid from pg_locks where locktype = 'advisory' and granted "
++        "and database = (select oid from pg_database where datname = current_database())"
++    )
++    ensure_schema()
++    line = LineToPostgres()
++    relay = start_relay("rust", {"DATABASE_URL": line.url})
++    try:
++        time.sleep(3)  # a check or two over a good line
++        assert relay.process.poll() is None
++        holder = db(held)
++        line.silent, since = True, time.monotonic()
++        assert relay.process.wait(9) == 1  # at most 2 s until the next check, then 5
++        assert "the single-writer lock connection is gone" in relay.log.read_text()
++        assert db(held) == holder and len(holder) == 1  # still locked: no other could start yet
++        while db(held):
++            assert time.monotonic() - since < 25, "the lock of a relay that vanished is never free"
++            time.sleep(0.2)
++    finally:
++        stop_relay(relay)
++    stop_relay(start_relay("rust"))  # the next relay takes it
++
++
+ def test_a_killed_relay_resumes_the_ask_under_the_same_id():
+     """The pending row survives `kill -9`: the phone's retry finishes that ask, and does not start another."""
+     ensure_schema()
+@@ -402,6 +473,11 @@ def test_the_relay_refuses_a_configuration_that_cannot_work():
+     assert "ASKS_VIA must be rust or python" in refused_to_start({"ASKS_VIA": "sideways"})
+     assert "needs ANTHROPIC_API_KEY" in refused_to_start({"LLM_PROVIDER": "anthropic"})
+     assert "LLM_STRUCTURED must be schema or prompt" in refused_to_start({"LLM_STRUCTURED": "maybe"})
++    # Postgres: the reason is said, the password is not. This server has no TLS: a relay that asks for it must not go on.
++    wrong = config.DATABASE_URL.replace(":askrelay@", ":not-the-password@")
++    said = refused_to_start({"DATABASE_URL": wrong})
++    assert "password authentication failed" in said and "not-the-password" not in said
++    assert "server does not support TLS" in refused_to_start({"DATABASE_URL": config.DATABASE_URL + "?sslmode=require"})
+ 
+ 
+ # ---------------------------------------------- a new token works at once (BUILD_PLAN §6.5)
+diff --git a/relay-rs/Cargo.lock b/relay-rs/Cargo.lock
+index 25c886c..bf3c7ea 100644
+--- a/relay-rs/Cargo.lock
++++ b/relay-rs/Cargo.lock
+@@ -1557,6 +1557,7 @@ dependencies = [
+  "memchr",
+  "once_cell",
+  "percent-encoding",
++ "rustls",
+  "serde",
+  "serde_json",
+  "sha2",
+@@ -1567,6 +1568,7 @@ dependencies = [
+  "tracing",
+  "url",
+  "uuid",
++ "webpki-roots 0.26.11",
+ ]
+ 
+ [[package]]
+diff --git a/relay-rs/Cargo.toml b/relay-rs/Cargo.toml
+index fbb0484..32737c2 100644
+--- a/relay-rs/Cargo.toml
++++ b/relay-rs/Cargo.toml
+@@ -16,7 +16,7 @@ path = "src/bin/burst/main.rs"
+ [dependencies]
+ axum = "0.7"
+ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "process", "io-util"] }
+-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "json"] }
++sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "json"] }
+ reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+ serde_json = { version = "1", features = ["preserve_order"] } # the answer schema keeps its key order: answers first
+ futures-util = "0.3"
+diff --git a/relay-rs/src/main.rs b/relay-rs/src/main.rs
+index 05752d9..be8ce30 100644
+--- a/relay-rs/src/main.rs
++++ b/relay-rs/src/main.rs
+@@ -35,8 +35,6 @@ use crate::{
+     config::Config,
+ };
+ 
+-const NO_POSTGRES: &str = "Postgres cannot be reached at DATABASE_URL (docker compose up -d)";
+-
+ /**
+  * Says in one sentence why the relay cannot run, and exits with status 1.
+  *
+@@ -51,6 +49,19 @@ fn stop(problem: &str) -> ! {
+     std::process::exit(1)
+ }
+ 
++/**
++ * Says that the database cannot be used, and why: not started, a wrong password, TLS. The driver never names the password.
++ *
++ * Args:
++ * - `problem` (`sqlx::Error`): what the driver met.
++ *
++ * Returns:
++ * `!`: never.
++ */
++fn no_postgres(problem: sqlx::Error) -> ! {
++    stop(&format!("Postgres cannot be reached at DATABASE_URL (docker compose up -d): {problem}"))
++}
++
+ /** Starts the relay: configuration, database, writer lock, memory, routes. Any step that fails ends the process. */
+ #[tokio::main]
+ async fn main() {
+@@ -95,7 +106,7 @@ async fn main() {
+  * `PgPool`: the connections every query goes through, but for the writer lock, which has its own.
+  */
+ async fn open_database(cfg: &Config) -> PgPool {
+-    let Ok(pool) = store::connect(&cfg.database_url).await else { stop(NO_POSTGRES) };
++    let pool = store::connect(&cfg.database_url).await.unwrap_or_else(|problem| no_postgres(problem));
+     if !store::migration_applied(&pool, "002_pre_model.sql").await {
+         stop("migration 002_pre_model.sql is not applied. Start the Python relay once: it applies migrations.");
+     }
+@@ -117,7 +128,7 @@ async fn become_only_writer(cfg: &Config) -> PgConnection {
+         Ok(None) => stop(
+             "another relay is already writing asks to this database. One relay per database: stop the other one first.",
+         ),
+-        Err(_) => stop(NO_POSTGRES),
++        Err(problem) => no_postgres(problem),
+     }
+ }
+ 
+diff --git a/relay-rs/src/store.rs b/relay-rs/src/store.rs
+index 1582cc0..6be62d5 100644
+--- a/relay-rs/src/store.rs
++++ b/relay-rs/src/store.rs
+@@ -1,6 +1,8 @@
+ //! Storage: every SQL statement of the Rust relay lives here.
+ //! The same tables as relay-py/app/store/, and the same rows in them; Python still owns the migrations.
+ 
++use std::time::Duration;
++
+ use serde_json::Value;
+ use sqlx::{postgres::PgPoolOptions, Connection, PgConnection, PgPool, Row};
+ use uuid::Uuid;
+@@ -23,6 +25,8 @@ const WRITER_LOCK: i64 = 0x4153_4b52_454c_4159; // "ASKRELAY"
+  */
+ pub(crate) async fn take_writer_lock(url: &str) -> sqlx::Result<Option<PgConnection>> {
+     let mut conn = PgConnection::connect(url).await?;
++    // A relay that vanished must not keep the lock: Postgres ends this session after 20 s without a word from it.
++    sqlx::query("set idle_session_timeout = 20000").execute(&mut conn).await?;
+     let held: bool = sqlx::query("select pg_try_advisory_lock($1) as held")
+         .bind(WRITER_LOCK)
+         .fetch_one(&mut conn)
+@@ -34,6 +38,9 @@ pub(crate) async fn take_writer_lock(url: &str) -> sqlx::Result<Option<PgConnect
+ /**
+  * Checks that the connection behind the writer lock still answers. Without it, Postgres has released the lock.
+  *
++ * 5 s without an answer count as gone. The relay looks every 2 s, so when the network goes away it has stopped well
++ * before Postgres gives the lock to another one (20 s, above).
++ *
+  * Args:
+  * - `conn` (`&mut PgConnection`): the one `take_writer_lock` gave.
+  *
+@@ -41,7 +48,8 @@ pub(crate) async fn take_writer_lock(url: &str) -> sqlx::Result<Option<PgConnect
+  * `bool`: false once it is gone.
+  */
+ pub(crate) async fn lock_is_alive(conn: &mut PgConnection) -> bool {
+-    sqlx::query("select 1").execute(conn).await.is_ok()
++    let answer = tokio::time::timeout(Duration::from_secs(5), sqlx::query("select 1").execute(conn)).await;
++    matches!(answer, Ok(Ok(_)))
+ }
+ 
+ /**
+diff --git a/docs/BUILD_PLAN.md b/docs/BUILD_PLAN.md
+index 07b61ee..6b8cbce 100644
+--- a/docs/BUILD_PLAN.md
++++ b/docs/BUILD_PLAN.md
+@@ -1011,3 +1011,3 @@ model, then the limit of the photo store).
+ | C3 | Python relay → OpenAI-compatible (OpenAI, OpenRouter, xAI, local agent) | HTTPS or local HTTP, chat completions streaming through the `openai` SDK | `LLM_API_KEY` | `image_url` data URIs, optional `response_format` | same as C2 | same as C2 |
+-| C4 | Relay → Postgres | psycopg 3 async pool (Python) and sqlx pool (Rust), up to 10 connections each, `127.0.0.1:5432`. The Rust relay holds one more for its single-writer lock. | password in `DATABASE_URL` | SQL | `statement_timeout = 5s` | 500; an ask in flight still streams its answer and is reported `failed` if it can't be stored |
++| C4 | Relay → Postgres | psycopg 3 async pool (Python) and sqlx pool (Rust), up to 10 connections each, `127.0.0.1:5432`. The Rust relay holds one more for its single-writer lock. TLS when the server offers it; a database elsewhere needs `?sslmode=verify-full&sslrootcert=<CA file>`, which both relays read. | password in `DATABASE_URL` | SQL | `statement_timeout = 5s` | 500; an ask in flight still streams its answer and is reported `failed` if it can't be stored |
+ | C5 | Relay → S3 (RustFS) | S3 API over HTTP, `127.0.0.1:9000` | access key + secret | JPEG objects | starts once the answer is out, never before the model call; 3000 ms for all the photos of an ask, one attempt each | logged; the answer is still delivered, the ask is stored with the pages that made it, and `done` has `photos_stored: false`. The same request again stores the rest. |
+diff --git a/docs/BUILD_PLAN_RUST.md b/docs/BUILD_PLAN_RUST.md
+index 87f6507..e74349e 100644
+--- a/docs/BUILD_PLAN_RUST.md
++++ b/docs/BUILD_PLAN_RUST.md
+@@ -116,3 +116,3 @@ iPhone ─▶ relay-rs  :8000   Rust, one process, all cores
+ | What a key in memory means | another user's → 409; in flight → join; settled (answered, late, refused) → replay from storage; failed, or `pending` left by a dead process → run again under the same `ask_id`; unknown → new | Same outcomes as today, plus a stable `ask_id` after a crash, which today changes. |
+-| Fail closed | The relay exits if another relay holds the lock, if the lock connection drops, if `RELAY_SECRET` is short, or if migration 002 is missing | One writer is an invariant, so it is enforced, not assumed |
++| Fail closed | The relay exits if another relay holds the lock, if the lock connection drops or says nothing for 5 s (Postgres frees the lock of a relay that vanished after 20 s), if `RELAY_SECRET` is short, or if migration 002 is missing | One writer is an invariant, so it is enforced, not assumed |
+ | Order of work per ask | `accepted` → model call. Beside it: the `asks` row. After the `answer` event: the photo upload. After the stream: the photos (3000 ms at most), one transaction, the key settled in memory, then `done`. | Measured: the upload beside the call costs every other ask in the burst |

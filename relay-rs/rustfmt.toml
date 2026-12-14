@@ -1,0 +1,3 @@
+# The same line length as the Python relay and the app. "Max" keeps a short call or struct on one line.
+max_width = 120
+use_small_heuristics = "Max"

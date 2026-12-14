@@ -1,0 +1,49 @@
+[project]
+name = "askrelay"
+version = "2.0.0"
+description = "AskRelay relay: photo of a quiz question in, answer inside a deadline out"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "python-dotenv",
+    "psycopg[binary,pool]",
+    "pgvector",
+    "boto3",
+    "anthropic",
+    "openai",
+    "fastembed",
+    "qrcode",
+    "cryptography",
+    "certifi",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+src = [".", "tests"]  # tests/harness.py and tests/in_process.py are ours, not packages from the index
+
+[tool.ruff.lint]
+# E, W, F: errors. I: import order. B: likely bugs. D: every function says what it does (Google style).
+select = ["E", "W", "F", "I", "B", "D"]
+ignore = [
+    "E501",  # long lines: the formatter wraps code, and a sentence or an SQL line may run over
+    "D100", "D104", "D105", "D107",  # modules, packages, __dunder__ methods and __init__: free
+    "D205", "D212", "D415",  # a summary may run over two lines
+    "B008",  # FastAPI declares its parameters as default values
+    "B905",  # zip() over lists of one length by construction
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"

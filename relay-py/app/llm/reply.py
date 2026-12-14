@@ -1,0 +1,79 @@
+"""Reading a reply: the answers as soon as they are complete, the whole of it once it has ended."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+
+@dataclass
+class Final:
+    """How one model call ended, with the parsed reply when there is one."""
+
+    status: str  # ok | refused | error | timeout
+    model: str
+    data: dict | None = None  # {"answers": [...], "reviews": [...], "issues": [...]}
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    error: str | None = None
+
+
+def scan_answers(buf: str) -> list | None:
+    """Find the "answers" array as soon as it is complete in a partial JSON reply.
+
+    Args:
+        buf (str): The reply so far.
+
+    Returns:
+        list | None: The array. None: not complete yet, or not readable.
+    """
+    # ponytail: rescans the buffer on every delta. Fine: the array closes within a few dozen tokens.
+    key = buf.find('"answers"')
+    start = buf.find("[", key) if key >= 0 else -1
+    if start < 0:
+        return None
+    depth, in_string, escaped = 0, False, False
+    for pos in range(start, len(buf)):
+        ch = buf[pos]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    value = json.loads(buf[start : pos + 1])
+                except ValueError:
+                    return None
+                return value if isinstance(value, list) else None
+    return None
+
+
+def parse_reply(text: str) -> dict:
+    """Parse the model's JSON reply. Tolerates code fences or prose around the object.
+
+    Args:
+        text (str): The whole reply.
+
+    Returns:
+        dict: The object, its fields not checked.
+
+    Raises:
+        ValueError: There is no JSON object in it, or it is malformed.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object in the reply")
+    data = json.loads(text[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("the reply is not a JSON object")
+    return data

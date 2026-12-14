@@ -1,5 +1,5 @@
-//  RelayCore.swift — Relay mode's routes: the same contract as the Mac relay (docs/BUILD_PLAN.md §6),
-//  with a local history instead of Postgres and S3.
+//  RelayCore.swift — Relay mode's routes: those marked "both" in docs/BUILD_PLAN.md §6.2, with the same contract as
+//  the Mac relay and a local history instead of Postgres and S3.
 
 import Foundation
 
@@ -16,12 +16,14 @@ final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
 
+    /// Raises the flag. Nothing lowers it again.
     func set() {
         lock.lock()
         value = true
         lock.unlock()
     }
 
+    /// Whether `set()` was called.
     var isSet: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -29,9 +31,11 @@ final class Flag: @unchecked Sendable {
     }
 }
 
+/// The relay of Relay mode: its routes, the asks still running, the history kept on this device.
+///
+/// An actor, so that two requests never change the sessions or the running asks at once. While a model call is awaited
+/// it serves the others.
 actor RelayCore {
-    static let deadlines = [5, 10, 30, 60]
-    static let graceSeconds = 30
     static let maxImages = 4
     static let maxImageBytes = 8_000_000
 
@@ -47,23 +51,43 @@ actor RelayCore {
     private let log: @Sendable (String) -> Void
     private let folder: URL
 
-    init(token: String, name: String, kind: String, settings: LLMSettings, apiKey: String,
-         log: @escaping @Sendable (String) -> Void) {
+    /// Prepares the relay and reads the history of earlier runs, whose sessions stay valid.
+    ///
+    /// - Parameters:
+    ///   - token: `String`, the one token of this relay, for every phone.
+    ///   - name: `String`, how phones list it.
+    ///   - kind: `String`, "ipad" or "iphone".
+    ///   - settings: `LLMSettings`.
+    ///   - apiKey: `String`, of the provider.
+    ///   - folder: `URL`, where the history and the photos are kept. A test has one of its own.
+    ///   - log: `@escaping @Sendable (String) -> Void`, gets one line for each ask that has ended.
+    init(
+        token: String, name: String, kind: String, settings: LLMSettings, apiKey: String,
+        folder: URL = URL.applicationSupportDirectory.appending(path: "relay", directoryHint: .isDirectory),
+        log: @escaping @Sendable (String) -> Void
+    ) {
         self.token = token
         self.name = name
         self.kind = kind
         self.settings = settings
         self.apiKey = apiKey
         self.log = log
-        folder = URL.applicationSupportDirectory.appending(path: "relay", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder.appending(path: "photos"), withIntermediateDirectories: true)
+        self.folder = folder
+        try? FileManager.default.createDirectory(
+            at: folder.appending(path: "photos"), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: folder.appending(path: "history.json")),
-           let stored = try? Wire.decoder.decode([StoredAsk].self, from: data) {
+            let stored = try? Wire.decoder.decode([StoredAsk].self, from: data)
+        {
             asks = stored
             sessions = Set(stored.map(\.sessionId))
         }
     }
 
+    /// Takes new model settings, for the asks to come. An ask already running keeps those it started with.
+    ///
+    /// - Parameters:
+    ///   - settings: `LLMSettings`.
+    ///   - apiKey: `String`.
     func update(settings: LLMSettings, apiKey: String) {
         self.settings = settings
         self.apiKey = apiKey
@@ -71,6 +95,11 @@ actor RelayCore {
 
     // MARK: Routing
 
+    /// Finds the route of a request and answers it. Returns once the last of the response is on its way.
+    ///
+    /// - Parameters:
+    ///   - request: `HTTPRequest`.
+    ///   - responder: `HTTPResponder`, the way back to the phone.
     func handle(_ request: HTTPRequest, _ responder: HTTPResponder) async {
         let path = request.path.split(separator: "/").map(String.init)
         if request.method == "GET", path == ["healthz"] {
@@ -97,35 +126,68 @@ actor RelayCore {
         }
     }
 
+    /// Compares the request's bearer token with the relay's.
+    ///
+    /// - Parameter request: `HTTPRequest`.
+    /// - Returns: `Bool`, false also when there is no token.
     private func authorized(_ request: HTTPRequest) -> Bool {
-        guard let header = request.headers["authorization"], header.lowercased().hasPrefix("bearer ") else { return false }
-        let given = Array(header.dropFirst(7).trimmingCharacters(in: .whitespaces).utf8), expected = Array(token.utf8)
+        guard let header = request.headers["authorization"], header.lowercased().hasPrefix("bearer ") else {
+            return false
+        }
+        let given = Array(header.dropFirst(7).trimmingCharacters(in: .whitespaces).utf8)
+        let expected = Array(token.utf8)
         guard given.count == expected.count else { return false }
         return zip(given, expected).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0  // constant time
     }
 
+    /// Opens a session and tells the phone which deadlines it can choose and which model answers each.
+    ///
+    /// Only memory holds it until its first ask is stored.
+    ///
+    /// - Parameter responder: `HTTPResponder`.
     private func createSession(_ responder: HTTPResponder) {
         let id = UUID()
         sessions.insert(id)
-        let profiles = Dictionary(uniqueKeysWithValues: Self.deadlines.map {
-            (String($0), DeadlineProfile.resolve(deadline: $0, settings: settings).text)
-        })
-        let info = SessionInfo(sessionId: id, provider: settings.provider, deadlines: Self.deadlines,
-                               defaultDeadlineS: 10, profiles: profiles)
+        let profiles = Dictionary(
+            uniqueKeysWithValues: TimeLimit.offered.map {
+                (String($0), DeadlineProfile.resolve(deadline: $0, settings: settings).text)
+            })
+        let info = SessionInfo(
+            sessionId: id, provider: settings.provider, deadlines: TimeLimit.offered,
+            defaultDeadlineS: Double(TimeLimit.usual), profiles: profiles)
         responder.send(status: 201, json: Self.json(info))
     }
 
+    /// Sends what a session has asked so far, in the order the asks ended, with the reviews. One still running is not
+    /// in it, or, when it is tried again, as it failed before.
+    ///
+    /// - Parameters:
+    ///   - sessionText: `String`, the id as the path has it.
+    ///   - responder: `HTTPResponder`.
     private func history(_ sessionText: String, _ responder: HTTPResponder) {
         guard let session = UUID(uuidString: sessionText), sessions.contains(session) else {
             responder.send(status: 404, detail: "unknown session")
             return
         }
+        /// What this relay knows of a session: its id.
         struct SessionRef: Encodable { let id: UUID }
-        struct Body: Encodable { let session: SessionRef; let asks: [AskResult] }
+        /// The reply, in the shape of the Mac relay's.
+        struct Body: Encodable {
+            let session: SessionRef
+            let asks: [AskResult]
+        }
         let results = asks.filter { $0.sessionId == session }.map(\.result)
         responder.send(status: 200, json: Self.json(Body(session: SessionRef(id: session), asks: results)))
     }
 
+    /// Ends a session, which then takes no more asks, and sends its numbers.
+    ///
+    /// Only memory holds that it ended: after a restart of Relay mode, a session known by its stored asks takes new
+    /// ones.
+    ///
+    /// - Parameters:
+    ///   - sessionText: `String`, the id as the path has it.
+    ///   - responder: `HTTPResponder`.
     private func end(_ sessionText: String, _ responder: HTTPResponder) {
         guard let session = UUID(uuidString: sessionText), sessions.contains(session) else {
             responder.send(status: 404, detail: "unknown session")
@@ -133,24 +195,38 @@ actor RelayCore {
         }
         ended.insert(session)
         let mine = asks.filter { $0.sessionId == session }
-        struct Summary: Encodable { let asks: Int; let questions: Int; let insideDeadline: Int }
-        let summary = Summary(asks: mine.count, questions: mine.reduce(0) { $0 + ($1.result.questions?.count ?? 0) },
-                              insideDeadline: mine.filter { $0.result.status == "answered" }.count)
+        /// The session in three numbers. The Mac relay's summary has the median time and the cost too.
+        struct Summary: Encodable {
+            let asks: Int
+            let questions: Int
+            let insideDeadline: Int
+        }
+        let summary = Summary(
+            asks: mine.count, questions: mine.reduce(0) { $0 + ($1.result.questions?.count ?? 0) },
+            insideDeadline: mine.filter { $0.result.status == "answered" }.count)
         responder.send(status: 200, json: Self.json(summary))
     }
 
     // MARK: The ask
 
+    /// Checks an ask, runs it, then stores it. Its events go to the phone while it runs.
+    ///
+    /// One key, one ask: an answer or a refusal is replayed, and a phone that sends a running ask again gets its events
+    /// all at once, when that ask has ended. An ask that failed is not settled: it runs again under its id.
+    ///
+    /// - Parameters:
+    ///   - request: `HTTPRequest`, a form with `deadline_s` (see `TimeLimit`), the JPEGs under `images` and, when there
+    ///     is something to add for the model, `note`.
+    ///   - sessionText: `String`, the id as the path has it.
+    ///   - responder: `HTTPResponder`.
     private func ask(_ request: HTTPRequest, sessionText: String, _ responder: HTTPResponder) async {
-        let started = ContinuousClock.now
         guard let key = request.headers["idempotency-key"].flatMap(UUID.init(uuidString:)) else {
             responder.send(status: 422, detail: "Idempotency-Key must be a UUID")
             return
         }
         let form = HTTPParser.multipart(body: request.body, contentType: request.headers["content-type"] ?? "")
-        let deadline = Int(Double(form.fields["deadline_s"] ?? "10") ?? 0)
-        guard Self.deadlines.contains(deadline) else {
-            responder.send(status: 422, detail: "deadline_s must be one of \(Self.deadlines)")
+        guard let limit = TimeLimit(field: form.fields["deadline_s"], start: request.arrived) else {
+            responder.send(status: 422, detail: "deadline_s must be one of \(TimeLimit.offered)")
             return
         }
         let images = form.files.filter { $0.name == "images" }.map(\.data)
@@ -166,9 +242,10 @@ actor RelayCore {
             responder.send(status: 415, detail: "images must be JPEG")
             return
         }
-        // Idempotency: a finished ask is replayed, a running one is joined. Never a second model call.
-        if let stored = asks.first(where: { $0.clientId == key }) {
-            Self.replay(stored, responder)
+        // Idempotency: a settled ask is replayed, a running one is joined. Never two model calls at once for one key.
+        let earlier = asks.first { $0.clientId == key }
+        if let earlier, earlier.result.status != "failed" {
+            Self.replay(earlier, responder)
             return
         }
         if let task = running[key] {
@@ -184,67 +261,97 @@ actor RelayCore {
             return
         }
         let client = LLMClient(settings: settings, apiKey: apiKey)
+        let askID = earlier?.result.askId ?? UUID()
         let task = Task {
-            await Self.run(client: client, images: images, deadline: deadline, key: key, session: session,
-                           started: started, responder: responder)
+            let result = await Self.run(
+                client: client, images: images, note: form.fields["note"], limit: limit, askID: askID,
+                responder: responder)
+            let stored = StoredAsk(clientId: key, sessionId: session, result: result, createdAt: Date())
+            // Before anyone hears of the end: a phone that asks again the moment it reads `done` must find it here.
+            running[key] = nil
+            asks.removeAll { $0.clientId == key }
+            asks.append(stored)
+            return stored
         }
         running[key] = task
         let stored = await task.value  // the actor serves other requests while this one waits
-        running[key] = nil
-        asks.append(stored)
+        Self.finish(stored, responder)
         save(stored, images: images)
         let result = stored.result
-        log("\(result.status) · \(deadline) s · answer in \(result.ttfaMs.map { "\($0) ms" } ?? "–") · \(result.model ?? "")"
-            + (result.issues.first.map { " · \($0)" } ?? ""))
+        // Never the issues: the provider's and the model's own words may repeat the question or the note.
+        log(
+            "\(result.status) · \(limit.seconds) s · answer in \(result.ttfaMs.map { "\($0) ms" } ?? "–") · \(result.model ?? "")"
+        )
     }
 
-    /// The model call and its event stream. A phone that disconnects doesn't cancel it.
-    private static func run(client: LLMClient, images: [Data], deadline: Int, key: UUID, session: UUID,
-                            started: ContinuousClock.Instant, responder: HTTPResponder) async -> StoredAsk {
-        let askID = UUID()
-        let profile = DeadlineProfile.resolve(deadline: deadline, settings: client.settings)
+    /// Calls the model and sends its events as they come. A phone that disconnects doesn't cancel it.
+    ///
+    /// At the deadline a phone without an answer gets a `timeout`. The model has `TimeLimit.grace` more, then the call
+    /// is cut: an answer in that time still goes out, marked late. `done` is left to the caller, once the ask is stored.
+    ///
+    /// - Parameters:
+    ///   - client: `LLMClient`, with the settings of the moment the ask came in.
+    ///   - images: `[Data]`, JPEGs, first page first.
+    ///   - note: `String?`, for the model, as the phone sent it. Never logged.
+    ///   - limit: `TimeLimit`, whose clock the times sent to the phone are read from.
+    ///   - askID: `UUID`, a new one, or that of the try that failed before.
+    ///   - responder: `HTTPResponder`.
+    /// - Returns: `AskResult` with its questions, whatever the outcome.
+    private static func run(
+        client: LLMClient, images: [Data], note: String?, limit: TimeLimit, askID: UUID, responder: HTTPResponder
+    ) async -> AskResult {
+        let profile = DeadlineProfile.resolve(deadline: limit.seconds, settings: client.settings)
         responder.startEvents()
-        responder.event("accepted", json(AcceptedPayload(askId: askID, deadlineS: Double(deadline), model: profile.model)))
-        let overheadMs = ms(since: started)
+        responder.event(
+            "accepted", json(AcceptedPayload(askId: askID, deadlineS: Double(limit.seconds), model: profile.model)))
+        let overheadMs = limit.elapsedMs
 
         let answered = Flag()
         let watcher = Task {
-            try? await Task.sleep(for: .seconds(deadline))
-            if !Task.isCancelled, !answered.isSet { responder.event("timeout", json(["deadline_s": deadline])) }
+            // Without a tolerance the system may wake it late, by half a second in ten.
+            try? await Task.sleep(until: limit.deadline, tolerance: .zero, clock: .continuous)
+            if !Task.isCancelled, !answered.isSet { responder.event("timeout", json(["deadline_s": limit.seconds])) }
         }
         let work = Task { () -> (ttfaMs: Int?, final: LLMFinal) in
             var ttfaMs: Int?
-            var final = LLMFinal(status: "error", model: profile.model, error: "the model stream ended without a result")
+            var final = LLMFinal(
+                status: "error", model: profile.model, error: "the model stream ended without a result")
             do {
-                for try await event in client.stream(images: images, deadline: deadline) {
+                for try await event in client.stream(images: images, deadline: limit.seconds, note: note) {
                     switch event {
                     case .answers(let answers) where ttfaMs == nil && !answers.isEmpty:
-                        let elapsed = ms(since: started)
+                        let elapsed = limit.elapsedMs
                         ttfaMs = elapsed
                         answered.set()
-                        responder.event("answer", json(AnswerPayload(answers: answers, ttfaMs: elapsed,
-                                                                     late: elapsed > deadline * 1000)))
+                        responder.event(
+                            "answer",
+                            json(AnswerPayload(answers: answers, ttfaMs: elapsed, late: limit.isLate(elapsed))))
                     case .final(let value):
                         final = value
                     default:
                         break
                     }
                 }
+                // A call that was cut ends here too, without an error: with no result, or with half a reply.
+                if final.status == "error" { try Task.checkCancellation() }
             } catch {
-                final = Task.isCancelled
-                    ? LLMFinal(status: "timeout", model: profile.model, error: "no reply within \(deadline + graceSeconds) s")
+                final =
+                    Task.isCancelled
+                    ? LLMFinal(
+                        status: "timeout", model: profile.model,
+                        error: "no reply within \(limit.seconds + TimeLimit.grace) s")
                     : LLMFinal(status: "error", model: profile.model, error: error.localizedDescription)
             }
             return (ttfaMs, final)
         }
         let cap = Task {  // the hard limit: deadline + grace
-            try? await Task.sleep(for: .seconds(deadline + graceSeconds))
+            try? await Task.sleep(until: limit.end, tolerance: .zero, clock: .continuous)
             if !Task.isCancelled { work.cancel() }
         }
         var (ttfaMs, final) = await work.value
         watcher.cancel()
         cap.cancel()
-        let totalMs = ms(since: started)
+        let totalMs = limit.elapsedMs
 
         var status = "failed"
         var issues = final.issues
@@ -259,39 +366,69 @@ actor RelayCore {
         } else {
             if ttfaMs == nil {  // the scanner missed the answers: send them now
                 ttfaMs = totalMs
-                let answers = questions.map { QuickAnswer(index: $0.index, answer: $0.answer, confidence: $0.confidence) }
-                responder.event("answer", json(AnswerPayload(answers: answers, ttfaMs: totalMs, late: totalMs > deadline * 1000)))
+                let answers = questions.map {
+                    QuickAnswer(index: $0.index, answer: $0.answer, confidence: $0.confidence)
+                }
+                responder.event(
+                    "answer", json(AnswerPayload(answers: answers, ttfaMs: totalMs, late: limit.isLate(totalMs))))
             }
-            status = (ttfaMs ?? totalMs) > deadline * 1000 ? "late" : "answered"
+            status = limit.isLate(ttfaMs ?? totalMs) ? "late" : "answered"
             responder.event("review", json(ReviewPayload(questions: questions, issues: issues)))
         }
-        var result = AskResult(askId: askID, status: status, deadlineS: Double(deadline), ttfaMs: ttfaMs, totalMs: totalMs,
-                               overheadMs: overheadMs, model: final.model, issues: issues, questions: nil)
-        responder.event("done", json(result))
-        responder.finish()
-        result.questions = questions
-        return StoredAsk(clientId: key, sessionId: session, result: result, createdAt: Date())
+        return AskResult(
+            askId: askID, status: status, deadlineS: Double(limit.seconds), ttfaMs: ttfaMs, totalMs: totalMs,
+            overheadMs: overheadMs, model: final.model, issues: issues, questions: questions)
     }
 
-    private static func replay(_ stored: StoredAsk, _ responder: HTTPResponder) {
+    /// Sends the last event of an ask, `done`, which has no questions in it, and ends the stream.
+    ///
+    /// - Parameters:
+    ///   - stored: `StoredAsk`.
+    ///   - responder: `HTTPResponder`.
+    private static func finish(_ stored: StoredAsk, _ responder: HTTPResponder) {
         var result = stored.result
-        let questions = result.questions ?? []
         result.questions = nil
+        responder.event("done", json(result))
+        responder.finish()
+    }
+
+    /// Sends a finished ask again, as the same events. No model call.
+    ///
+    /// Two things are not stored, so not sent again: a `timeout`, and an answer whose call then failed.
+    ///
+    /// - Parameters:
+    ///   - stored: `StoredAsk`.
+    ///   - responder: `HTTPResponder`.
+    private static func replay(_ stored: StoredAsk, _ responder: HTTPResponder) {
+        let result = stored.result
+        let questions = result.questions ?? []
         responder.startEvents()
         if let askID = result.askId {
-            responder.event("accepted", json(AcceptedPayload(askId: askID, deadlineS: result.deadlineS ?? 10, model: result.model)))
+            responder.event(
+                "accepted",
+                json(
+                    AcceptedPayload(
+                        askId: askID, deadlineS: result.deadlineS ?? Double(TimeLimit.usual), model: result.model)))
         }
         if !questions.isEmpty {
             let answers = questions.map { QuickAnswer(index: $0.index, answer: $0.answer, confidence: $0.confidence) }
-            responder.event("answer", json(AnswerPayload(answers: answers, ttfaMs: result.ttfaMs, late: result.status == "late")))
+            responder.event(
+                "answer", json(AnswerPayload(answers: answers, ttfaMs: result.ttfaMs, late: result.status == "late")))
             responder.event("review", json(ReviewPayload(questions: questions, issues: result.issues)))
         }
-        responder.event("done", json(result))
-        responder.finish()
+        finish(stored, responder)
     }
 
     // MARK: Local history
 
+    /// Writes the history and the photos of an ask to this device. A write that fails is ignored: the phone has its
+    /// answer.
+    ///
+    /// The photos stay when their ask leaves the history.
+    ///
+    /// - Parameters:
+    ///   - stored: `StoredAsk`, already in `asks`.
+    ///   - images: `[Data]`, its JPEGs.
     private func save(_ stored: StoredAsk, images: [Data]) {
         // ponytail: rewrites the whole history file per ask and keeps the last 500. Fine for a classroom;
         // move to SQLite (or sync to the Mac relay) if an iPad must hold months of questions.
@@ -303,11 +440,11 @@ actor RelayCore {
         }
     }
 
+    /// Encodes a value as the contract writes it, in snake_case.
+    ///
+    /// - Parameter value: `T`.
+    /// - Returns: `Data`, `{}` when it cannot be encoded.
     private static func json<T: Encodable>(_ value: T) -> Data {
         (try? Wire.encoder.encode(value)) ?? Data("{}".utf8)
-    }
-
-    private static func ms(since instant: ContinuousClock.Instant) -> Int {
-        Int((ContinuousClock.now - instant) / .milliseconds(1))
     }
 }

@@ -9,6 +9,7 @@ This file is the script for the recorded task and the engineering plan behind it
 | Parent | [BUILD_PLAN.md](BUILD_PLAN.md), row 7 of §11. |
 | Supersedes | [BUILD_PLAN_MULTIPROCESS.md](BUILD_PLAN_MULTIPROCESS.md) as the recording plan. Its claim, lease and fencing design stays valid for a relay hosted on several instances. |
 | Recorded in | A JetBrains IDE with Rust and Python support: CLion with the Rust plugin, or IntelliJ IDEA Ultimate with the Rust and Python plugins. Docker Desktop for Postgres and the S3 store. |
+| Files | On 2026-12-13 `relay/` became `relay-py/`, and the long files named below were split: `ask.rs` is `relay-rs/src/ask/`, `llm.rs` is `llm/`, `bin/burst.rs` is `bin/burst/`; `main.py` is `relay-py/app/main.py`, `routes/` and `asks/`, `store.py` is `store/`, `photos.py` and `embeddings.py`, `llm.py` is `llm/`. Line numbers below are those of the day they were written. |
 | Cost | $0. Every run uses the fake model, database `askrelay_test`, bucket `askrelay-test`. |
 | Recording | **Phases 0 to 3, about 5 h 25 min.** Every measured decision, ending with the target met on the fake model. |
 | After the recording | Phases 4 and 5, about 2 h 20 min: the Claude client, the reverse proxy, the switch-over. Not named in the form. Already built: tag `baseline-before-rust` is the code as it was before any of this, the place to start a recording from. |
@@ -112,19 +113,19 @@ iPhone ─▶ relay-rs  :8000   Rust, one process, all cores
 |---|---|---|
 | Only the ask path moves | `relay-rs` owns port 8000 and proxies the rest | It is the only path the budget touches. Python keeps what works. |
 | No database round trip before the model call | At startup: take the single-writer lock, then load `asks.client_id` (with id, status, owner) and the sessions. Idempotency and the session check are answered from memory. | The round trip is the tail (§1). Memory is only authoritative if this process is provably the one writer and has seen every key. |
-| What a key in memory means | in flight → join; stored and finished → replay from storage; stored `pending` (left by a dead process) → run again under the same `ask_id`; unknown → new | Same outcomes as today, plus a stable `ask_id` after a crash, which today changes. |
+| What a key in memory means | another user's → 409; in flight → join; settled (answered, late, refused) → replay from storage; failed, or `pending` left by a dead process → run again under the same `ask_id`; unknown → new | Same outcomes as today, plus a stable `ask_id` after a crash, which today changes. |
 | Fail closed | The relay exits if another relay holds the lock, if the lock connection drops, if `RELAY_SECRET` is short, or if migration 002 is missing | One writer is an invariant, so it is enforced, not assumed |
-| Order of work per ask | `accepted` → model call. Beside it: the `asks` row. After the `answer` event: the photo upload. After the stream: one transaction, then `done`. | Measured: the upload beside the call costs every other ask in the burst |
+| Order of work per ask | `accepted` → model call. Beside it: the `asks` row. After the `answer` event: the photo upload. After the stream: the photos (3000 ms at most), one transaction, the key settled in memory, then `done`. | Measured: the upload beside the call costs every other ask in the burst |
 | `POST /v1/warm` | also refreshes the cached user row | so an ask never pays that lookup |
-| Wire contract | unchanged. No field, event or status code added. | Three implementations, one contract. No Swift file is edited. |
+| Wire contract | unchanged. No field, event or status code added. (`photos_stored` came to `done` on 2026-12-13, in both relays.) | Three implementations, one contract. No Swift file is edited. |
 | Rollback | `ASKS_VIA=python` makes Rust a pure reverse proxy | the old path stays one switch away |
 | Claude | `reqwest` streaming, no SDK. The request is the one the Python relay's SDK sends, field for field, and a test compares the two. Rules: CLAUDE.md, "Claude API rules". | No official Rust SDK. `shared/` stays the only prompt and schema. |
 | Crates | axum, tokio, sqlx, reqwest, serde_json, hmac, sha2, hex, subtle, uuid, memchr, dotenvy | all already used in another project on this machine. S3 is signed by hand: no AWS SDK. |
 
-Layout of `relay-rs/src/`: `main.rs` (router, proxy, startup), `config.rs` (environment,
-profiles), `auth.rs`, `ask.rs` (handler, flights, the ask itself), `store.rs` (every SQL
-statement), `s3.rs`, `llm.rs` (fake, Claude, the answers-first scanner), `bin/burst.rs` (load
-generator). About 1,150 lines plus tests.
+Layout of `relay-rs/src/`: `main.rs` (startup), `app.rs` (shared state), `routes.rs`, `proxy.rs`,
+`config.rs` (environment, profiles), `auth.rs`, `ask/` (the route, the upload form, flights, the ask
+itself), `store.rs` (every SQL statement), `s3.rs`, `llm/` (fake, Claude, the answers-first scanner),
+`timing.rs` (stopwatch), `bin/burst/` (load generator).
 
 ---
 
@@ -172,7 +173,7 @@ the target with the fake model, and the Python relay is still the one in service
 
 ### Phase 0. Preflight (10 min)
 
-1. Open the repository root in the IDE. Python interpreter `relay/.venv`, Cargo toolchain detected.
+1. Open the repository root in the IDE. Python interpreter `relay-py/.venv`, Cargo toolchain detected.
 2. `git init` and a first commit. Nothing is pushed.
 3. Docker Desktop running, then `docker compose up -d`.
 4. Relay tests in the IDE's test runner: **19 passed**.
@@ -186,11 +187,11 @@ Goal: an instrument that can be trusted, and call 1 decided by numbers.
 | Step | File | What |
 |---|---|---|
 | 1.1 | `relay-rs/Cargo.toml`, `relay-rs/src/bin/burst.rs` (new, about 150 lines) | The load generator, in Rust: N phones open a connection, wait on a barrier, then each sends one complete request over a raw socket. Multi-threaded, so the client is never the limit. Modes: `burst`, `retry` (same key again while the first ask runs), `dbhop` (the database round trip alone: back to back, after idle, 30 at once). It sets the test environment itself, starts the relay under test, and reads results from Postgres. |
-| 1.2 | `relay/migrations/002_pre_model.sql`, `relay/app/main.py`, `store.py` | `asks.pre_model_us`: request headers in → model call starts, in microseconds. A pure ASGI middleware takes the first timestamp. Today's `overhead_ms` starts at [main.py:349](../relay/app/main.py), after the upload is parsed, and stays as it is for stored history. Not on the wire. |
-| 1.3 | `relay/app/config.py`, `llm.py`, `.env.example` | `FAKE_TTFA_S`, `FAKE_REVIEW_S` from the environment. `llm.FAKE_TTFA_S` stays a module attribute: the existing tests patch it. |
+| 1.2 | `relay-py/migrations/002_pre_model.sql`, `relay-py/app/main.py`, `store.py` | `asks.pre_model_us`: request headers in → model call starts, in microseconds. A pure ASGI middleware takes the first timestamp. Today's `overhead_ms` starts at [main.py:349](../relay-py/app/main.py), after the upload is parsed, and stays as it is for stored history. Not on the wire. |
+| 1.3 | `relay-py/app/config.py`, `llm.py`, `.env.example` | `FAKE_TTFA_S`, `FAKE_REVIEW_S` from the environment. `llm.FAKE_TTFA_S` stays a module attribute: the existing tests patch it. |
 | 1.4 | terminal | Baseline, Python as it is: 1 and 30 phones, 3 runs. Run the generator once with twice the threads: the numbers must not move. |
-| 1.5 | `relay/app/main.py`, `tests/test_api.py` | Candidate: the `asks` row stays beside the call, the photo upload starts after the `answer` event and is awaited before `done`. Measure. Keep it (call 4): Python still answers for OpenAI-compatible providers. |
-| 1.6 | `relay/app/main.py` | Candidate: a hand-written ASGI handler for the ask route behind a switch, no FastAPI forms, no `python-multipart`. Measure with and without the database check. This is Python's floor. Then delete it. |
+| 1.5 | `relay-py/app/main.py`, `tests/test_api.py` | Candidate: the `asks` row stays beside the call, the photo upload starts after the `answer` event and is awaited before `done`. Measure. Keep it (call 4): Python still answers for OpenAI-compatible providers. |
+| 1.6 | `relay-py/app/main.py` | Candidate: a hand-written ASGI handler for the ask route behind a switch, no FastAPI forms, no `python-multipart`. Measure with and without the database check. This is Python's floor. Then delete it. |
 | 1.7 | | Fill the table, apply the rule of call 1 out loud. |
 
 ```bash
@@ -225,12 +226,12 @@ alone is not enough. Uses the generator and the metric from Phase 1.
 
 | Step | File | What |
 |---|---|---|
-| 2.1 | `relay/tests/test_contract.py` (new) | The black-box suite: `pytest` + `httpx` against a relay started as a subprocess, parametrised by `python` or `rust`. Ported from `test_api.py`: auth fails closed, events in order with rows and photo stored, retry replays with one `llm_calls` row, two requests at once share one call, slow model → `timeout` then `late`, no reply before the cap → `failed`, 422 / 413 / 415 / 404 / 409, users cannot see each other. Green on Python first. |
+| 2.1 | `relay-py/tests/test_contract.py` (new) | The black-box suite: `pytest` + `httpx` against a relay started as a subprocess, parametrised by `python` or `rust`. Ported from `test_api.py`: auth fails closed, events in order with rows and photo stored, retry replays with one `llm_calls` row, two requests at once share one call, slow model → `timeout` then `late`, no reply before the cap → `failed`, 422 / 413 / 415 / 404 / 409, users cannot see each other. Green on Python first. |
 | 2.2 | `relay-rs/src/config.rs` | `.env` through `dotenvy`. Exits if `RELAY_SECRET` is shorter than 32 characters. Deadline profiles `model@effort[+fast]` with the test vectors of `test_profiles_and_anthropic_request_shape` and of the Swift test `deadlineProfilesMatchTheMacRelay`. |
 | 2.3 | `relay-rs/src/auth.rs` | Bearer token, HMAC compared in constant time, 30-second user cache. Anything unexpected is a 401. |
 | 2.4 | `relay-rs/src/ask.rs` | Multipart split in memory with `memchr` (no copy of the photos), the same validation and status codes. A flight keeps its events and wakes joiners. Deadline watcher, `timeout`, `late`, the cap at deadline + grace. |
 | 2.5 | `relay-rs/src/llm.rs` | The fake model with the same canned questions and delays. |
-| 2.6 | `relay-rs/src/store.rs`, `s3.rs` | Every SQL statement: the pre-model check exactly as [store.py:149](../relay/app/store.py) does it, the pending row, the result transaction, the read for replay, session create / get / end. The photo upload: Signature V4 by hand with `hmac` and `sha2`, no AWS SDK, started beside the call as Python does today, with a test that reads the object back from RustFS. |
+| 2.6 | `relay-rs/src/store.rs`, `s3.rs` | Every SQL statement: the pre-model check exactly as [`precheck`](../relay-py/app/store/asks.py) does it, the pending row, the result transaction, the read for replay, session create / get / end. The photo upload: Signature V4 by hand with `hmac` and `sha2`, no AWS SDK, started beside the call as Python does today, with a test that reads the object back from RustFS. |
 | 2.7 | `relay-rs/src/main.rs` | Router, the event stream, `/healthz`, `/v1/warm`. Exits if migration 002 is not applied. |
 | 2.8 | terminal | Contract suite green on Rust. `cargo clippy -- -D warnings` clean. |
 | 2.9 | terminal | Measure Rust with the generator. Expected: 8–12 / 20–23 / 24–35 at 30 phones, 4.0 ms for one cold ask against Python's 5.3. **The rewrite alone misses the target.** |
@@ -261,7 +262,7 @@ Uses the Rust relay from Phase 2 and the generator from Phase 1.
 | 3.3 | `relay-rs/src/ask.rs` | The photo upload, timed beside the call (as built) and after the `answer` event. Call 4. |
 | 3.4 | `relay-rs/src/main.rs`, `store.rs` | Build F. A dedicated connection takes `pg_try_advisory_lock`: refused → exit. A task watches that connection: lost → exit. Then load every ask key with its id, status and owner, and every session. |
 | 3.5 | `relay-rs/src/ask.rs` | The check from memory: in flight → join, stored → replay, `pending` from a dead process → run again under the same `ask_id`, unknown → new. A session unknown to memory costs one lookup, once. `/v1/warm` refreshes the user row. |
-| 3.6 | `relay/tests/test_relay_rs.py` | Zero database calls before the model (a counter in `store.rs`). `kill -9` mid-ask then retry: same `ask_id`, one stored result. Retry after `done`: replay. A second relay on the same database: refuses to start. Preload of 100,000 generated keys under 1 s. Call 3. |
+| 3.6 | `relay-py/tests/test_relay_rs.py` | Zero database calls before the model (a counter in `store.rs`). `kill -9` mid-ask then retry: same `ask_id`, one stored result. Retry after `done`: replay. A second relay on the same database: refuses to start. Preload of 100,000 generated keys under 1 s. Call 3. |
 | 3.7 | `relay-rs/src/ask.rs` | Delete the losing placements and the switch. |
 | 3.8 | terminal | R1 and R2 with uploads on, 3 runs. `burst retry` with 1,000 taps. |
 | 3.9 | `docs/BUILD_PLAN.md`, `CLAUDE.md` | The Rust relay in the layout and commands, the measured tables, its rules (no database round trip before the model call, the upload after the answer, one writer enforced by a lock), and its status: it passes the contract suite and meets the target with the fake model, and is not in service yet. |
@@ -297,7 +298,7 @@ Produces: the design the real model client is built on.
 What is left of the tail is the uploads themselves: the handler's own part is 0 ms at the median and
 1 to 4 ms at p99. The rest is thirty 300 KB bodies arriving on eight cores at the same instant.
 
-The process-level checks live in `relay/tests/test_relay_rs.py`, not in `relay-rs/tests/`: the
+The process-level checks live in `relay-py/tests/test_relay_rs.py`, not in `relay-rs/tests/`: the
 Python harness already starts relays, reads Postgres and parses the stream.
 
 **The recording ends here.** Phases 4 and 5 put the Rust relay in service.
@@ -309,17 +310,17 @@ piece is pinned by a test.
 
 | Step | File | What |
 |---|---|---|
-| 4.1 | `shared/scanner_cases.json` (new), `relay-rs/src/llm.rs`, `relay/tests/test_api.py` | The answers-first scanner in Rust, with test vectors shared by the Python and Rust tests: partial JSON, a bracket inside a string, code fences, `reviews` before `answers`. |
+| 4.1 | `shared/scanner_cases.json` (new), `relay-rs/src/llm.rs`, `relay-py/tests/test_api.py` | The answers-first scanner in Rust, with test vectors shared by the Python and Rust tests: partial JSON, a bracket inside a string, code fences, `reviews` before `answers`. |
 | 4.2 | `relay-rs/src/llm.rs` | Claude request builder, pure. Tests mirror `test_profiles_and_anthropic_request_shape` and the Swift test `claudeRequestFollowsTheApiRules`: effort always sent, the schema from `shared/`, no sampling parameter, thinking disabled only for `@off`, no fallbacks on Haiku 5.5, no prefill. |
 | 4.3 | `relay-rs/src/llm.rs` | The stream: text deltas into the scanner, `stop_reason` read before content (`refusal` → `refused`, `max_tokens` → `failed`), usage, the model that served. Errors by HTTP status and error type, never by matching message text. One `llm_calls` row for every attempt. |
-| 4.4 | `relay-rs/src/main.rs`, `relay/app/main.py` | Reverse proxy to the Python relay for every other route, streaming. With `ASKS_VIA=python`, or a provider that only has a Python client, the Rust relay answers nothing itself: it keeps the writer lock and passes every request on. The Python relay embeds the questions the Rust relay stored. |
+| 4.4 | `relay-rs/src/main.rs`, `relay-py/app/main.py` | Reverse proxy to the Python relay for every other route, streaming. With `ASKS_VIA=python`, or a provider that only has a Python client, the Rust relay answers nothing itself: it keeps the writer lock and passes every request on. The Python relay embeds the questions the Rust relay stored. |
 | 4.5 | `relay-rs/src/ask.rs` | One log line per ask: user, ask, deadline, model, status, timings. Nothing else. |
 | 4.6 | terminal | Contract suite green on Rust and through `ASKS_VIA=python` (R6). `grep` the log for R8. |
 
 Done when: `cargo test` and the contract suite are green, and R6 and R8 hold.
 
 **Executed on 2026-12-07.** No real model was called: a local server stands in for the Messages
-API (`relay/tests/test_claude.py`), and both relays are run against it.
+API (`relay-py/tests/test_claude.py`), and both relays are run against it.
 
 | Step | Result |
 |---|---|
@@ -372,7 +373,7 @@ The same generator, suite and kill tests, now as acceptance against §3.
 | Step | Result |
 |---|---|
 | 1 switch | `relay-rs` on port 8000, the Python relay on 127.0.0.1:8001, in README, CLAUDE.md, BUILD_PLAN §9 and `.claude/launch.json` (`relay`, `relay-python`). Started that way on the development database: the lock taken, 9 asks and 7 sessions loaded in 15 ms, and the practice page, its history and its photos served through port 8000. |
-| 2 suites | `relay/tests` 88 passed: 22 in process, 10 contract tests in each of three runs, 7 process tests, 29 against the stand-in provider. `relay-rs` 12 unit tests, clippy clean. |
+| 2 suites | `relay-py/tests` 88 passed: 22 in process, 10 contract tests in each of three runs, 7 process tests, 29 against the stand-in provider. `relay-rs` 12 unit tests, clippy clean. |
 | 3 iOS | 10 passed. No Swift file differs from the baseline commit. |
 | 4 load | In the table below. |
 | 5 kill | `kill -9` mid-ask, restart, retry with the same key: the same `ask_id`, one stored result, one `llm_calls` row (`test_relay_rs.py`). |

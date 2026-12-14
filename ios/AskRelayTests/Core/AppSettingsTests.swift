@@ -3,12 +3,15 @@
 
 import Foundation
 import Testing
+
 @testable import AskRelay
 
+/// The settings: their defaults, their rules, and the keys they are stored under.
 struct AppSettingsTests {
     private let scratch = ScratchDefaults()
     private var defaults: UserDefaults { scratch.defaults }
 
+    /// What a first launch starts with: no photo leaves before a Send, and nothing is added to an ask.
     @Test func aFreshInstallConfirmsBeforeSending() {
         let settings = AppSettings(defaults: defaults)
         #expect(settings == AppSettings())
@@ -17,6 +20,7 @@ struct AppSettingsTests {
         #expect(settings.subject.isEmpty && settings.instruction.isEmpty && settings.note == nil)
     }
 
+    /// Every setting is moved off its default first, so one that `save` forgets shows.
     @Test func whatIsSavedIsLoadedAgain() {
         var settings = AppSettings()
         settings.confirmBeforeSending = false
@@ -33,15 +37,22 @@ struct AppSettingsTests {
         let loaded = AppSettings(defaults: defaults)
         #expect(loaded == settings && loaded != AppSettings())
         #expect(loaded.subject == "culture générale" && loaded.instruction == "Answer in one word.")
-        #expect(loaded.note == "Answer the question(s) in the photo. Write the explanations in French. Answer in one word.")
+        #expect(
+            loaded.note == "Answer the question(s) in the photo. Write the explanations in French. Answer in one word.")
         // Each setting under its own key, in a plain type: nothing the next version cannot read.
-        #expect(defaults.object(forKey: "confirmBeforeSending") != nil && !defaults.bool(forKey: "confirmBeforeSending"))
+        #expect(
+            defaults.object(forKey: "confirmBeforeSending") != nil && !defaults.bool(forKey: "confirmBeforeSending"))
         #expect(defaults.integer(forKey: "maxLongEdge") == 2048)
-        #expect(defaults.integer(forKey: "deadline") == 60 && defaults.bool(forKey: "speakAnswers") && !defaults.bool(forKey: "haptics"))
-        #expect(defaults.string(forKey: "explanationLanguage") == "fr" && defaults.string(forKey: "subject") == "culture générale")
+        #expect(
+            defaults.integer(forKey: "deadline") == 60 && defaults.bool(forKey: "speakAnswers")
+                && !defaults.bool(forKey: "haptics"))
+        #expect(
+            defaults.string(forKey: "explanationLanguage") == "fr"
+                && defaults.string(forKey: "subject") == "culture générale")
         #expect(defaults.string(forKey: "instruction") == "Answer in one word.")
     }
 
+    /// It stored three settings: they are kept, and those added since start at their defaults.
     @Test func theSettingsOfTheFirstVersionStillLoad() {
         // What the first version wrote: three keys, an Int, an Int and a Bool.
         defaults.set(30, forKey: "deadline")
@@ -52,6 +63,7 @@ struct AppSettingsTests {
         #expect(settings.confirmBeforeSending && settings.haptics)  // the new settings start at their defaults
     }
 
+    /// Stored values are not trusted: an unknown size or language gives the default, a text is cut and trimmed.
     @Test func whatCannotBeUsedFallsBack() {
         defaults.set(999, forKey: "maxLongEdge")  // not a size the app offers
         defaults.set("klingon", forKey: "explanationLanguage")
@@ -65,6 +77,7 @@ struct AppSettingsTests {
 
     // `#expect` cannot call a mutating method: each result is bound first.
 
+    /// A new subject costs a new session, so the same words with spaces around them must count as unchanged.
     @Test func aSubjectIsCommittedOnlyWhenItChanges() {
         var settings = AppSettings()
         let nothingTyped = settings.setSubject("")  // nothing changes, no new session
@@ -81,8 +94,8 @@ struct AppSettingsTests {
         #expect(cleared && settings.subject.isEmpty)
     }
 
+    /// The relay refuses a session whose subject is longer than 200 characters, and counts code points.
     @Test func aSubjectStaysInsideTheRelaysLimit() {
-        // The relay refuses a session whose subject is longer than 200 characters, and counts code points.
         var settings = AppSettings()
         let tooLong = settings.setSubject(String(repeating: "é", count: 250))
         #expect(tooLong && settings.subject.unicodeScalars.count == 200)
@@ -96,6 +109,7 @@ struct AppSettingsTests {
         #expect(AppSettings.subjectLimit == 200)
     }
 
+    /// Trimmed, cut at 500 characters, and part of the note as soon as it is set.
     @Test func anInstructionIsCommittedOnlyWhenItChanges() {
         var settings = AppSettings()
         let onlySpaces = settings.setInstruction(" \n")
@@ -114,23 +128,30 @@ struct AppSettingsTests {
     }
 }
 
+/// The role, the relays and the active relay, under the keys of the first version.
 struct StoredStateTests {
     private let scratch = ScratchDefaults()
     private var defaults: UserDefaults { scratch.defaults }
     private let relayID = UUID(uuidString: "829BDE89-2C30-42EF-A97B-5E75035481CD")!
 
+    /// A first launch finds defaults, not errors.
     @Test func nothingStoredIsAScannerWithoutRelays() {
         #expect(StoredState.role(in: defaults) == .scanner)
         #expect(StoredState.relays(in: defaults).isEmpty)
         #expect(StoredState.activeRelayID(in: defaults) == nil)
     }
 
+    /// A phone paired before the update finds its relays, its choice and its tokens again.
+    ///
+    /// Byte for byte what the first version stored: the role as text, the relays as the JSON of a plain JSONEncoder
+    /// (Apple's escapes "/") kept as Data, the active relay as its uuidString.
     @Test func theStateOfThePairedFirstVersionStillLoads() throws {
-        // Byte for byte what the first version stored: the role as text, the relays as the JSON of
-        // a plain JSONEncoder (Apple's escapes "/") kept as Data, the active relay as its uuidString.
         defaults.set("scanner", forKey: "role")
-        defaults.set(Data(#"[{"id":"829BDE89-2C30-42EF-A97B-5E75035481CD","name":"John's Mac mini","kind":"mac","baseURL":"http:\/\/Johns-Mac.local:8000"},{"baseURL":"http:\/\/192.168.1.5:8080","kind":"ipad","id":"0F0E0D0C-0B0A-4908-8706-050403020100","name":"iPad de Léa"}]"#.utf8),
-                     forKey: "relays")
+        defaults.set(
+            Data(
+                #"[{"id":"829BDE89-2C30-42EF-A97B-5E75035481CD","name":"John's Mac mini","kind":"mac","baseURL":"http:\/\/Johns-Mac.local:8000"},{"baseURL":"http:\/\/192.168.1.5:8080","kind":"ipad","id":"0F0E0D0C-0B0A-4908-8706-050403020100","name":"iPad de Léa"}]"#
+                    .utf8),
+            forKey: "relays")
         defaults.set("0F0E0D0C-0B0A-4908-8706-050403020100", forKey: "activeRelay")
 
         let relays = StoredState.relays(in: defaults)
@@ -144,9 +165,11 @@ struct StoredStateTests {
         let linked = try #require(RelayAddress.linked("http://johns-mac.local:8000"))
         #expect(relays.first { RelayAddress.same($0.baseURL, linked) }?.id == relayID)
         // And its token is where the first version put it in the Keychain.
-        #expect(relays.first.map { StoredState.tokenKey(for: $0.id) } == "relay-token.829BDE89-2C30-42EF-A97B-5E75035481CD")
+        #expect(
+            relays.first.map { StoredState.tokenKey(for: $0.id) } == "relay-token.829BDE89-2C30-42EF-A97B-5E75035481CD")
     }
 
+    /// Both roles, and a name from another version: that phone is a scanner.
     @Test func theRoleIsStoredAsItsName() {
         StoredState.save(.relay, to: defaults)
         #expect(defaults.string(forKey: "role") == "relay" && StoredState.role(in: defaults) == .relay)
@@ -156,10 +179,14 @@ struct StoredStateTests {
         #expect(StoredState.role(in: defaults) == .scanner)
     }
 
+    /// The other direction: the form has not changed since, down to the field names.
     @Test func relaysAreStoredInTheFormTheFirstVersionReads() throws {
         let relays = [
-            RelayProfile(id: relayID, name: "John's Mac mini", kind: "mac", baseURL: try #require(URL(string: "http://johns-mac.local:8000"))),
-            RelayProfile(name: "iPad de Léa", kind: "ipad", baseURL: try #require(URL(string: "http://192.168.1.5:8080"))),
+            RelayProfile(
+                id: relayID, name: "John's Mac mini", kind: "mac",
+                baseURL: try #require(URL(string: "http://johns-mac.local:8000"))),
+            RelayProfile(
+                name: "iPad de Léa", kind: "ipad", baseURL: try #require(URL(string: "http://192.168.1.5:8080"))),
         ]
         StoredState.save(relays, to: defaults)
         #expect(StoredState.relays(in: defaults) == relays)
@@ -168,12 +195,16 @@ struct StoredStateTests {
         #expect(try JSONDecoder().decode([RelayProfile].self, from: data) == relays)
         let object = try JSONSerialization.jsonObject(with: data)
         let fields = try #require(object as? [[String: String]])
-        #expect(fields.first == ["id": "829BDE89-2C30-42EF-A97B-5E75035481CD", "name": "John's Mac mini", "kind": "mac",
-                                 "baseURL": "http://johns-mac.local:8000"])
+        #expect(
+            fields.first == [
+                "id": "829BDE89-2C30-42EF-A97B-5E75035481CD", "name": "John's Mac mini", "kind": "mac",
+                "baseURL": "http://johns-mac.local:8000",
+            ])
         StoredState.save([], to: defaults)
         #expect(StoredState.relays(in: defaults).isEmpty)
     }
 
+    /// Bytes that are not JSON, and a value of another type: an empty list, never a crash.
     @Test func relaysThatCannotBeReadAreNoRelays() {
         defaults.set(Data("not json".utf8), forKey: "relays")
         #expect(StoredState.relays(in: defaults).isEmpty)
@@ -181,6 +212,7 @@ struct StoredStateTests {
         #expect(StoredState.relays(in: defaults).isEmpty)
     }
 
+    /// No active relay removes the key, and a text that is no UUID reads as none.
     @Test func theActiveRelayIsStoredAsItsUUIDString() {
         StoredState.save(activeRelayID: relayID, to: defaults)
         #expect(defaults.string(forKey: "activeRelay") == "829BDE89-2C30-42EF-A97B-5E75035481CD")
@@ -191,11 +223,12 @@ struct StoredStateTests {
         #expect(StoredState.activeRelayID(in: defaults) == nil)
     }
 
+    /// `relay-token.` + uuidString, which is upper case: another spelling would lose every stored token.
     @Test func theTokenKeyIsTheOneTheFirstVersionUsed() {
-        // `relay-token.` + uuidString, which is upper case: another spelling would lose every stored token.
         #expect(StoredState.tokenKey(for: relayID) == "relay-token.829BDE89-2C30-42EF-A97B-5E75035481CD")
     }
 
+    /// What every other test here relies on: two suites never see each other's values.
     @Test func aScratchSuiteStartsEmptyAndIsNotTheAppsOwn() {
         defaults.set(5, forKey: "deadline")
         let other = ScratchDefaults()

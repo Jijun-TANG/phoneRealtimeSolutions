@@ -1,4 +1,4 @@
-//  Additions+Landscape.swift — a stack that is horizontal or vertical (Views/AnswerView.swift).
+//  Additions+Landscape.swift — a stack that is horizontal or vertical (Views/Answer/AnswerView.swift).
 
 // doc: https://developer.apple.com/documentation/swiftui/layout — iOS 16.0. Only what a screen calls.
 public protocol Layout {}

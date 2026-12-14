@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "burst"
-path = "src/bin/burst.rs"
+path = "src/bin/burst/main.rs"
 
 [dependencies]
 axum = "0.7"

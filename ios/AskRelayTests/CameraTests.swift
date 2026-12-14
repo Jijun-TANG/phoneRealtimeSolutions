@@ -1,15 +1,20 @@
-//  CameraTests.swift — a camera frame becomes an upright photo, cut like the preview, however the phone is held.
+//  CameraTests.swift — a camera frame becomes an upright photo, cut like the preview, however the phone is held,
+//  and the shutter hands the model that photo or the reason there is none.
 //  Xcode only (Core Image, a window scene). The simulator has no camera: the frames are drawn here.
 
 import AVFoundation
 import CoreImage
 import Testing
 import UIKit
+
 @testable import AskRelay
 
+/// The photo path, from a frame of the sensor to the JPEG the model gets.
 struct CameraTests {
     private let context = CIContext()
 
+    /// The four ways to hold the phone: where the sensor puts the red quarter, and the angle of the preview.
+    ///
     /// The scene's top-left quarter is red. This is where the sensor puts it (0 or 1 across and up, as Core
     /// Image counts), because the sensor sees upright with the charging port on the right.
     private static let held: [(UIInterfaceOrientation, across: CGFloat, up: CGFloat, angle: CGFloat)] = [
@@ -19,17 +24,29 @@ struct CameraTests {
         (.portraitUpsideDown, 1, 1, 270),
     ]
 
+    /// Held any of the four ways, the photo stands upright and has the shape of the preview.
+    ///
+    /// - Parameters:
+    ///   - held: `UIInterfaceOrientation`, how the screen is held.
+    ///   - across: `CGFloat`, where the sensor puts the red quarter: 0 left, 1 right.
+    ///   - up: `CGFloat`, the same: 0 bottom, 1 top.
+    ///   - angle: `CGFloat`, how far the preview turns, in degrees. The photo must turn by the same.
     @Test(arguments: held)
-    func thePhotoIsUprightAndCutLikeThePreview(held: UIInterfaceOrientation, across: CGFloat, up: CGFloat, angle: CGFloat) throws {
+    func thePhotoIsUprightAndCutLikeThePreview(
+        held: UIInterfaceOrientation, across: CGFloat, up: CGFloat, angle: CGFloat
+    ) throws {
         #expect(held.cameraTurn.angle == angle)
-        let jpeg = CameraController.jpeg(from: Self.frame(across: across, up: up), upright: held.cameraTurn.frame,
-                                         maxLongEdge: 1568, quality: 0.7, visibleAspect: 1.4, context: context)
+        let jpeg = CameraController.jpeg(
+            from: Self.frame(across: across, up: up), upright: held.cameraTurn.frame,
+            maxLongEdge: 1568, quality: 0.7, visibleAspect: 1.4, context: context)
         let photo = try #require(jpeg.flatMap { CIImage(data: $0) })
         #expect(abs(photo.extent.width / photo.extent.height - 1.4) < 0.03)
         #expect(redQuarters(photo) == ["top left"])
     }
 
-    /// The screen turns for real, from one landscape straight to the other too: that flip changes no size.
+    /// After each real turn of the screen the photo stands upright again.
+    ///
+    /// From one landscape straight to the other too: that flip changes no size, so no layout pass follows it.
     @MainActor
     @Test(.enabled("an iPad may refuse to turn for an app") { await UIDevice.current.userInterfaceIdiom == .phone })
     func thePhotoFollowsTheScreenWhenItTurns() async throws {
@@ -41,8 +58,12 @@ struct CameraTests {
         window.addSubview(view)
         let output = AVCaptureVideoDataOutput()
         let connection = AVCaptureConnection(inputPorts: [], output: output)
-        for (mask, turn) in [(UIInterfaceOrientationMask.landscapeRight, Self.held[0]), (.landscapeLeft, Self.held[2]), (.portrait, Self.held[1])] {
-            camera.captureOutput(output, didOutput: try sample(Self.frame(across: turn.across, up: turn.up)), from: connection)
+        for (mask, turn) in [
+            (UIInterfaceOrientationMask.landscapeRight, Self.held[0]), (.landscapeLeft, Self.held[2]),
+            (.portrait, Self.held[1]),
+        ] {
+            camera.captureOutput(
+                output, didOutput: try sample(Self.frame(across: turn.across, up: turn.up)), from: connection)
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { Issue.record($0) }
             var red: [String] = []
             for _ in 0..<60 where red != ["top left"] {  // the turn is animated: up to 6 s on a busy Mac
@@ -54,35 +75,81 @@ struct CameraTests {
         }
     }
 
+    /// The shutter in each state of the camera.
+    ///
+    /// Access denied: nothing happens. No camera: the demo question. Ready, but no frame yet: the reason.
+    @MainActor
+    @Test func theShutterHandsOverThePhotoOrTheReason() async throws {
+        let bench = Bench()
+        let (model, _) = bench.signedIn()
+        let camera = CameraController()
+        let taker = PhotoTaker(model: model)
+        taker.shoot(with: camera, in: .denied, visible: .zero)
+        #expect(model.capture.phase == .aiming)
+
+        taker.shoot(with: camera, in: .noCamera, visible: .zero)
+        let photo = try #require(model.capture.pages.first.flatMap { UIImage(data: $0) })
+        #expect(model.capture.phase == .reviewing && photo.size == CGSize(width: 1170, height: 900))
+
+        model.discardPages()
+        taker.shoot(with: camera, in: .ready, visible: CGSize(width: 4, height: 3))
+        #expect(model.capture.phase == .capturing)
+        for _ in 0..<100 where model.capture.phase == .capturing { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(model.capture.phase == .aiming && model.notice == .capture(.noFrame))
+    }
+
     // MARK: Frames and photos
 
     /// A white 400 × 300 frame, one quarter red.
+    ///
+    /// - Parameters:
+    ///   - across: `CGFloat`, 0 for a quarter on the left, 1 on the right.
+    ///   - up: `CGFloat`, 0 for a quarter at the bottom, 1 at the top.
+    /// - Returns: `CIImage`.
     private static func frame(across: CGFloat, up: CGFloat) -> CIImage {
         let size = CGRect(x: 0, y: 0, width: 400, height: 300)
         let quarter = CGRect(x: across * 200, y: up * 150, width: 200, height: 150)
         return CIImage(color: .red).cropped(to: quarter).composited(over: CIImage(color: .white).cropped(to: size))
     }
 
+    /// Wraps a frame the way the camera delivers one, so that `captureOutput` can be called by hand.
+    ///
+    /// - Parameter image: `CIImage`, 400 × 300.
+    /// - Returns: `CMSampleBuffer`, with the frame drawn into its pixels.
+    /// - Throws: `ExpectationFailedError` when the system makes no buffer.
     private func sample(_ image: CIImage) throws -> CMSampleBuffer {
         var pixels: CVPixelBuffer?
-        CVPixelBufferCreate(nil, 400, 300, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels)
+        CVPixelBufferCreate(
+            nil, 400, 300, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+            &pixels)
         let buffer = try #require(pixels)
         context.render(image, to: buffer)
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format)
         var timing = CMSampleTimingInfo.invalid
         var sample: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: buffer, formatDescription: try #require(format),
-                                                 sampleTiming: &timing, sampleBufferOut: &sample)
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: nil, imageBuffer: buffer, formatDescription: try #require(format),
+            sampleTiming: &timing, sampleBufferOut: &sample)
         return try #require(sample)
     }
 
+    /// Looks at the middle pixel of each quarter of a photo.
+    ///
+    /// - Parameter photo: `CIImage`.
+    /// - Returns: `[String]`, the quarters that are red. An upright photo gives "top left" alone.
     private func redQuarters(_ photo: CIImage) -> [String] {
-        let quarters = [("top left", 0.25, 0.75), ("top right", 0.75, 0.75), ("bottom left", 0.25, 0.25), ("bottom right", 0.75, 0.25)]
+        let quarters = [
+            ("top left", 0.25, 0.75), ("top right", 0.75, 0.75), ("bottom left", 0.25, 0.25),
+            ("bottom right", 0.75, 0.25),
+        ]
         return quarters.filter { _, x, y in
             var pixel = [UInt8](repeating: 0, count: 4)
-            let spot = CGRect(x: (photo.extent.width * x).rounded(), y: (photo.extent.height * y).rounded(), width: 1, height: 1)
-            context.render(photo, toBitmap: &pixel, rowBytes: 4, bounds: spot, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            let spot = CGRect(
+                x: (photo.extent.width * x).rounded(), y: (photo.extent.height * y).rounded(), width: 1, height: 1)
+            context.render(
+                photo, toBitmap: &pixel, rowBytes: 4, bounds: spot, format: .RGBA8,
+                colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
             return pixel[0] > 200 && pixel[1] < 80
         }.map(\.0)
     }

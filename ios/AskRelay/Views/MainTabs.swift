@@ -2,6 +2,7 @@
 
 import SwiftUI
 
+/// The app as a scanner, once it has a relay: its three tabs.
 struct MainTabs: View {
     @Bindable var model: AppModel
     @State private var tab: MainTab = .answer

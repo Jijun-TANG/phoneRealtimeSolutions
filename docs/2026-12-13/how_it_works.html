@@ -175,13 +175,13 @@ footer p { max-width: 84ch; }
   <div class="tbl"><table>
     <thead><tr><th>Feature</th><th>What the user gets</th><th>Answered by</th></tr></thead>
     <tbody>
-      <tr><td><b>Ask</b></td><td>One tap sends up to 4 photos. The answer comes first, in large type; the question's text, the choices and a short explanation follow.</td><td><code>relay-rs</code>, <code>ask.rs</code></td></tr>
+      <tr><td><b>Ask</b></td><td>One tap sends up to 4 photos. The answer comes first, in large type; the question's text, the choices and a short explanation follow.</td><td><code>relay-rs</code>, <code>ask/</code></td></tr>
       <tr><td><b>Deadlines</b></td><td>5, 10, 30 or 60 s. The deadline picks the model and its effort. Past it, the phone is told, and a late answer still arrives, marked late.</td><td><code>config.rs</code> profiles, the watcher in <code>run_ask()</code></td></tr>
-      <tr><td><b>Safe retry</b></td><td>Bad Wi-Fi never buys a second model call. The same key joins the running ask, or replays the stored one.</td><td><code>decide()</code> and <code>Flight</code> in <code>ask.rs</code></td></tr>
-      <tr><td><b>Accounts</b></td><td>Email and password with an invite code, passkeys, and Apple or Google when configured.</td><td>Python, <code>accounts.py</code> and <code>signin.py</code></td></tr>
-      <tr><td><b>Connect a phone</b></td><td>Scan a QR code. The link carries a token or a one-time code.</td><td>Python, <code>accounts.py</code> and <code>pair.py</code></td></tr>
-      <tr><td><b>History and search</b></td><td>Past sessions with photos, and search by meaning across French and English.</td><td>Python, <code>store.py</code> with pgvector</td></tr>
-      <tr><td><b>Practice</b></td><td>Past questions as a quiz, multiple choice or fill in the blank, never-seen questions first.</td><td>Python, <code>main.py</code> and <code>web/index.html</code></td></tr>
+      <tr><td><b>Safe retry</b></td><td>Bad Wi-Fi never buys a second model call. The same key joins the running ask, or replays the stored answer. Only an ask that failed is asked again, under the same id, with the words typed on Try again.</td><td><code>decide()</code> and <code>Flight</code> in <code>ask/</code></td></tr>
+      <tr><td><b>Accounts</b></td><td>Email and password with an invite code, passkeys, and Apple or Google when configured.</td><td>Python, <code>routes/accounts/</code> and <code>signin/</code></td></tr>
+      <tr><td><b>Connect a phone</b></td><td>Scan a QR code. The link carries a token or a one-time code.</td><td>Python, <code>routes/accounts/</code> and <code>pair.py</code></td></tr>
+      <tr><td><b>History and search</b></td><td>Past sessions with photos, and search by meaning across French and English.</td><td>Python, <code>store/questions.py</code> with pgvector</td></tr>
+      <tr><td><b>Practice</b></td><td>Past questions as a quiz, multiple choice or fill in the blank, never-seen questions first.</td><td>Python, <code>routes/practice.py</code> and <code>web/index.html</code></td></tr>
       <tr><td><b>Relay mode</b></td><td>An iPad serves other phones on the same ask contract, with local history only.</td><td>Swift, <code>ios/AskRelay/Relay/</code></td></tr>
     </tbody>
   </table></div>
@@ -225,52 +225,59 @@ footer p { max-width: 84ch; }
 
 <section id="repo">
   <h2>The repository</h2>
-  <p>One directory per program, one job per file. Three rules hold it together, and they are the same in every language: all SQL lives in one storage file, request builders are pure functions, and the prompt and answer schema exist once, in <code>shared/</code>, read by all three relays.</p>
+  <p>One directory per program, one job per file, and the same words for the same parts in both relays: <code>ask</code>, <code>llm</code>, <code>store</code>, <code>auth</code>. Three rules hold it together, and they are the same in every language: all SQL lives in one storage module, request builders are pure functions, and the prompt and answer schema exist once, in <code>shared/</code>, read by all three relays.</p>
   <div class="group">
-  <details open><summary><b>relay-rs/src</b><span>The front door. Anything here may sit on the 10 ms path.</span><span class="small">2,761 lines</span></summary>
+  <details open><summary><b>relay-rs/src</b><span>The front door. Anything here may sit on the 10 ms path.</span><span class="small">4,753 lines, comments and tests included</span></summary>
     <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th><th class="n">Lines</th></tr></thead><tbody>
-      <tr><td><code>main.rs</code></td><td>Start in the right order, route, proxy the rest</td><td><code>main</code>, <code>stamp</code>, <code>proxy</code>, <code>warm</code></td><td class="n">284</td></tr>
-      <tr><td><code>ask.rs</code></td><td>The ask: validate, decide, run, stream</td><td><code>create_ask</code>, <code>decide</code>, <code>run_ask</code>, <code>Flight::stream</code></td><td class="n">565</td></tr>
-      <tr><td><code>llm.rs</code></td><td>One model call, answers out first</td><td><code>stream_answer</code>, <code>claude_body</code>, <code>Reply::feed</code>, <code>scan_answers</code></td><td class="n">598</td></tr>
-      <tr><td><code>store.rs</code></td><td>Every SQL statement, and the writer lock</td><td><code>take_writer_lock</code>, <code>load_keys</code>, <code>insert_ask</code>, <code>finish_ask</code></td><td class="n">252</td></tr>
-      <tr><td><code>auth.rs</code></td><td>Who is calling, from a 30 s cache</td><td><code>current_user</code>, <code>Users::recheck</code></td><td class="n">119</td></tr>
-      <tr><td><code>s3.rs</code></td><td>One signed PUT per photo, no AWS SDK</td><td><code>put_images</code>, <code>authorization</code></td><td class="n">110</td></tr>
-      <tr><td><code>config.rs</code></td><td>Environment to constants, deadline profiles</td><td><code>Config::check</code>, <code>resolve_profile</code></td><td class="n">240</td></tr>
-      <tr><td><code>timing.rs</code></td><td>The stopwatch: where an ask's time went. New.</td><td><code>Stopwatch::lap</code></td><td class="n">72</td></tr>
-      <tr><td><code>bin/burst.rs</code></td><td>The load generator</td><td><code>burst</code>, <code>retry</code>, <code>dbhop</code></td><td class="n">521</td></tr>
+      <tr><td><code>main.rs</code></td><td>Start in the right order: lock, load, route, listen</td><td><code>main</code>, <code>become_only_writer</code>, <code>load_memory</code>, <code>router</code></td><td class="n">243</td></tr>
+      <tr><td><code>app.rs</code></td><td>The state every route shares</td><td><code>App</code>, <code>KeyState</code>, <code>stamp</code></td><td class="n">82</td></tr>
+      <tr><td><code>routes.rs</code></td><td>Health, warm-up, sessions</td><td><code>warm</code>, <code>create_session</code>, <code>end_session</code></td><td class="n">161</td></tr>
+      <tr><td><code>proxy.rs</code></td><td>Everything else goes to Python, unchanged</td><td><code>proxy</code></td><td class="n">81</td></tr>
+      <tr><td><code>ask/</code></td><td>The ask: check, decide, run, stream</td><td><code>create_ask</code>, <code>decide</code>, <code>run_ask</code>, <code>Flight::stream</code></td><td class="n">1,023</td></tr>
+      <tr><td><code>llm/</code></td><td>One model call, answers out first</td><td><code>stream_answer</code>, <code>claude_body</code>, <code>Reply::feed</code>, <code>scan_answers</code></td><td class="n">986</td></tr>
+      <tr><td><code>store.rs</code></td><td>Every SQL statement, and the writer lock</td><td><code>take_writer_lock</code>, <code>load_keys</code>, <code>insert_ask</code>, <code>finish_ask</code></td><td class="n">477</td></tr>
+      <tr><td><code>auth.rs</code></td><td>Who is calling, from a 30 s cache</td><td><code>current_user</code>, <code>Users::recheck</code></td><td class="n">200</td></tr>
+      <tr><td><code>s3.rs</code></td><td>One signed PUT per photo, no AWS SDK</td><td><code>put_images</code>, <code>authorization</code></td><td class="n">203</td></tr>
+      <tr><td><code>config.rs</code></td><td>Environment to constants, deadline profiles</td><td><code>Config::check</code>, <code>resolve_profile</code></td><td class="n">361</td></tr>
+      <tr><td><code>timing.rs</code></td><td>The stopwatch: where an ask's time went</td><td><code>Stopwatch::lap</code></td><td class="n">107</td></tr>
+      <tr><td><code>bin/burst/</code></td><td>The load generator</td><td><code>burst</code>, <code>retry</code>, <code>dbhop</code></td><td class="n">829</td></tr>
     </tbody></table></div>
   </details>
-  <details><summary><b>relay/app</b><span>Everything without a millisecond deadline, plus a full ask path as the way back.</span><span class="small">3,353 lines</span></summary>
-    <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th></tr></thead><tbody>
-      <tr><td><code>main.py</code></td><td>Routes, the ask stream, practice and grading</td><td><code>create_ask</code>, <code>run_ask</code>, <code>grade</code>, <code>embed_missing</code></td></tr>
-      <tr><td><code>accounts.py</code></td><td>The 19 account and sign-in routes</td><td><code>email_login</code>, <code>exchange</code>, <code>app_code</code></td></tr>
-      <tr><td><code>signin.py</code></td><td>Passwords, codes, PKCE, passkeys. Pure: no SQL, no FastAPI</td><td>read it with <code>test_accounts.py</code></td></tr>
-      <tr><td><code>users.py</code></td><td>The only token check</td><td><code>current_user</code>, <code>forget</code></td></tr>
-      <tr><td><code>llm.py</code></td><td>Anthropic SDK, OpenAI-compatible providers, the fake</td><td><code>stream_answer</code>, <code>anthropic_request</code></td></tr>
-      <tr><td><code>store.py</code></td><td>Every SQL statement, photos, embeddings</td><td><code>migrate</code>, <code>precheck</code>, <code>next_question</code>, <code>search</code></td></tr>
-      <tr><td><code>account.py</code>, <code>pair.py</code>, <code>purge.py</code></td><td>The command line: invites and resets, pairing, retention</td><td><code>python -m app.account invite</code></td></tr>
+  <details><summary><b>relay-py/app</b><span>Everything without a millisecond deadline, plus a full ask path as the way back.</span><span class="small">7,544 lines, the page included</span></summary>
+    <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th><th class="n">Lines</th></tr></thead><tbody>
+      <tr><td><code>main.py</code></td><td>The application: logging, startup, the arrival stamp, routers, the page</td><td><code>lifespan</code>, <code>embed_missing</code></td><td class="n">143</td></tr>
+      <tr><td><code>routes/</code></td><td>HTTP only, one router per subject; the 19 account routes are here</td><td><code>create_ask</code>, <code>email_login</code>, <code>exchange</code>, <code>practice_next</code></td><td class="n">1,614</td></tr>
+      <tr><td><code>asks/</code></td><td>The ask itself, as the way back</td><td><code>run_ask</code>, <code>replay</code>, <code>Flight.stream</code></td><td class="n">466</td></tr>
+      <tr><td><code>signin/</code></td><td>Passwords, codes, PKCE, ID tokens, passkeys. Pure: no SQL, no FastAPI</td><td>read it with <code>tests/accounts/test_rules.py</code></td><td class="n">1,113</td></tr>
+      <tr><td><code>users.py</code></td><td>The only token check</td><td><code>current_user</code>, <code>forget</code></td><td class="n">145</td></tr>
+      <tr><td><code>llm/</code></td><td>Anthropic SDK, OpenAI-compatible providers, the fake</td><td><code>stream_answer</code>, <code>anthropic_request</code></td><td class="n">674</td></tr>
+      <tr><td><code>store/</code></td><td>Every SQL statement, one module per subject</td><td><code>migrate</code>, <code>precheck</code>, <code>next_question</code>, <code>search</code></td><td class="n">1,169</td></tr>
+      <tr><td><code>photos.py</code>, <code>embeddings.py</code></td><td>The photo store, the embedding model</td><td><code>put_images</code>, <code>embed</code></td><td class="n">266</td></tr>
+      <tr><td><code>grading.py</code>, <code>background.py</code>, <code>config.py</code></td><td>Is an answer right; tasks that keep a reference; settings</td><td><code>grade</code>, <code>spawn</code>, <code>profile_for</code></td><td class="n">330</td></tr>
+      <tr><td><code>account.py</code>, <code>pair.py</code>, <code>purge.py</code></td><td>The command line: invites and resets, pairing, retention</td><td><code>python -m app.account invite</code></td><td class="n">321</td></tr>
     </tbody></table></div>
   </details>
-  <details><summary><b>ios/AskRelay</b><span>The app. Core knows no Apple framework beyond Foundation, so it is tested without a simulator.</span><span class="small">6,970 lines</span></summary>
+  <details><summary><b>ios/AskRelay</b><span>The app. Core knows no Apple framework beyond Foundation, so it is tested without a simulator.</span><span class="small">9,553 lines</span></summary>
     <div class="tbl"><table><thead><tr><th>Folder</th><th>May import</th><th>Holds</th></tr></thead><tbody>
-      <tr><td><code>Core/</code></td><td>Foundation</td><td>One <code>AppModel</code>, every request (<code>RelayClient</code>), the wire types, <code>CaptureFlow</code> as a pure state machine, every sentence shown on failure</td></tr>
+      <tr><td><code>Core/</code></td><td>Foundation</td><td><code>Model/</code>: one <code>AppModel</code>, <code>CaptureFlow</code> as a pure state machine, every sentence shown on failure. <code>Network/</code>: every request (<code>RelayClient</code>) and the wire types. <code>SignIn/</code>: codes, PKCE</td></tr>
       <tr><td><code>Platform/</code></td><td>Apple frameworks</td><td>What stands behind Core's protocols on a device: URLSession, Keychain, camera, speech</td></tr>
-      <tr><td><code>Views/</code></td><td>SwiftUI, UIKit</td><td>Screens. They read the model and call it. No request, no rule</td></tr>
-      <tr><td><code>Relay/</code></td><td>Network</td><td>The iPad relay: <code>HTTPServer</code>, <code>RelayCore</code>, <code>LLMClient</code></td></tr>
+      <tr><td><code>Views/</code></td><td>SwiftUI, UIKit</td><td>One folder per tab: <code>Answer/</code>, <code>History/</code>, <code>Settings/</code>, <code>SignIn/</code>, and <code>Shared/</code> with <code>Theme.swift</code>. They read the model and call it. No request, no rule</td></tr>
+      <tr><td><code>Relay/</code></td><td>Network</td><td>The iPad relay: <code>RelayHost</code>, <code>HTTPServer</code>, <code>RelayCore</code>, <code>TimeLimit</code>, <code>LLMClient</code>, <code>LLMReply</code></td></tr>
     </tbody></table></div>
   </details>
   <details><summary><b>shared, tests, docs</b><span>What keeps three implementations honest.</span><span class="small"></span></summary>
     <div class="tbl"><table><thead><tr><th>Path</th><th>Why it matters</th></tr></thead><tbody>
       <tr><td><code>shared/system_prompt.txt</code>, <code>answer_schema.json</code></td><td>The only copy of the prompt and the schema</td></tr>
       <tr><td><code>shared/scanner_cases.json</code></td><td>Test vectors the Python and Rust answer scanners must both pass</td></tr>
-      <tr><td><code>relay/tests/test_contract.py</code></td><td>One black-box suite, run three times: Python, Rust, and Rust as a proxy</td></tr>
-      <tr><td><code>relay/tests/test_relay_rs.py</code></td><td>The Rust process from outside: <code>kill -9</code>, the lock, startup load, the log line</td></tr>
-      <tr><td><code>relay/tests/test_claude.py</code></td><td>Both relays against a local stand-in for the Messages API. Free</td></tr>
+      <tr><td><code>relay-py/tests/test_contract.py</code></td><td>One black-box suite, run three times: Python, Rust, and Rust as a proxy</td></tr>
+      <tr><td><code>relay-py/tests/test_relay_rs.py</code></td><td>The Rust process from outside: <code>kill -9</code>, the lock, startup load, the log line</td></tr>
+      <tr><td><code>relay-py/tests/accounts/</code></td><td>Every account route, the token rules and the command line, one file per subject</td></tr>
+      <tr><td><code>relay-py/tests/test_claude.py</code></td><td>Both relays against a local stand-in for the Messages API. Free</td></tr>
       <tr><td><code>docs/BUILD_PLAN.md</code></td><td>The source of truth. Code and plan change together</td></tr>
     </tbody></table></div>
   </details>
   </div>
-  <p>Inside the Rust crate the dependencies point one way. <code>main.rs</code> builds one <code>App</code> and shares it as an <code>Arc</code>. <code>ask.rs</code> is the only file that coordinates: it calls <code>auth</code>, <code>llm</code>, <code>s3</code> and <code>store</code>, which never call each other, except that <code>auth</code> reads a user row through <code>store</code>.</p>
+  <p>Inside the Rust crate the dependencies point one way. <code>main.rs</code> builds one <code>App</code> (<code>app.rs</code>) and shares it as an <code>Arc</code>. <code>ask/</code> is the only part that coordinates: it calls <code>auth</code>, <code>llm</code>, <code>s3</code> and <code>store</code>, which never call each other, except that <code>auth</code> reads a user row through <code>store</code>.</p>
 </section>
 
 <section id="ask">
@@ -291,10 +298,10 @@ footer p { max-width: 84ch; }
 <rect x="4" y="520" width="4" height="99" rx="2" class="f-model"/><text x="14" y="574" class="stage">review</text>
 <rect x="4" y="622" width="4" height="65" rx="2" class="f-store"/><text x="14" y="660" class="stage">store</text>
 <line x1="110" x2="110" y1="34" y2="746" class="life"/><text x="110" y="22" class="who">iPhone</text>
-<line x1="262" x2="262" y1="34" y2="746" class="life"/><text x="262" y="22" class="who">main.rs</text>
+<line x1="262" x2="262" y1="34" y2="746" class="life"/><text x="262" y="22" class="who">app.rs</text>
 <line x1="392" x2="392" y1="34" y2="746" class="life"/><text x="392" y="22" class="who">auth.rs</text>
-<line x1="540" x2="540" y1="34" y2="746" class="life"/><text x="540" y="22" class="who">ask.rs</text>
-<line x1="716" x2="716" y1="34" y2="746" class="life"/><text x="716" y="22" class="who">llm.rs</text>
+<line x1="540" x2="540" y1="34" y2="746" class="life"/><text x="540" y="22" class="who">ask/</text>
+<line x1="716" x2="716" y1="34" y2="746" class="life"/><text x="716" y="22" class="who">llm/</text>
 <line x1="866" x2="866" y1="34" y2="746" class="life"/><text x="866" y="22" class="who">Claude</text>
 <line x1="1010" x2="1010" y1="34" y2="746" class="life"/><text x="1010" y="22" class="who">store.rs, s3.rs</text>
 <line x1="112" x2="259" y1="64" y2="64" class="s-relay" marker-end="url(#m-relay)"/>
@@ -338,9 +345,9 @@ footer p { max-width: 84ch; }
 
   <h3>On the phone, before the request</h3>
   <ol class="text">
-    <li><code>AnswerView.shoot()</code> asks <code>AppModel.shutter()</code>, which asks <code>CaptureFlow</code> whether a photo may be taken now.</li>
+    <li><code>AnswerView.shoot()</code>, through <code>PhotoTaker</code>, asks <code>AppModel.shutter()</code>, which asks <code>CaptureFlow</code> whether a photo may be taken now.</li>
     <li><code>CameraController.snapshotJPEG()</code> encodes the newest video frame, already in memory. There is no shutter to wait for.</li>
-    <li>On Send, <code>AppModel.ask()</code> creates the card and its UUID. That UUID is the <code>Idempotency-Key</code> for the life of the ask, retries included.</li>
+    <li>On Send, <code>AppModel.ask()</code> creates the card and its UUID. That UUID is the <code>Idempotency-Key</code> for the life of the ask, retries included. While another question waits for its answer, the new one goes into <code>AppModel.queue</code>, and <code>free()</code> sends it the moment that answer is there.</li>
     <li><code>RelayClient.ask()</code> posts the photos and turns the reply into <code>AskEvent</code> values. On a network error it sends the same key again after 0.4 s, then 1.5 s.</li>
   </ol>
 
@@ -348,14 +355,14 @@ footer p { max-width: 84ch; }
   <div class="tbl"><table>
     <thead><tr><th>Stage</th><th>Function</th><th>What it does</th><th>What it hands on</th></tr></thead>
     <tbody>
-      <tr><td>body</td><td><code>main::stamp</code></td><td>Stamps the arrival as soon as the headers are in. axum then reads the upload.</td><td><code>Arrival(Instant)</code> and the body as <code>Bytes</code></td></tr>
+      <tr><td>body</td><td><code>app::stamp</code></td><td>Stamps the arrival as soon as the headers are in. axum then reads the upload.</td><td><code>Arrival(Instant)</code> and the body as <code>Bytes</code></td></tr>
       <tr><td>auth</td><td><code>auth::current_user</code></td><td>Recomputes the token's HMAC against the cached user row, compares in constant time.</td><td><code>User</code>, or a 401</td></tr>
-      <tr><td>form</td><td><code>ask::parse_multipart</code></td><td>Finds the boundaries with SIMD search. Checks count, size and JPEG magic bytes.</td><td><code>Form</code>, its photos being slices of the body</td></tr>
+      <tr><td>form</td><td><code>ask::form::parse_multipart</code>, <code>Form::check</code></td><td>Finds the boundaries with SIMD search. Checks count, size and JPEG magic bytes.</td><td><code>Form</code>, its photos being slices of the body</td></tr>
       <tr><td>decide</td><td><code>ask::decide</code></td><td>Looks up the key and the session in memory.</td><td><code>Join</code>, <code>Replay</code>, <code>Run</code> or <code>Refuse</code></td></tr>
-      <tr><td>start</td><td><code>ask::run_ask</code></td><td>Runs as its own task, so a phone that hangs up cancels nothing. Emits <code>accepted</code>.</td><td><code>llm::Request</code></td></tr>
+      <tr><td>start</td><td><code>ask::run::run_ask</code></td><td>Runs as its own task, so a phone that hangs up cancels nothing. Emits <code>accepted</code>.</td><td><code>llm::Request</code></td></tr>
       <tr><td>answer</td><td><code>llm::stream_answer</code>, <code>scan_answers</code></td><td>Streams the reply and scans it. The moment the <code>answers</code> array closes, it goes out.</td><td><code>Event::Answers</code> over a channel</td></tr>
       <tr><td>review</td><td><code>Reply::finish</code>, <code>build_questions</code></td><td>Reads the stop reason before the content, then pairs answers with reviews.</td><td><code>Event::Final</code></td></tr>
-      <tr><td>store</td><td><code>s3::put_images</code>, <code>store::finish_ask</code></td><td>Waits for the photo, then writes the call, the questions and the status in one transaction.</td><td><code>done</code>, and the key becomes <code>Stored</code></td></tr>
+      <tr><td>store</td><td><code>s3::put_images</code>, <code>store::finish_ask</code></td><td>Waits for the photos, 3 s at most, then writes the call, the questions and the status in one transaction.</td><td>the key becomes <code>Stored</code>, then <code>done</code></td></tr>
     </tbody>
   </table></div>
   <p>Back on the phone, <code>SSEParser</code> feeds <code>AskItem.apply()</code>, and the card redraws on <code>answer</code> without waiting for <code>done</code>. Within 30 s the Python relay's <code>embed_missing()</code> picks up the new question and makes it searchable.</p>
@@ -366,16 +373,16 @@ footer p { max-width: 84ch; }
   <dl class="flow">
     <dt>A retry</dt>
     <dd class="path">RelayClient.ask → create_ask → decide → Flight::stream, or store::ask_result → replay</dd>
-    <dd>If the ask is running, the second request joins its <code>Flight</code> and receives every event from the first one. If it finished, the stored result goes out as the same events. If a crash left it pending, it runs again under the same <code>ask_id</code>.</dd>
+    <dd>If the ask is running, the second request joins its <code>Flight</code> and receives every event from the first one. If it was answered or refused, the stored result goes out as the same events, and photos the photo store missed are stored then. If it failed, or a crash left it pending, it runs again under the same <code>ask_id</code>. Another user who sends the key gets a 409.</dd>
     <dt>Any route Rust does not own</dt>
-    <dd class="path">main::proxy → FastAPI route → store.py → streamed back</dd>
+    <dd class="path">proxy::proxy → FastAPI route → store/ → streamed back</dd>
     <dd>Method, path, headers and body pass unchanged, minus the headers that belong to one connection. The reply is forwarded as it arrives, never collected first.</dd>
     <dt>Signing in</dt>
-    <dd class="path">SignInView → AppModel+SignIn → proxy → accounts.email_login → store.account → signin.py → config.make_token</dd>
+    <dd class="path">SignInView → AppModel+SignIn → proxy → accounts.email_login → store.accounts → signin.passwords → config.make_token</dd>
     <dd>The token is <code>user_id.HMAC(secret, user_id:version)</code>. Nothing is stored per token, so any relay with the secret can check it without I/O. Raising the version ends them all.</dd>
     <dt>Practice</dt>
-    <dd class="path">web/index.html → proxy → practice_next → store.next_question → practice_attempt → grade</dd>
-    <dd>The question is sent without its answer. Grading ignores case, accents and punctuation.</dd>
+    <dd class="path">web/index.html → proxy → practice_next → store.questions.next_question → practice_attempt → grading.grade</dd>
+    <dd>The question is sent without its answer. Grading ignores case, accents and punctuation, but a minus sign and the operators count, and an answer made only of symbols is compared by its symbols. An answer whose reply was lost is sent again under the same <code>attempt_id</code> and counts once.</dd>
     <dt>Relay mode on an iPad</dt>
     <dd class="path">HTTPServer → RelayCore.handle → LLMClient.stream → HTTPResponder.event</dd>
     <dd>An actor replaces the locks, a JSON file replaces Postgres. The phone cannot tell the difference on the ask path.</dd>
@@ -419,24 +426,25 @@ footer p { max-width: 84ch; }
   <p>Nothing here is exotic. Each item removes a copy, a wait or a way to be wrong.</p>
 
   <h3>Photos are never copied on the way in</h3>
-  <pre><code><i>// ask.rs, parse_multipart: a slice shares the request body's buffer</i>
+  <pre><code><i>// ask/form.rs, parse_multipart: a slice shares the request body's buffer</i>
 let part = body.slice(pair[0] + delimiter.len()..pair[1]);
 <i>…</i>
 "images" => form.images.push(data),</code></pre>
   <p><code>Bytes</code> is a reference-counted view. The form, the model request and the S3 upload hold handles to the same memory, so <code>images.clone()</code> copies a few words, not 300 KB. The first real copy is the base64 text the Messages API requires.</p>
 
   <h3>One lock, held for a lookup</h3>
-  <pre><code><i>// ask.rs, decide: looked up and inserted under one lock, so one flight per key</i>
+  <pre><code><i>// ask/mod.rs, decide: looked up and inserted under one lock, so one flight per key</i>
 let mut keys = app.keys.lock().unwrap();
-let ask_id = match keys.get(&amp;key) {
-    Some(KeyState::InFlight(flight)) =&gt; return Decision::Join(flight.clone()),
-    <i>…</i>
-};
+let state = keys.get(&amp;key);
+if let Some(decision) = settled(state, user.id) {
+    return decision;   <i>// join, replay or refuse</i>
+}
+<i>…</i>
 keys.insert(key, KeyState::InFlight(flight.clone()));</code></pre>
   <p>A plain <code>std::sync::Mutex</code> is right here because no <code>await</code> happens while it is held. The compiler checks that for you: its guard is not <code>Send</code>, so a handler holding one across an <code>await</code> does not build. The session lookup that can wait on I/O runs before the lock is taken, and the key is checked again after.</p>
 
   <h3>Joiners cannot miss an event</h3>
-  <pre><code><i>// ask.rs, Flight::stream: register first, then read the state</i>
+  <pre><code><i>// ask/flight.rs, Flight::stream: register first, then read the state</i>
 let woken = flight.wake.notified();
 tokio::pin!(woken);
 woken.as_mut().enable();</code></pre>
@@ -465,7 +473,7 @@ woken.as_mut().enable();</code></pre>
   </table></div>
   <pre><code>let mut watch = Stopwatch::since(arrival.0);   <i>// started when the headers arrived</i>
 watch.lap("body");                             <i>// each lap starts where the last one ended</i>
-let user = match auth::current_user(…).await { … };
+let Ok(user) = auth::current_user(…).await else { … };
 watch.lap("auth");
 <i>…</i>
 let pre_model_us = watch.total().as_micros();  <i>// the stored metric is the sum of the laps</i></code></pre>
@@ -479,22 +487,22 @@ caffeinate -is ./target/release/burst dbhop                                     
   <p><code>burst</code> starts its own relay on the test database with the fake model. It costs nothing and cannot touch your data. It needs Docker up and the migrations applied. Your own relay prints the same stages for every ask, once you rebuild and restart it.</p>
 
   <h3>What it says on this Mac</h3>
-  <p>For one phone the relay spends 0.3 ms before the model call, at the median. For thirty at once it is 3 ms, and nearly all of it is <code>body</code>: thirty 300 KB photos arriving on eight cores. The relay's own decisions take microseconds. To go faster, make the photo smaller, not the code cleverer.</p>
+  <p>For one phone the relay spends 0.2 ms before the model call, at the median. For thirty at once it is 1.8 ms, and nearly all of it is <code>body</code>: thirty 300 KB photos arriving on eight cores. The relay's own decisions take microseconds. To go faster, make the photo smaller, not the code cleverer.</p>
   <div class="tbl"><table class="stages">
     <thead><tr><th>Stage, ms</th><th class="n">One phone, p50</th><th class="n">p95</th><th class="n">Thirty at once, p50</th><th class="n">p95</th></tr></thead>
-    <tbody><tr style="--c:var(--relay)"><td>body</td><td class="n">0.18</td><td class="n">0.52</td><td class="n">2.58</td><td class="n">11.2</td></tr>
-<tr style="--c:var(--relay)"><td>auth</td><td class="n">0.016</td><td class="n">0.046</td><td class="n">0.005</td><td class="n">0.083</td></tr>
-<tr style="--c:var(--relay)"><td>form</td><td class="n">0.036</td><td class="n">0.10</td><td class="n">0.028</td><td class="n">0.17</td></tr>
-<tr style="--c:var(--relay)"><td>decide</td><td class="n">0.024</td><td class="n">0.12</td><td class="n">0.005</td><td class="n">0.22</td></tr>
-<tr style="--c:var(--relay)"><td>start</td><td class="n">0.070</td><td class="n">0.24</td><td class="n">0.029</td><td class="n">0.24</td></tr>
-<tr style="--c:var(--model)"><td>answer</td><td class="n">62.4</td><td class="n">63.5</td><td class="n">67.8</td><td class="n">84.4</td></tr>
-<tr style="--c:var(--model)"><td>review</td><td class="n">62.4</td><td class="n">63.6</td><td class="n">61.3</td><td class="n">63.3</td></tr>
-<tr style="--c:var(--store)"><td>store</td><td class="n">8.43</td><td class="n">158</td><td class="n">328</td><td class="n">2,489</td></tr>
+    <tbody><tr style="--c:var(--relay)"><td>body</td><td class="n">0.16</td><td class="n">0.18</td><td class="n">1.75</td><td class="n">2.75</td></tr>
+<tr style="--c:var(--relay)"><td>auth</td><td class="n">0.008</td><td class="n">0.010</td><td class="n">0.001</td><td class="n">0.005</td></tr>
+<tr style="--c:var(--relay)"><td>form</td><td class="n">0.014</td><td class="n">0.020</td><td class="n">0.009</td><td class="n">0.023</td></tr>
+<tr style="--c:var(--relay)"><td>decide</td><td class="n">0.004</td><td class="n">0.006</td><td class="n">0.001</td><td class="n">0.008</td></tr>
+<tr style="--c:var(--relay)"><td>start</td><td class="n">0.019</td><td class="n">0.029</td><td class="n">0.008</td><td class="n">0.021</td></tr>
+<tr style="--c:var(--model)"><td>answer</td><td class="n">62.9</td><td class="n">63.5</td><td class="n">63.0</td><td class="n">65.6</td></tr>
+<tr style="--c:var(--model)"><td>review</td><td class="n">63.1</td><td class="n">63.9</td><td class="n">61.2</td><td class="n">62.7</td></tr>
+<tr style="--c:var(--store)"><td>store</td><td class="n">5.42</td><td class="n">7.13</td><td class="n">26.7</td><td class="n">45.9</td></tr>
 </tbody>
   </table></div>
-  <p class="small">Measured on 13 December 2026, 120 asks for one phone, 2,880 for thirty (the median of four passes). The Mac was not quiet: another job was running iOS UI tests the whole time, so read the p95 columns as an upper bound and run it again on an idle machine. Each stage has its own percentile, so a column does not add up.</p>
-  <p><code>store</code> is long in a burst: thirty photo uploads and thirty transactions at once, on a busy Mac. Nobody waits for it: the answer and the review are already on the phone. It only delays <code>done</code>.</p>
-  <p>The stopwatch itself changes nothing that can be measured. The relay with and without it, run in turn, eight runs each under the same load: median p50 3.4 ms without and 3.0 ms with, median p95 9.7 ms and 9.4 ms. The p99 values were too scattered to compare (8 to 21 ms without, 10 to 68 ms with); repeat that on an idle Mac before trusting it.</p>
+  <p class="small">Measured on 13 December 2026 on an idle Mac, 36 asks for one phone, 3,240 for thirty (the median of three passes). Over those passes the whole span before the model call had a p95 of 2.2 to 3.4 ms. Each stage has its own percentile, so a column does not add up.</p>
+  <p><code>store</code> is long in a burst: thirty photo uploads and thirty transactions at once, on one disk. Nobody waits for it: the answer and the review are already on the phone. It only delays <code>done</code>.</p>
+  <p>The stopwatch itself changes nothing that can be measured: with and without it, run in turn on a busy Mac, the median p50 was 3.0 and 3.4 ms, the median p95 9.4 and 9.7 ms. Splitting the relay into smaller files changed nothing either: on the idle Mac, p50 1.8 to 1.9 ms before and 1.5 to 1.9 ms after, p95 2.5 to 3.5 ms and 2.2 to 3.4 ms.</p>
 
 
   <h3>Read your own log</h3>
@@ -557,13 +565,13 @@ order by pre_model_us desc nulls last limit 10;</code></pre>
   <ul class="text">
     <li><b>No real model call is on record.</b> The plan, last updated on 10 December, says none was ever made from Rust, Python or Swift. Every number here uses the fake model, over loopback. Time to a real answer is unknown.</li>
     <li><b>The 10 ms budget is met at the median run, not in every run.</b> With the final code on 7 December, three of nine burst runs had a p95 above 10 ms, and the p99 goal was missed by 0.4 ms.</li>
-    <li><b>The metric stops before the request is built.</b> <code>pre_model_us</code> ends when the model task starts. Encoding the photo as base64 and serialising the body come after it, inside <code>answer</code>. For a 300 KB photo that work took 0.63 ms at the median in a one-off benchmark, twice what one phone spends before it. If the budget ever tightens, this is the first thing to measure and stream.</li>
+    <li><b>The metric stops before the request is built.</b> <code>pre_model_us</code> ends when the model task starts. Encoding the photo as base64 and serialising the body come after it, inside <code>answer</code>. For a 300 KB photo that work took 0.63 ms at the median in a one-off benchmark, three times what one phone spends before it. If the budget ever tightens, this is the first thing to measure and stream.</li>
     <li><b>On Wi-Fi the metric will include the radio.</b> The clock starts when the headers arrive, and the photo arrives after them. Over loopback that gap is tiny. Over a real network <code>body</code> is the transfer time of 300 KB, which can pass 10 ms on its own with the relay idle. Judge the code by <code>auth</code> to <code>start</code>, and the network by <code>body</code>.</li>
     <li><b>The upload is read whole before any check.</b> A refused token still costs the body. The size limit bounds it, and it keeps the parser simple.</li>
     <li><b>One writer means one relay.</b> The memory check does not survive a second instance. <code>BUILD_PLAN_MULTIPROCESS.md</code> holds the design for that case, and it costs a database write before each call.</li>
     <li><b>Keys stay in memory for the life of the process.</b> 110,261 asks loaded in 70 ms, so this is fine for a classroom and worth watching beyond it.</li>
     <li><b>The Rust client makes one attempt.</b> Python's SDK retries once on 429 and 5xx.</li>
-    <li><b>The app was read, not run, for this page.</b> BUILD_PLAN.md §11, also of 10 December, lists what had never been built in Xcode or tried on a device.</li>
+    <li><b>Nothing has run on a real iPhone or iPad.</b> The app builds in Xcode and was driven in the simulator, which has no camera. BUILD_PLAN.md §11 lists what is not verified.</li>
   </ul>
 </section>
 
@@ -575,10 +583,10 @@ order by pre_model_us desc nulls last limit 10;</code></pre>
       <tr><td>Use another model for a deadline</td><td><code>PROFILE_5</code> … <code>PROFILE_60</code> in <code>.env</code></td><td>Restart both relays</td></tr>
       <tr><td>Change the prompt or the schema</td><td><code>shared/</code></td><td><code>answers</code> stays first</td></tr>
       <tr><td>Add a field to the ask stream</td><td>BUILD_PLAN.md §6</td><td>Python, Rust and Swift together, and <code>test_contract.py</code></td></tr>
-      <tr><td>Add a route without a deadline</td><td><code>relay/app/main.py</code></td><td>Nothing in Rust: the proxy passes it on</td></tr>
-      <tr><td>Add a column</td><td>A new <code>00N_*.sql</code> in <code>relay/migrations/</code></td><td>Never edit an applied file</td></tr>
-      <tr><td>Time one more step of an ask</td><td><code>watch.lap("name")</code> in <code>ask.rs</code></td><td>The log-line test in <code>test_relay_rs.py</code></td></tr>
-      <tr><td>Touch anything before the model call</td><td><code>ask.rs</code></td><td><code>burst</code>, three runs, before and after</td></tr>
+      <tr><td>Add a route without a deadline</td><td>A module in <code>relay-py/app/routes/</code></td><td>A new module joins the loop in <code>main.py</code>, after asks. Nothing in Rust: the proxy passes it on</td></tr>
+      <tr><td>Add a column</td><td>A new <code>00N_*.sql</code> in <code>relay-py/migrations/</code></td><td>Never edit an applied file</td></tr>
+      <tr><td>Time one more step of an ask</td><td><code>watch.lap("name")</code> in <code>ask/mod.rs</code> or <code>ask/run.rs</code></td><td>The log-line test in <code>test_relay_rs.py</code></td></tr>
+      <tr><td>Touch anything before the model call</td><td><code>ask/</code></td><td><code>burst</code>, three runs, before and after</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -608,7 +616,7 @@ function parseLog(text) {
     .filter(laps => laps.length);
 }
 
-/** The same nearest-rank percentile as burst.rs. */
+/** The same nearest-rank percentile as burst/stats.rs. */
 function pct(values, p) {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.round(p / 100 * (sorted.length - 1))];

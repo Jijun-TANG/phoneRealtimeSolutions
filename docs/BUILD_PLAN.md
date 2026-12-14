@@ -19,7 +19,8 @@ a practice web page lets users train on past questions.
 
 1. **Read, understand, analyse and answer in 1–30 seconds.** The program must be lag-free:
    after the tap, the request reaches the LLM almost instantly and everything that is not model
-   inference takes close to zero time. One question request is open at a time. The model reads
+   inference takes close to zero time. One question at a time waits for its answer: those sent
+   meanwhile stand in line on the phone and go out one by one. The model reads
    the text in the image, recognises the kind of question (multiple choice, or a blank to fill)
    and writes the answer. The wait is bounded by a deadline: `RESPONSE_WAIT_MAX_SECONDS`,
    default 10, selectable 5 / 10 / 30 / 60.
@@ -78,9 +79,9 @@ flowchart LR
   end
 
   subgraph Mac["Mac relay (full): two processes"]
-    RS["relay-rs, port 8000<br/>the ask path: sessions, asks<br/>Claude or fake"] -- "everything else<br/>127.0.0.1:8001" --> API[FastAPI app<br/>main.py]
-    API --> LLM[llm.py<br/>anthropic / openai-compatible / fake]
-    API --> ST[store.py]
+    RS["relay-rs, port 8000<br/>the ask path: sessions, asks<br/>Claude or fake"] -- "everything else<br/>127.0.0.1:8001" --> API[FastAPI app<br/>main.py, routes/, asks/]
+    API --> LLM[llm/<br/>anthropic / openai-compatible / fake]
+    API --> ST[store/, photos.py]
     RS --> PG[(PostgreSQL 17<br/>+ pgvector)]
     RS --> S3[(RustFS, local S3<br/>question photos)]
     ST --> PG
@@ -129,12 +130,12 @@ sequenceDiagram
   end
   L-->>R: {"answers":[{"answer":"B"...}]  (first tokens)
   R-->>A: SSE answer {answers, ttfa_ms}
-  R->>S: put photo (starts once the answer is out)
+  R->>S: put photo (starts once the answer is out, 3 s at most)
   A-->>U: answer in large type, countdown stops, optional speech
   L-->>R: ..."reviews":[...]} (rest of the stream)
   R-->>A: SSE review {questions: text, choices, explanation, key errors}
   R->>D: insert llm_calls + questions, ask → answered
-  R-->>A: SSE done {status, ttfa_ms, total_ms, overhead_ms}
+  R-->>A: SSE done {status, ttfa_ms, total_ms, overhead_ms, photos_stored}
   R-)D: background: the Python relay embeds question_text
   Note over A,R: no answer by the deadline → SSE timeout, the answer is shown as late when it arrives
 ```
@@ -145,7 +146,7 @@ sequenceDiagram
 |---|---|---|---|
 | D1 | **One tap = capture + send.** The app keeps the newest camera frame (`AVCaptureVideoDataOutput`) and encodes it on tap. | No shutter delay and no review step: capture costs tens of milliseconds, which the deadline requires. | VisionKit document scanner (several steps per question); `AVCapturePhotoOutput` (better pixels, but hundreds of milliseconds of capture and resize) |
 | D2 | **One POST per ask, answered as a Server-Sent Events stream** | The answer can be shown the moment the model has written it, seconds before the explanation is finished. Still plain HTTP: curl-friendly, retryable. | Request/response JSON (the user waits for the whole explanation); WebSocket (reconnection logic for no gain) |
-| D3 | **Idempotency-Key per ask, with event replay** | Flaky Wi-Fi leads to retries. A retry joins the running ask or replays the stored result. It never triggers a second LLM call. | Hoping retries don't happen |
+| D3 | **Idempotency-Key per ask, with event replay** | Flaky Wi-Fi leads to retries. A retry joins the running ask, or replays the result once the ask is settled (answered, late or refused), without a second LLM call. An ask that failed is not settled: the next request with its key asks the model again, under the same `ask_id`. Never two LLM calls at once for one key. | Hoping retries don't happen |
 | D4 | **The relay holds every LLM secret.** The phone only holds its own relay token. | A key in an app bundle can be extracted. Switching provider or model needs no app release. | Calling the LLM directly from the phone |
 | D5 | **PostgreSQL 17 + pgvector** for all structured data | Relations (users → sessions → asks → questions → attempts), JSONB for choices, HNSW vectors for search. One system, one backup. | MongoDB (still needs relations and vectors); a dedicated vector DB (a second system for far less than a million vectors) |
 | D6 | **Photos in a local S3 store (RustFS)**, key + sha256 in the DB | Required: unstructured data lives in object storage. The relay only speaks the S3 API, so any S3-compatible server works. | `bytea` in Postgres (bloat); plain files (no S3 API, harder to move to real S3 later) |
@@ -184,38 +185,45 @@ phoneRealtimeSolutions/
 │   ├── system_prompt.txt
 │   ├── answer_schema.json
 │   └── scanner_cases.json        ← test vectors: the Python and the Rust answer scanner must agree on them
-├── relay/                        ← the Python relay: behind the Rust one, on 127.0.0.1:8001
+├── relay-py/                     ← the Python relay: behind the Rust one, on 127.0.0.1:8001
 │   ├── pyproject.toml
 │   ├── migrations/001_init.sql, 002_pre_model.sql, 003_accounts.sql
 │   ├── app/
+│   │   ├── main.py               ← the application: logging, lifespan, arrival stamp, routers (asks first), the web page
 │   │   ├── config.py             ← environment → constants, deadline profiles, token signing
-│   │   ├── main.py               ← FastAPI routes, ask orchestration (SSE), practice, history
 │   │   ├── users.py              ← the one place a token is checked (cached row, re-read rule)
-│   │   ├── accounts.py           ← the 19 account routes of §6.5: /v1/auth/*, /v1/me*
-│   │   ├── signin.py             ← passwords, one-time codes, challenges, ID tokens, passkey checks, throttle. No SQL, no FastAPI.
-│   │   ├── llm.py                ← prompt, schema, answer scanner, backends
-│   │   ├── store.py              ← Postgres pool and every SQL statement, S3, embeddings
+│   │   ├── routes/               ← HTTP only: asks, sessions, questions, practice, system, accounts/ (the 19 routes of §6.5: auth, me, common)
+│   │   ├── asks/                 ← flights (events a retry joins), questions (the API's shape), run (run_ask, replay)
+│   │   ├── llm/                  ← prompt, reply (answer scanner), pricing; backends claude, openai_compatible, fake
+│   │   ├── signin/               ← passwords, codes, challenges, id_tokens, passkeys, throttle, validation. No SQL, no FastAPI.
+│   │   ├── store/                ← every SQL statement: db (pool, migrations), then one module per subject
+│   │   ├── photos.py, embeddings.py   ← the S3 photo store; the embedding model
+│   │   ├── grading.py, background.py  ← is a practice answer right; tasks that keep a reference
 │   │   ├── account.py            ← command line: invite, reset, list, disable, enable
 │   │   ├── pair.py               ← creates a user without an account and prints the pairing QR
 │   │   ├── purge.py              ← retention: old sessions, their photos, expired codes
 │   │   └── web/index.html        ← sign-in, account and practice page (one file, no build step)
 │   └── tests/
-│       ├── test_api.py           ← 22 tests in process: fake model, test database, test bucket
-│       ├── test_accounts.py      ← 178 tests in process: every account route, a software passkey authenticator, the command line
-│       ├── test_contract.py      ← 10 black-box tests, run three times: Python, Rust, Rust as a proxy
-│       ├── test_relay_rs.py      ← 11 process-level tests of the Rust relay (lock, kill -9, startup, the two relays as one, tokens that change)
-│       ├── test_claude.py        ← 29 tests: both relays against a stand-in for the Messages API
+│       ├── harness.py, in_process.py, conftest.py   ← environment, test database, relays as processes; shared helpers
+│       ├── test_api.py           ← 28 tests in process: fake model, test database, test bucket
+│       ├── test_grading.py       ← 117 cases: the table of right and wrong practice answers
+│       ├── accounts/             ← 183 tests in process, one file per subject: every account route, a software passkey authenticator, the command line
+│       ├── test_contract.py      ← 26 black-box tests, run three times: Python, Rust, Rust as a proxy
+│       ├── test_relay_rs.py      ← 15 process-level tests of the Rust relay (lock, kill -9, startup, what a key means after a restart, the two relays as one, tokens that change)
+│       ├── test_claude.py        ← 31 tests: both relays against a stand-in for the Messages API
 │       └── test_web.py, web_flow.js  ← the page in Chromium (Node + Playwright, a virtual authenticator), against Python and through Rust
 ├── relay-rs/                     ← the Rust relay: the front door on port 8000 (BUILD_PLAN_RUST.md)
-│   ├── Cargo.toml
+│   ├── Cargo.toml, rustfmt.toml
 │   └── src/
-│       ├── main.rs               ← router, sessions, single-writer lock, startup load, proxy to the Python relay
-│       ├── ask.rs                ← the ask route, flights, the ask itself
+│       ├── main.rs               ← startup, top to bottom: single-writer lock, startup load, router
+│       ├── app.rs, routes.rs     ← the state every route shares; healthz, warm, sessions
+│       ├── proxy.rs              ← pass-through to the Python relay
+│       ├── ask/                  ← mod (the route, decide), form (the upload), flight, questions, run (run_ask, replay)
+│       ├── llm/                  ← mod (stream_answer, warm), reply (answer scanner), claude (Messages API), fake
 │       ├── auth.rs, config.rs    ← signed tokens (cached row, re-read rule); environment and deadline profiles
 │       ├── store.rs, s3.rs       ← every SQL statement; photo upload signed by hand
-│       ├── llm.rs                ← answer scanner, Claude over the Messages API, the fake model
 │       ├── timing.rs             ← stopwatch with named stages, one per ask (§4.6)
-│       └── bin/burst.rs          ← load generator: burst, retry, dbhop
+│       └── bin/burst/            ← load generator: burst, retry, dbhop
 ├── .claude/launch.json           ← starts both relays from the Claude Code preview: `relay` (8000), `relay-python` (8001)
 └── ios/
     ├── AskRelay.xcodeproj        ← builds the app: every file under AskRelay/ (synchronized folders)
@@ -225,27 +233,26 @@ phoneRealtimeSolutions/
     │   ├── AskRelayApp.swift     ← @main, the root view: route switch, links, the notice banner
     │   ├── PrivacyInfo.xcprivacy
     │   ├── Core/                 ← Foundation only: compiles and is tested on Linux
-    │   │   ├── AppModel.swift + AppModel+SignIn / +Account / +Asks / +History / +Links.swift   ← the one @Observable model
-    │   │   ├── RelayClient.swift, Transport.swift   ← every request; the seams: HTTPTransport, SecretStore, AppEnvironment
-    │   │   ├── Wire.swift, AccountWire.swift        ← the DTOs of §6, the SSE reader, errors
-    │   │   ├── CaptureFlow.swift, AskItem.swift     ← take a photo → confirm → send, as a pure state machine; one card
-    │   │   ├── RelayAddress.swift, SignInSupport.swift, SHA256.swift   ← typed addresses and links; Google and passkey web sign-in, PKCE
-    │   │   └── Notice.swift, AppSettings.swift      ← every sentence the app can show for a failure; settings kept on the phone
+    │   │   ├── Model/            ← AppModel, the one @Observable model, with one extension per subject (first contact, sign-in,
+    │   │   │                       refused token, account, asks, history, links); AppSettings, AskItem; CaptureFlow: take a photo →
+    │   │   │                       confirm → send, as a pure state machine; Notice: every sentence the app can show for a failure
+    │   │   ├── Network/          ← RelayClient (every request), Transport (the seams: HTTPTransport, SecretStore, AppEnvironment),
+    │   │   │                       Wire, AccountWire, WireDate (the DTOs of §6, the SSE reader, errors), RelayAddress
+    │   │   └── SignIn/           ← what the sign-in screen needs; Google and passkey web sign-in, PKCE; SHA256
     │   ├── Platform/             ← Apple frameworks behind the seams
     │   │   ├── LiveEnvironment.swift  ← URLSession transport, Keychain, UserDefaults
     │   │   └── Camera.swift, Keychain.swift, Speaker.swift
-    │   ├── Views/                ← SwiftUI only: no request, no rule
-    │   │   ├── WelcomeView.swift, SignInView.swift, RelaysView.swift
-    │   │   ├── MainTabs.swift, AnswerView.swift, AskCards.swift
-    │   │   ├── HistoryView.swift, SessionDetailView.swift
-    │   │   ├── SettingsView.swift, LLMSettingsView.swift, AccountView.swift
-    │   │   └── Components.swift, FormParts.swift
-    │   └── Relay/                ← Relay mode (iPad): HTTPServer, LLMClient, RelayCore, RelayModeView
+    │   ├── Views/                ← SwiftUI only: no request, no rule. One screen or one reusable piece per file
+    │   │   ├── Answer/, History/, Settings/, SignIn/, MainTabs.swift
+    │   │   └── Shared/           ← Theme.swift (the tokens of §3.6) and the pieces several screens use
+    │   └── Relay/                ← Relay mode (iPad): HTTPServer, RelayCore, TimeLimit, LLMClient, LLMReply, RelayHost, RelayModeView
     ├── AskRelayTests/
-    │   ├── Core/                 ← Swift Testing, run by `swift test` and by Xcode: 278 tests in 27 suites, plus
+    │   ├── Core/                 ← Swift Testing, run by `swift test` and by Xcode: 295 tests in 28 suites, plus
     │   │                           LiveRelayTests.swift: 12 tests, Linux only, skipped unless relays are really up
     │   ├── CameraTests.swift     ← a camera frame becomes an upright photo, cut like the preview, however the phone is held. Xcode only.
-    │   └── RelayModeTests.swift  ← Relay mode: HTTP parser, scanner, profiles, Claude request. Xcode only.
+    │   ├── ThemeTests.swift      ← contrast of every colour of words, light and dark; the share the deadline bar shows. Xcode only.
+    │   ├── RelayModeTests.swift  ← Relay mode: HTTP parser, time limit, scanner, profiles, Claude request. Xcode only.
+    │   └── RelayServerTests.swift ← Relay mode as a phone meets it: the real routes behind the real HTTP server, on a port of the simulator. Xcode only.
     └── Tools/
         ├── uicheck/              ← type-checks Platform/, Views/ and Relay/ on Linux against hand-written stand-ins for Apple's frameworks
         └── live-test.sh          ← starts both relays on a database of their own and runs LiveRelayTests against them
@@ -319,10 +326,10 @@ welcome ──an address typed, or a link opened──▶ signIn ──signed in
 |---|---|---|
 | Welcome | `WelcomeView` | No relay yet: the relay's address and **Continue**, the three steps of the QR code, **Use this device as a relay**. |
 | Sign in | `SignInView` | One relay: **Sign in** or **Create account** (invite code, name, email, password), **Forgot password?**, **Sign in with a passkey** (https only), Sign in with Apple and **Continue with Google** when the relay offers them, the http warning, **Use another relay**. |
-| Answer | `AnswerView`, `AskCards` | The camera, the cards, and one row of four buttons of one size (56 pt): photo library, photo, check mark (send), light. None ever moves; one that has nothing to do now is grey. **Retake** / **Add page** appear above the row with a photo on screen. Upright, the camera is above the cards; on its side, it is to their left. |
+| Answer | `Views/Answer/` (`AnswerView`, `CameraArea`, `AnswerControls`, `AskCard`, `TryAgainSheet`) | The camera, the cards, and one row of four buttons of one size (56 pt): photo library, photo, check mark (send), light. None ever moves; one that has nothing to do now is grey. **Retake** / **Add page** appear above the row with a photo on screen. Upright, the camera is above the cards; on its side, it is to their left. |
 | History | `HistoryView`, `SessionDetailView` | Sessions that have questions, a session's asks with their reviews and photo (first page), search by meaning. |
 | Settings | `SettingsView` | Account, Relay (status, other relays, **Start a new session**, **Open the practice page**), Capture (**Confirm before sending**, photo size, haptics), Answers (the time limit, 5 / 10 / 30 / 60 s: the only place to change it; speak answers), LLM settings, Relay mode, About. |
-| LLM settings | `LLMSettingsView` | Subject, custom instruction, language of the explanations; the provider and the model of each time limit, read only: the Mac chooses them (`PROFILE_*`). |
+| LLM settings | `LLMSettingsView` | Subject, custom instruction, language of the explanations; the provider and the model of each time limit, read only: the Mac chooses them (`PROFILE_*`). With a device in Relay mode the subject is grey: that relay does not use it. |
 | Account | `AccountView` | Name, email, sign-in methods, passkeys (read only: they are added and removed on the relay's page), change the password, **Sign out**, **Sign out everywhere**, **Delete the account**. |
 | Relays | `RelaysView` | Saved relays, add one by address, remove one. |
 
@@ -342,16 +349,30 @@ confirmation off
 ```
 
 * The deadline clock starts at the check mark with the confirmation on, and at the shutter tap with it
-  off. One request at a time: while an answer is on its way, the check mark (or the photo button) waits.
+  off.
+* **The line:** one question at a time waits for its answer. The camera and the check mark are never blocked: a question
+  sent meanwhile stands in line (`AppModel.queue`; its card says "Next in line", "Number 2 in line") and goes out the
+  moment the one before it has its answer, or ends. Its deadline clock starts then. The place belongs to one ask
+  (`AppModel.asking`): the end of an older review frees nothing.
 * **While waiting:** a countdown ring. Past the limit: "Time's up. Still waiting for the answer."
 * **Answer card:** the answer in very large type (the choice letter, or the word to fill in),
-  the time from the tap, and a breakdown line: `Model 2.9 s · everything else 0.3 s · <model>`.
-  A late answer is marked "late".
+  then the time from the tap with the deadline bar (§3.6), and a breakdown line:
+  `Model 2.9 s · everything else 0.3 s · <model>`. A late answer is marked "late", its bar full and red.
+  History shows the same bar above each past photo, red whenever the answer took longer than the limit.
 * **Review card** (arrives after the answer): the question's text, the choices with the correct
-  one marked and the key-error phrase under each wrong one, the short explanation, the confidence
+  one marked in the red margin and the key-error phrase under each wrong one, the short explanation, the confidence
   (below 0.6 shows "Low confidence: check this"), and any `issues` such as "blurry".
+* When the relay could not store the photos (`photos_stored: false`, §6.3), the card keeps its answer and says under it
+  "Photo store failed to respond." with **Try again** (the same request again, beside whatever else runs: the relay replays
+  the ask without the model and stores the photos) and **Quit** (the photos are dropped, the answer stays).
 * A failed ask keeps its key: two automatic retries on a network error (after 400 ms and 1.5 s),
-  then **Try again** on the card. Never a second model call.
+  then **Try again** on the card. It opens a sheet (`TryAgainSheet`) with one optional field for words to the model,
+  **Cancel** and **Send**. The words go out in `note`, on a line of their own behind the note the ask had, or behind "Answer
+  the question(s) in the photo." when it had none; they are trimmed and cut to 500 characters. An empty field asks again as
+  it was. After another failure the field shows the last words, and new ones take their place.
+  Sent, the ask starts afresh, with a new countdown, and stands in line like any other. The relay runs an ask that failed
+  again, with the new note, and replays one it has answered: the words are not used then. A refusal of the model is final:
+  no Try again.
 * A 401 on a call with the token makes the app ask `GET /v1/me` once. Only a 401, 404 or 405 there
   removes the token and shows the sign-in screen; a 502, a 5xx or a network error never signs
   anyone out.
@@ -363,7 +384,8 @@ confirmation off
   session" in Settings, and a new subject, open another.
 
 Deferred, and said so: an app icon, French text in the app, a layout made for the iPad (it uses the
-iPhone's two).
+iPhone's two). On the three tabs the notice lies over the top of the screen until it is closed, so a long one hides part
+of the camera picture: giving it its own space would make answer mode wider than high on a small phone and switch its layout.
 
 ### 3.4 Latency rules on the phone
 
@@ -389,11 +411,15 @@ Choosing "Use this device as a relay" on the Welcome screen or in Settings:
 1. starts an HTTP listener (default port 8010) and advertises `_askrelay._tcp`;
 2. shows a pairing QR code (`askrelay://pair?url=http://<ipad-address>:8010&token=…&name=…&kind=ipad`);
 3. asks for the LLM provider and API key (stored in the iPad's Keychain);
-4. shows a live log of asks with their timings.
+4. shows a live log of asks: status, time limit, time to the answer, model. Never a reason: the provider's or the model's
+   words may repeat the question or the note. The phone's card has it.
 
 | Capability | Mac relay | iPad relay |
 |---|---|---|
-| Answer and review stream, deadlines, profiles, idempotent retries | yes | yes |
+| Answer and review stream, deadlines, profiles, idempotent retries | yes | yes: the time limit is `Relay/TimeLimit.swift` |
+| The `note` of an ask: instruction, language, words of Try again | yes | yes (not with the demo model) |
+| The subject of a session | yes | no: it is ignored |
+| `photos_stored` in `done` | yes | no: it has no photo store and leaves the field out |
 | Providers | Anthropic, OpenAI, OpenRouter, xAI, local agent | Anthropic, OpenAI-compatible (set the URL), fake |
 | Storage | PostgreSQL + pgvector + S3 | local JSON history + photo files |
 | Users | accounts (email, passkeys, Apple, Google) and signed token per user | one token for the device |
@@ -401,6 +427,31 @@ Choosing "Use this device as a relay" on the Welcome screen or in Settings:
 | Runs in the background | yes | no: iPadOS suspends it, so keep the app open |
 
 The prompt and the JSON schema come from `shared/`, which both relays read, so they can't drift.
+
+### 3.6 The look: the exam sheet
+
+The app and the practice page share one look. Two things matter on screen, the answer and whether it came in time;
+everything else is quiet. A question is printed like an exam on French school paper: its text and its choices in the
+system serif, and one thin red margin line on the left, with what the teacher adds in the margin (the mark, the number or
+the kind of the question, on the page also the clock and the verdict). Nothing else uses that line.
+
+| Name | Light | Dark | Used for |
+|---|---|---|---|
+| `paper` | `#F4F6FB` | `#10131C` | the page behind everything (in the app: answer mode only) |
+| `sheet` | `#FFFFFF` | `#1A1F2C` | cards, panels, fields |
+| `ink`, `soft` | `#1A2038`, `#5A6280` | `#E8EBF5`, `#A1A9C2` | text, secondary text |
+| `rule` | `#D5DBEC` | `#30374B` | borders, the empty part of a bar |
+| `pen` | `#2747C7` | `#93A8FF` | what can be tapped, what is selected |
+| `margin` | `#CF3348` | `#FF8291` | the margin line; wrong, late, failed |
+| `right` | `#17784A` | `#55CC90` | correct, in time |
+| `warn` | `#8F5B00` | `#E9B95C` | to be checked |
+
+They live in `ios/AskRelay/Views/Shared/Theme.swift` and at the top of `relay-py/app/web/index.html`, under the same names:
+change both. Every colour of words is at least 4.5:1 on what it stands on, light and dark (`ThemeTests`). Corners: 6 for
+marks, 10 for controls, 16 for sheets. Distances: 4, 8, 12, 16, 24. No shadow, no gradient, no web font. The answer is in the
+rounded heavy system face. Under it the **deadline bar** shows how much of the limit the answer used: `right` in time,
+`margin` and full when late. Forms and lists of the app keep the system's rows: a row of our own colour loses the highlight
+that answers a tap.
 
 ---
 
@@ -417,7 +468,7 @@ asks too. §4.3 and §4.4 describe the ask path of both relays, and say where th
 
 | Item | Choice |
 |---|---|
-| Runtime | Python 3.12+, managed with `uv`. `relay/.python-version` pins 3.12: on 3.15 `uv sync` fails, because `onnxruntime` (under `fastembed`) has no wheel for it yet. Which 3.12 is the user's choice: `uv sync --python <path>`, once. |
+| Runtime | Python 3.12+, managed with `uv`. `relay-py/.python-version` pins 3.12: on 3.15 `uv sync` fails, because `onnxruntime` (under `fastembed`) has no wheel for it yet. Which 3.12 is the user's choice: `uv sync --python <path>`, once. |
 | Web | FastAPI + uvicorn (uvloop, httptools), **one worker** (in-flight asks live in memory), fully async |
 | DB driver | psycopg 3 (async) + `psycopg_pool`, raw SQL, no ORM. `pgvector` adapter. |
 | Object store | `boto3` against RustFS (any S3-compatible server), called through `asyncio.to_thread` |
@@ -476,7 +527,7 @@ PUBLIC_URL=                      # the address phones are sent to: written into 
                                  # Only the Python relay and its commands read it: restart the Python relay after a change.
 
 # --- accounts. Email + password always works; a new account needs an invite code:
-#     (cd relay && uv run python -m app.account invite). No email is ever sent.
+#     (cd relay-py && uv run python -m app.account invite). No email is ever sent.
 #     The app shows a Google or an Apple button only when the line below is filled in (guide, section 9).
 GOOGLE_CLIENT_ID=                # the iOS OAuth client id (<digits>-<letters>.apps.googleusercontent.com). Empty = Google sign-in off.
 APPLE_BUNDLE_ID=                 # the app's bundle id, the audience of Apple identity tokens. Empty = Apple sign-in off.
@@ -499,29 +550,37 @@ derives an address from the request: behind the Rust relay every request comes f
 1. **Auth, no I/O:** split the bearer token into `user_id.signature`, recompute the HMAC with
    `RELAY_SECRET`, compare in constant time. The user row (name, `token_version`, revoked) comes
    from a 30-second in-memory cache.
-2. **Validate in memory:** `deadline_s` is one of 5 / 10 / 30 / 60 (422 otherwise), 1 to
+2. **Validate in memory:** `deadline_s` is one of 5 / 10 / 30 / 60 (422 otherwise, on all three relays: `nan`, `inf`,
+   `1e400`, `10.7` and an empty field too; not sent: the relay's default), 1 to
    `MAX_IMAGES_PER_ASK` files (422), each at most `MAX_IMAGE_BYTES` (413), each starting with the
    JPEG magic bytes `FF D8 FF` (415).
-3. **Join or create the flight:** `INFLIGHT.setdefault(client_id, Flight())`, with no `await`
-   in between. A second request with the same key gets the same flight and replays its events.
+3. **Join or create the flight:** `flights.running(key)`, then `INFLIGHT[key] = Flight(user.id)`, with no `await`
+   in between. A second request with the same key from the same user gets the same flight and replays its events; from
+   another user it gets 409. One that comes before step 4 has told whose key it is waits for that.
 4. **One DB round trip:** the session belongs to this user and is open (404 / 409 otherwise), and
-   no finished ask exists for this key. A finished one is replayed as events with no LLM call.
+   no settled ask exists for this key. A settled one (`answered`, `late`, `refused`) is replayed as events with no LLM
+   call, even after its session has ended. One that `failed`, or that is `pending` with nobody running it, is run again
+   under the same id: its row goes back to `pending` and takes session, deadline, note and the rest from the new request.
+   Another user's key is 409.
    **In the Rust relay steps 3 and 4 are one lookup in memory, with no round trip:** it is the
    only writer of asks and loaded every key and session at startup (D16).
 5. **Start the model stream** with the profile of the deadline (§4.4). **Beside it**, as a
    separate task: insert the `asks` row (`pending`).
 6. **`answer` event** the moment the `answers` array is complete in the stream. If the deadline
    passes first, a `timeout` event is sent, and the answer is marked `late` when it arrives.
-   **Then the photo upload starts.** It is awaited before `done`. Started beside the model call,
-   it competed with the asks arriving in the same burst (§4.6).
+   **Then the photo upload starts.** It is awaited before `done`, for 3000 ms at most, all pages together. The pages
+   stored by then are kept, the status does not change, and `done` says `photos_stored: false`. The same request again
+   stores the missing pages, after the answer and the review of its replay and before its `done`. Started beside the
+   model call, the upload competed with the asks arriving in the same burst (§4.6).
 7. **`review` event** when the stream ends: question text, choices, explanation, key errors.
 8. **Store in one transaction:** `llm_calls` (always, also for errors), `questions`,
-   `asks.status / ttfa_ms / total_ms`. Then the `done` event.
+   `asks.status / ttfa_ms / total_ms`. Then the key is settled (after a failure: free for the next run), and only then
+   the `done` event goes out: a phone may send its next request the instant it reads that.
 9. **Background:** the Python relay embeds the new `question_text` values: at once for an ask it
    answered itself, within `EMBED_EVERY_S` (30 s) for an ask the Rust relay stored.
 
 The call is cancelled at `deadline_s + REVIEW_GRACE_SECONDS`. A phone that disconnects doesn't
-cancel the ask: it finishes and is stored, and a retry replays it.
+cancel the ask: it finishes and is stored, and a retry replays it, or runs it again if it failed.
 
 ```python
 INFLIGHT: dict[UUID, Flight] = {}
@@ -530,10 +589,11 @@ INFLIGHT: dict[UUID, Flight] = {}
 ```
 
 **Concurrency:** every ask is its own asyncio task with its own DB transaction. Users don't
-block each other. The pool holds up to 10 connections. S3 and embedding calls run in threads.
+block each other. The pool holds up to 10 connections. S3 and embedding calls run in threads, the
+photo uploads in 16 of their own: boto3 cannot be interrupted, so a photo store that hangs must not take the shared ones.
 In the Rust relay every ask is a tokio task, and the runtime uses every core.
 
-### 4.4 LLM layer (`llm.py`, `relay-rs/src/llm.rs`)
+### 4.4 LLM layer (`relay-py/app/llm/`, `relay-rs/src/llm/`)
 
 `stream_answer(images, profile, note, subject)` is an async generator. It yields the `answers`
 array once, as soon as it is complete, then one final result (parsed JSON, usage, served model, status).
@@ -625,7 +685,7 @@ Rules for current Claude models (they return 400 otherwise):
 * `LLM_STRUCTURED=prompt` drops `output_config.format` and relies on the prompt. The first request
   with a new schema pays a one-time compile wait, which `LLM_WARM=schema` moves to startup.
 
-**The same backend in Rust** (`relay-rs/src/llm.rs`). There is no official Rust SDK, so the relay
+**The same backend in Rust** (`relay-rs/src/llm/claude.rs`). There is no official Rust SDK, so the relay
 posts to `/v1/messages` itself over `reqwest`: the same body, field for field, plus `x-api-key`,
 `anthropic-version: 2026-10-21` (what SDK 2.10 sends) and the fallback beta header. A test runs
 both relays against a stand-in provider and compares the two requests. The stream is read by a
@@ -650,7 +710,7 @@ In `prompt` mode the relay takes the JSON from the first `{` to the last `}` of 
 code fences or a sentence around it do no harm.
 
 **Backend `fake`:** canned multiple-choice answers after a configurable delay (`FAKE_TTFA_S`,
-`FAKE_REVIEW_S`). A `note` such as `fake:ttfa=0.4,review=0.1` sets the delay for one ask: it is how
+`FAKE_REVIEW_S`). A `note` such as `fake:ttfa=0.4,review=0.1` sets the delay for one ask, and `fake:fail` makes the model fail (the demo model of the iPad relay takes no note): it is how
 a black-box test gets a slow model. Used by tests and for UI work without spending money.
 
 **Warm-up (`POST /v1/warm`):** at most once every 20 s, the relay opens or refreshes the
@@ -696,7 +756,7 @@ Which model answers each tier is your decision: change `PROFILE_*`.
 | iPad relay (simulator): request in → answer event | 66–67 ms, overhead 1 ms |
 
 **Measured on 2026-12-07 under a burst** (fake model, 30 phones each sending a 300 KB photo at the
-same instant, `relay-rs/src/bin/burst.rs`, median of three runs). The span is `asks.pre_model_us`:
+same instant, `relay-rs/src/bin/burst/`, median of three runs). The span is `asks.pre_model_us`:
 request headers in → model call starts. `overhead_ms` starts later, once the upload is parsed,
 and misses that part.
 
@@ -870,9 +930,11 @@ erDiagram
 
 ### 5.3 Schema
 
-The schema is `relay/migrations/001_init.sql`, `002_pre_model.sql` and `003_accounts.sql`. Points worth knowing:
+The schema is `relay-py/migrations/001_init.sql`, `002_pre_model.sql` and `003_accounts.sql`. Points worth knowing:
 
-* `asks.client_id` is unique: it is the idempotency key.
+* `asks.client_id` is unique: it is the idempotency key. A failed ask keeps its row (status, reason) until the next run
+  of its key takes the row over; `llm_calls` keeps one row per attempt.
+* `asks.images` lists the stored pages only: fewer than the ask had photos when the photo store failed.
 * `asks.pre_model_us` (`002_pre_model.sql`): request headers in → model call starts, in
   microseconds. `overhead_ms` starts at the handler, after the upload is parsed.
 * `questions.user_id` and `questions.session_id` are denormalised so search and practice filter
@@ -932,8 +994,9 @@ than a day ago. `--session <uuid>` deletes one session right away.
 **Deleting an account** (`POST /v1/me/delete`, the app's Settings) deletes the user row first, so
 its token and every session, ask, question, attempt, identity, passkey and code go with it, then
 the photos of its sessions, and once more 150 s later: the Rust relay can still accept that
-token for 30 s, and an ask accepted then uploads its photo as late as 90 s after it started.
-`ponytail:` a relay restarted inside those 150 s can leave such photos behind (`accounts.py`).
+token for 30 s, and an ask accepted then uploads its photo as late as 94 s after it started (60 s + 30 s for the
+model, then the limit of the photo store).
+`ponytail:` a relay restarted inside those 150 s can leave such photos behind (`app/routes/accounts/me.py`).
 
 ---
 
@@ -947,7 +1010,7 @@ token for 30 s, and an ask accepted then uploads its photo as late as 90 s after
 | C2 | Relay → Anthropic | HTTPS, Messages API streaming: `reqwest` in the Rust relay, the `anthropic` SDK in the Python relay | `ANTHROPIC_API_KEY` (relay only) | base64 JPEG blocks + text, `output_config` | connect 5 s; cancelled at deadline + grace; one attempt (Rust), SDK `max_retries=1` (Python) | `llm_calls` row, ask `failed`, shown on the card |
 | C3 | Python relay → OpenAI-compatible (OpenAI, OpenRouter, xAI, local agent) | HTTPS or local HTTP, chat completions streaming through the `openai` SDK | `LLM_API_KEY` | `image_url` data URIs, optional `response_format` | same as C2 | same as C2 |
 | C4 | Relay → Postgres | psycopg 3 async pool (Python) and sqlx pool (Rust), up to 10 connections each, `127.0.0.1:5432`. The Rust relay holds one more for its single-writer lock. | password in `DATABASE_URL` | SQL | `statement_timeout = 5s` | 500; an ask in flight still streams its answer and is reported `failed` if it can't be stored |
-| C5 | Relay → S3 (RustFS) | S3 API over HTTP, `127.0.0.1:9000` | access key + secret | JPEG objects | starts once the answer is out, never before the model call | logged; the answer is still delivered, the ask is stored without the photo |
+| C5 | Relay → S3 (RustFS) | S3 API over HTTP, `127.0.0.1:9000` | access key + secret | JPEG objects | starts once the answer is out, never before the model call; 3000 ms for all the photos of an ask, one attempt each | logged; the answer is still delivered, the ask is stored with the pages that made it, and `done` has `photos_stored: false`. The same request again stores the rest. |
 | C6 | Python relay → embedder | in-process fastembed, in a thread | none | question text | background, best effort | embedding stays NULL, the next pass (every `EMBED_EVERY_S`) retries |
 | C7 | Relay screen → Camera app → AskRelay | QR code → a link of the scheme `askrelay` (§6.5, "Links"): `askrelay://pair?…` carries a token; `askrelay://account?…` carries a one-time code, an invite or a reset code | in the link | relay URL, and the token or code | the app asks before it talks to a relay it does not know; a failed first contact is retried once after 2 s and once when the app comes back to the front | a new code from the page (2 minutes each), `app.pair` again, or reopen Relay mode on the iPad |
 | C8 | Browser → relay | HTTP, same API as the app | the token a sign-in returns (email + password, passkey), or the one in the `#t=` fragment of the pairing URL; kept in `localStorage` | JSON | none | the page shows its sign-in card again |
@@ -968,14 +1031,14 @@ The Python relay answers the others, through it, and all of §6.5.
 | `GET /healthz` | both | none | `200 {"ok": true, "name": "…", "kind": "mac"}` | none |
 | `POST /v1/warm` | both | none | `204` | 401 |
 | `POST /v1/sessions` | both | `{"device_label": "iPhone 17", "subject": "culture générale", "locale": "fr-FR"}` | `201 {"session_id", "provider", "deadlines": [5,10,30,60], "default_deadline_s": 10, "profiles": {"10": "claude-opus-5-5@low", …}}` | 401, 422 |
-| `POST /v1/sessions/{id}/asks` | both | multipart: `images` (1–4 JPEG), `deadline_s`, `note` (optional). Headers: `Idempotency-Key: <uuid>`, `X-Client-Prep-Ms` (optional) | `200 text/event-stream` (§6.3) | 401, 404, 409 (session ended), 413, 415, 422 |
+| `POST /v1/sessions/{id}/asks` | both | multipart: `images` (1–4 JPEG), `deadline_s`, `note` (optional: it takes the place of the model's user text "Answer the question(s) in the photo."; empty counts as none). Headers: `Idempotency-Key: <uuid>`, `X-Client-Prep-Ms` (optional) | `200 text/event-stream` (§6.3) | 401, 404, 409 (the session has ended, or the key belongs to another user's ask), 413, 415, 422 |
 | `GET /v1/sessions/{id}` | both | none | `200 {"session": {...}, "asks": [AskResult...]}` | 401, 404 |
 | `GET /v1/sessions` | Mac | none | `200 [session summaries]`, newest first, at most 50, **only sessions with at least one ask**: a session that was opened and never used is not history | 401 |
 | `POST /v1/sessions/{id}/end` | both | none | `200 {"asks", "questions", "inside_deadline", "p50_ttfa_ms", "cost_usd"}` | 401, 404 |
 | `GET /v1/questions` | Mac | none | `200 [Question + created_at]`, newest first (the history tab) | 401 |
 | `GET /v1/search?q=…&k=5` | Mac | none | `200 [{"id", "question_text", "answer", "answer_text", "similarity", "created_at"}]` | 401, 422 |
 | `GET /v1/practice/next?lang=fr\|en\|any&kind=mcq\|blank\|any` | Mac | none | `200 {"question": {"id", "kind", "lang", "question_text", "choices": [{"label", "text"}]}, "stats": {...}}`, or `"question": null` | 401 |
-| `POST /v1/practice/attempts` | Mac | `{"question_id", "given", "elapsed_ms", "deadline_s"}` | `200 {"correct", "answer", "answer_text", "explanation", "key_error", "stats": {...}}` | 401, 404 |
+| `POST /v1/practice/attempts` | Mac | `{"attempt_id"?, "question_id", "given", "elapsed_ms", "deadline_s"}`. `attempt_id` is a UUID made by the page: sent twice, it stores one attempt | `200 {"correct", "answer", "answer_text", "explanation", "key_error", "stats": {...}}` | 401, 404 |
 | `GET /v1/questions/{id}/image` | Mac | none | `200 image/jpeg`: the first page of the ask (`ponytail:` the route has no page parameter) | 401, 404 |
 | `GET /` | Mac | none | the web page: sign-in, account, practice (§7) | none |
 
@@ -989,7 +1052,7 @@ Each event is two lines, `event: <name>` and `data: <one line of JSON>`, then a 
 | `answer` | the model finished the `answers` array | `{"answers": [{"index": 1, "answer": "B", "confidence": 0.93}], "ttfa_ms": 2840, "late": false}` |
 | `timeout` | the deadline passed with no answer yet | `{"deadline_s": 10}` |
 | `review` | the model finished | `{"questions": [Question...], "issues": []}` |
-| `done` | the result is stored (always the last event) | `AskResult` without `questions` |
+| `done` | the result is stored (always the last event) | `AskResult` without `questions`, plus `photos_stored` (bool, Mac relays only): every photo of this request is in the photo store. Not stored in the database, and not in `GET /v1/sessions/{id}` |
 
 ```json
 {
@@ -1026,13 +1089,14 @@ Each event is two lines, `event: <name>` and `data: <one line of JSON>`, then a 
 ```
 
 `status`: `answered` (answer inside the deadline), `late` (answer after it), `refused`, `failed`
-(no answer by deadline + grace, or a provider error; the reason is in `issues`). A replayed ask
-sends the same events again from storage.
+(no answer by deadline + grace, a provider error, or no legible question; the reason is in `issues`). A settled ask
+(`answered`, `late`, `refused`) sends the same events again from storage. A `failed` one is never replayed: the next
+request with its key runs the model again under the same `ask_id`, and needs an open session.
 
 ### 6.4 Smoke test with curl
 
 ```bash
-cd relay && uv run python -m app.pair --name me --print-token   # prints the token only
+cd relay-py && uv run python -m app.pair --name me --print-token   # prints the token only
 export R=http://localhost:8000 T=<token>
 SID=$(curl -s -X POST $R/v1/sessions -H "Authorization: Bearer $T" \
       -H 'Content-Type: application/json' -d '{"device_label":"curl"}' | jq -r .session_id)
@@ -1042,7 +1106,7 @@ curl -N -X POST $R/v1/sessions/$SID/asks -H "Authorization: Bearer $T" \
 
 ### 6.5 Accounts and sign-in (Mac relay)
 
-Nineteen routes, all answered by the Python relay (`relay/app/accounts.py`) and passed on unchanged
+Nineteen routes, all answered by the Python relay (`relay-py/app/routes/accounts/`) and passed on unchanged
 by the Rust front door. The iPad relay has none of them: the app reads a 401, 404 or 405 from
 `GET /v1/auth/config` as "this relay has no accounts, pairing only".
 
@@ -1149,13 +1213,22 @@ without asking the relay, anything that is not shaped like a token, and says wha
 * **Practice:** one past question at a time, shown the way it was asked: a QCM with its choices
   (usually four), or a sentence with a blank to fill in. The countdown uses the same 5 / 10 / 30 /
   60 s choices. Filters: French, English, or both; QCM, blank, or both.
-* **After answering:** right or wrong, the correct answer, and the short explanation. After a
+* **After answering:** right or wrong, the correct answer, and the short explanation. The clock and its bar then show the
+  time used out of the limit, green in time and red when the time ran out (§3.6). After a
   wrong choice, only the key-error phrase for that choice. Running out of time counts as wrong.
+* **When the relay does not answer:** the page sends the answer again by itself, three times (after 0.5, 1 and 2 s, each
+  try limited to 5 s), and says so quietly. Then a toast at the bottom of the practice tab says "Internal errors. Your
+  answer was not sent." with **Try again** (the same answer, time and `attempt_id`: the relay stores it once) and **Quit**
+  (back to Start). A question that cannot be loaded gets the same treatment. A refusal that cannot change (a 4xx other
+  than 408 and 429) goes to the toast at once, a 401 to the sign-in card. Signing out drops the question and its retries.
 * **Which question comes next:** never-practised first, then the ones last answered wrong, then
   the least practised.
-* **Checking a blank:** case, accents, punctuation and surrounding spaces are ignored, and any
-  entry of `accepted` also counts.
-  `ponytail: naive normalised match; upgrade to embedding similarity or an LLM grader if correct answers get rejected.`
+* **Checking a blank:** an answer that holds a number or a letter of any language is compared by its words: case,
+  accents, punctuation and spaces are ignored, but a minus sign counts (`-5` is not `5`) and so do the operators
+  `+ < = > ≠ ≤ ≥ ± √ ∞` (`a+b` is not `a-b`, `C` is not `C++`). Marks that make another letter count too (`か`, `が`).
+  An answer made only of symbols is compared by its symbols, typed or printed (`<=` is `≤`). Any entry of `accepted` also
+  counts. `ponytail: naive normalised match`: what it still confuses is listed in `grade()`, and `tests/test_grading.py` is
+  the table of cases. Upgrade to embedding similarity or an LLM grader if correct answers get rejected.
 * **History and search:** past questions with their answers, and semantic search across them.
 * **Languages:** the page's own text is in French or English (from the browser, with a toggle).
 
@@ -1173,11 +1246,16 @@ without asking the relay, anything that is not shaped like a token, and says wha
   which shares questions for practice only). Whoever can run commands on the Mac owns the relay:
   `app.account` asks for nothing, prints invite and reset codes, and disables accounts.
 * **Tokens:** `<user id>.<HMAC-SHA256(RELAY_SECRET, user id : token_version)>`. Checked in one
-  place per relay (`relay/app/users.py`, `relay-rs/src/auth.rs`), against a user row kept 30 s.
+  place per relay (`relay-py/app/users.py`, `relay-rs/src/auth.rs`), against a user row kept 30 s.
   A new password, a reset, Sign out everywhere, `disable` and `--revoke` move the version (§6.5
   says how fast each relay follows). The bearer token alone never adds or changes a way to sign in:
   a new password, a new passkey and deleting the account ask for the current password. It can
   rename the account, rotate the tokens and remove a passkey.
+* **A key is not a permission.** An `Idempotency-Key` names an ask; the token says who asks. Until 2026-12-13 a request
+  with the key of a *running* ask joined it whoever sent it, and received its answer. Both relays now compare the owner
+  before they join, replay or run (409 otherwise). OAuth2 or JWT would not have closed this: they say who is calling, which
+  the relay already knew, and the missing check would still have been missing. What they could add here is an expiry date on
+  the token, at the price of a refresh flow in the app, the page and three relays. The larger risk left is plain http (below).
 * **Passwords:** 8 to 128 characters, not the email, normalised (NFKC), stored as scrypt
   (N = 2^15, r = 8, p = 3, a salt per hash: about 0.2 s and 32 MiB each, on two threads of their
   own). A sign-in costs one hash whether the account exists or not, and has one answer. Five
@@ -1236,32 +1314,32 @@ without asking the relay, anything that is not shaped like a token, and says wha
 # One-time setup
 cp .env.example .env                                  # set RELAY_SECRET and ANTHROPIC_API_KEY
 docker compose up -d                                  # Postgres + pgvector, RustFS (S3)
-(cd relay && uv sync)
+(cd relay-py && uv sync)
 (cd relay-rs && cargo build --release)
 
 # Run, each in its own terminal. The Python relay first: it applies the migrations.
-(cd relay && uv run uvicorn app.main:app --host 127.0.0.1 --port 8001)
+(cd relay-py && uv run uvicorn app.main:app --host 127.0.0.1 --port 8001)
 HOST=0.0.0.0 caffeinate -i relay-rs/target/release/relay-rs      # the front door, port 8000. caffeinate keeps the Mac awake.
 
 # An account: print an invite code, then Create account on http://localhost:8000 or in the app
-(cd relay && uv run python -m app.account invite)
-(cd relay && uv run python -m app.account reset alice@example.com)   # a forgotten password
-(cd relay && uv run python -m app.account list)                      # also: disable | enable <email or name>
+(cd relay-py && uv run python -m app.account invite)
+(cd relay-py && uv run python -m app.account reset alice@example.com)   # a forgotten password
+(cd relay-py && uv run python -m app.account list)                      # also: disable | enable <email or name>
 
 # Or a user without an account, paired with a token (scan the QR with the iPhone Camera app)
-(cd relay && uv run python -m app.pair --name alice)
+(cd relay-py && uv run python -m app.pair --name alice)
 
 # Tests (fake LLM, test database and bucket). Build relay-rs first: pytest starts both relays.
 (cd relay-rs && cargo test --release)
-(cd relay && uv run pytest -q)
+(cd relay-py && uv run pytest -q)
 (cd ios && swift test)                                # the app's Core. No Xcode needed.
 
 # Retention
-(cd relay && uv run python -m app.purge)
+(cd relay-py && uv run python -m app.purge)
 ```
 
-**Backups:** `docker compose exec db pg_dump -U askrelay askrelay | gzip > backup-$(date +%F).sql.gz`,
-plus the `s3data` volume.
+**Backups:** `bash docs/2026-12-13/supabase/backup.sh`: the database and the photos, each in a file with today's date, into
+`~/askrelay-backups`. A backup that fails never touches an earlier one. How to restore is at the top of the script.
 
 **The way back.** Set `ASKS_VIA=python` in `.env` and restart `relay-rs`: it then passes every
 request to the Python relay, which answers the asks as it did before. Or stop `relay-rs` and run
@@ -1274,19 +1352,20 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 
 | Layer | What | How |
 |---|---|---|
-| Relay API | auth (missing, forged, revoked token); session; ask → `accepted`, `answer`, `review`, `done` with rows in `asks`, `llm_calls`, `questions` and the photo in S3; **retry with the same key → same `ask_id`, one `llm_calls` row**; two identical requests at once → one model call; slow model → `timeout` then a `late` answer; ended session → 409; 5 images → 422; 9 MB → 413; PNG → 415; a user can't read another user's session | `relay/tests/test_api.py`, `LLM_PROVIDER=fake`, database `askrelay_test`, bucket `askrelay-test` |
-| Contract, three runs | the same ten tests through HTTP only, then Postgres and the photo store: auth fails closed; events in order with rows and photo stored; **events reach the client as they happen** (arrival times on the wire); replay; two at once; timeout then late; hard cap; 422 / 413 / 415 / 404 / 409; users cannot see each other | `relay/tests/test_contract.py`: against the Python relay, the Rust relay, and the Rust relay as a proxy in front of Python (`ASKS_VIA=python`), each started as a subprocess |
-| Accounts | every route of §6.5, one thing wrong at a time: bodies (413 / 415 / 422), invite and reset codes (once, expiry, two requests at once), passwords and the lock, Apple and Google ID tokens against a local key set, passkeys with a software authenticator (34 wrong registrations, 27 wrong sign-ins, replay, counters), app codes and PKCE, what moves the token version, deleting an account and the second photo sweep, the command line in its own process, the purge of codes, the logs searched for every secret | `relay/tests/test_accounts.py`, in process, 178 tests |
-| The page in a browser | Chromium driven through 24 steps, each asserting what is on screen: the card, a password typed in the token field, `127.0.0.1`, the invite link, create account, sign in, add a passkey and sign in with it (a virtual authenticator), Connect an iPhone, expiry, the app's sign-in page, sign out everywhere, reset, the practice link, French, dark and 390-pixel layouts | `relay/tests/test_web.py` + `web_flow.js`, against the Python relay and through the Rust one. Skipped without Node and Playwright. `ASKRELAY_WEB_SHOTS=<folder>` keeps screenshots. |
-| Rust relay, process level | a new token works at once and ends the old one, a refused token costs one read a second, an account made through the front door asks at once; no database round trip before the model call; a second relay on the same database refuses to start; `kill -9` mid-ask then retry keeps the `ask_id`; 100,000 stored asks load in under a second. With the Python relay behind it: the web page, history, photos, practice and search through the Rust relay; a question stored by Rust is embedded by Python; with Python down the rest returns 502 and asks still answer; asks for a provider without a Rust client go to Python; a configuration that cannot work is refused | `relay/tests/test_relay_rs.py`; unit tests with `cargo test` |
-| Claude, both relays | a local stand-in for the Messages API. The Rust request equals the SDK's request. Answers before reviews; usage and cost stored; a refusal, a reply cut by `max_tokens`, a reply that is not JSON, an error event after the answers, 429, 400, 529, a dropped connection, a silent provider cut at the hard cap, another model serving the reply; warm-up; logs without content | `relay/tests/test_claude.py`. No real call, nothing billed. |
+| Relay API | auth (missing, forged, revoked token); session; ask → `accepted`, `answer`, `review`, `done` with rows in `asks`, `llm_calls`, `questions` and the photo in S3; **retry with the same key → same `ask_id`, one `llm_calls` row**; two identical requests at once → one model call; slow model → `timeout` then a `late` answer; ended session → 409; 5 images → 422; 9 MB → 413; PNG → 415; a user can't read another user's session | `relay-py/tests/test_api.py`, `LLM_PROVIDER=fake`, database `askrelay_test`, bucket `askrelay-test` |
+| Contract, three runs | the same 26 tests through HTTP only, then Postgres and the photo store: auth fails closed; events in order with rows and photo stored; **events reach the client as they happen** (arrival times on the wire); replay; two at once; a failed ask that runs again under its id; a key that belongs to its user; timeout then late; hard cap; a photo store that hangs (silent, not accepting, after one page) and the retry that stores the rest; time limits that are no limit; 422 / 413 / 415 / 404 / 409; users cannot see each other | `relay-py/tests/test_contract.py`: against the Python relay, the Rust relay, and the Rust relay as a proxy in front of Python (`ASKS_VIA=python`), each started as a subprocess |
+| Accounts | every route of §6.5, one thing wrong at a time: bodies (413 / 415 / 422), invite and reset codes (once, expiry, two requests at once), passwords and the lock, Apple and Google ID tokens against a local key set, passkeys with a software authenticator (34 wrong registrations, 27 wrong sign-ins, replay, counters), app codes and PKCE, what moves the token version, deleting an account and the second photo sweep, the command line in its own process, the purge of codes, the logs searched for every secret | `relay-py/tests/accounts/`, in process, 183 tests |
+| The page in a browser | Chromium driven through 33 steps, each asserting what is on screen: the card, a password typed in the token field, `127.0.0.1`, the invite link, create account, sign in, add a passkey and sign in with it (a virtual authenticator), Connect an iPhone, expiry, the app's sign-in page, sign out everywhere, reset, the practice link, practice while the relay fails (retry, lost reply, toast, Quit, a 401 that comes late), French, dark and 390-pixel layouts | `relay-py/tests/test_web.py` + `web_flow.js`, against the Python relay and through the Rust one. Skipped without Node and Playwright. `ASKRELAY_WEB_SHOTS=<folder>` keeps screenshots. |
+| Rust relay, process level | a new token works at once and ends the old one, a refused token costs one read a second, an account made through the front door asks at once; no database round trip before the model call; a second relay on the same database refuses to start; `kill -9` mid-ask then retry keeps the `ask_id`, also in the second run of a failed ask; a failed ask runs again after a restart and a settled one is replayed; 100,000 stored asks load in under a second. With the Python relay behind it: the web page, history, photos, practice and search through the Rust relay; a question stored by Rust is embedded by Python; with Python down the rest returns 502 and asks still answer; asks for a provider without a Rust client go to Python; a configuration that cannot work is refused | `relay-py/tests/test_relay_rs.py`; unit tests with `cargo test` |
+| Claude, both relays | a local stand-in for the Messages API. The Rust request equals the SDK's request. Answers before reviews; usage and cost stored; a refusal, a reply cut by `max_tokens`, a reply that is not JSON, an error event after the answers, 429, 400, 529, a dropped connection, a silent provider cut at the hard cap, another model serving the reply; warm-up; logs without content | `relay-py/tests/test_claude.py`. No real call, nothing billed. |
 | LLM layer | the answer scanner on partial JSON and on the cases of `shared/scanner_cases.json`, which the Rust unit tests read too; profile parsing; Anthropic request shape (no sampling parameters, schema present, thinking off only for `@off`, no fallbacks for Haiku); refusal → `refused` | the same file, with the SDK client stubbed |
-| Practice and search | next question excludes the answer; grading of QCM and blank (accents, case, `accepted`); stats; search returns the matching question | the same file, `EMBED_MODEL=fake` |
+| Practice and search | next question excludes the answer; grading of QCM and blank (symbols, minus signs, operators, scripts, accents, `accepted`); an attempt sent twice counts once; stats; search returns the matching question | `test_api.py`, `EMBED_MODEL=fake`, and `test_grading.py` |
 | Live smoke | a real model on real photos, per deadline | the curl in §6.4. It costs money: run it deliberately. |
-| App Core | the model through every journey with a scripted transport: first contact and its retries, links, sign-in by every method, the 401 rule, the capture flow, asks and retries, history, account; the DTOs against real answers captured from both relays (`Samples.swift`); every sentence of `Notice` | `swift test` in `ios/` (Swift Testing, `ios/AskRelayTests/Core`): 278 tests in 27 suites, on Linux in `swift:6.2` and `swift:latest` with warnings as errors. Also part of the Xcode test target. Run on a Mac on 2026-12-13. |
+| App Core | the model through every journey with a scripted transport: first contact and its retries, links, sign-in by every method, the 401 rule, the capture flow, asks, the questions in line, retries, the photos a relay could not store, history, account; the DTOs against real answers captured from both relays (`Samples.swift`); every sentence of `Notice` | `swift test` in `ios/` (Swift Testing, `ios/AskRelayTests/Core`): 295 tests in 28 suites, on Linux in `swift:6.2` and `swift:latest` with warnings as errors. Also part of the Xcode test target. Run on a Mac on 2026-12-13. |
 | App Core, live | the real `AppModel` over a real `URLSession` against relays that are running: nine journeys (first contact, account with an invite, answer mode with and without the confirmation, history and search, rename / password / sign out everywhere / reset, the QR code, the passkey sheet's app half, LLM settings, deleting the account) | `ios/Tools/live-test.sh`: 12 tests, twice (through the Rust front door, then the Python relay alone), database `askrelay_live`. Linux Foundation's `URLSession`, not iOS's. |
 | App screens, type-check | every file under `ios/AskRelay` compiled in Swift 6 mode against hand-written stand-ins for SwiftUI, UIKit, AVFoundation, AuthenticationServices… | `sh ios/Tools/uicheck/check.sh`: zero errors and zero warnings on both compilers. **It does not prove that Xcode builds the app:** the stand-ins are a subset copied from documentation; it sees no overload the SDK adds, no availability, no layout, nothing at run time. |
-| Relay mode units | HTTP parser, scanner, profiles, Claude request | `ios/AskRelayTests/RelayModeTests.swift`, 6 tests, Xcode only |
+| Relay mode units | HTTP parser, time limit, scanner, profiles, Claude request, the note in both kinds of request | `ios/AskRelayTests/RelayModeTests.swift`, 10 tests, Xcode only |
+| Relay mode, routes | a time limit that is not offered is 422 and the relay goes on; a failed ask runs again with its key, also after a restart and at the moment it ends; a running one is joined; a model that is cut at the hard limit; the note of each try reaches the model and never the log | `ios/AskRelayTests/RelayServerTests.swift`, 6 tests, Xcode only: the real server on a port of the simulator |
 | Camera frames | a drawn frame, as the sensor delivers it for each of the four ways to hold the phone, comes out upright and cut like the preview; the same while the simulator's screen really turns, a flip included | `ios/AskRelayTests/CameraTests.swift`, 2 tests, Xcode only. Seen to fail with the two landscapes swapped, and when following the layout. **No camera takes part.** |
 | iOS in Xcode | build for the Simulator, the unit tests, then by hand: the link through `simctl openurl`, demo question → answer and review against the Mac relay with the fake model | `xcodebuild` (CLAUDE.md), or `.github/workflows/ios.yml`, started by hand. Run on 2026-12-13 with Xcode 27.2, on simulators of iOS 26.5 and 27.2 (§11). |
 | iOS on a device | camera, real network, the local-network alert, the QR code read by the Camera app, the sign-in sheet, passkeys, airplane mode in the middle of an ask → retry → no duplicate, speech, Relay mode on a real iPad | manual: the guide of 2026-12-10. **Never run.** |
@@ -1309,14 +1388,14 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 | **8. Accounts** | accounts on the Mac relay (email + password, invite and reset codes printed on the Mac, Apple and Google ID tokens, passkeys), `app.account`, the page's sign-in card and Account tab, Connect an iPhone by QR code, a token check that follows a changed token at once on both relays | **Done on 2026-12-10.** Tested in process, through both relays, and in Chromium with a virtual authenticator. **Never run: a real passkey (Touch ID, Face ID, iCloud Keychain), Safari, an https address or Tailscale, a real Apple or Google token.** |
 | **9. App rebuilt** | Core / Platform / Views (§3.3): sign-in, answer mode with a photo button and a confirm-to-send button, history, settings, LLM settings, account | **Built on 2026-12-10, on Linux.** Core: tested there, and live against both relays. Screens: type-checked against stand-ins. **On 2026-12-13, Xcode 27.2:** it builds without a warning, its tests pass, and the Answer tab (reworked that day) was driven in the simulator. **No device run is recorded.** |
 
-**What is verified, and by what (2026-12-10).**
+**What is verified, and by what (2026-12-10, the new look and the new file layout on 2026-12-13).**
 
 | What | Verified by | Not verified |
 |---|---|---|
-| The 19 account routes, the token rules, the command line | `test_accounts.py` (178), `test_relay_rs.py` (4 of its 11), each ordering rule broken once and seen to fail | the real key sets of Apple and Google; the 150 s wait itself (the test shortens it) |
-| The page | `test_web.py` in Chromium, Python and Rust in front | Safari; a real authenticator; the QR code read by a camera |
-| The app's Core | `swift test` (278), `live-test.sh` (12 × 2) | macOS and iOS: the Keychain store, the iOS `URLSession` transport, `ASWebAuthenticationSession` |
-| The app's screens | `uicheck` (39 files); the Xcode build. On 2026-12-13 a scripted run in the simulator against the Python relay (fake model): pair by link, one and two pages, send, answer, the time limit in Settings, a notice, upright and on its side, on iPhone SE, 13 mini and iPad mini, up to the largest text size | **the live camera picture, above all on its side** (the simulator has no camera); VoiceOver; the sign-in, account and relay screens beyond their build; the permission alerts; whether the sign-in sheet keeps the `#…` part of its start address and returns by itself |
+| The 19 account routes, the token rules, the command line | `tests/accounts/` (183), `test_relay_rs.py` (4 of its 15), each ordering rule broken once and seen to fail | the real key sets of Apple and Google; the 150 s wait itself (the test shortens it) |
+| The page | `test_web.py` in Chromium, Python and Rust in front; the quiz also looked at in WebKit on a Mac | Safari itself and an iPhone; VoiceOver; a real authenticator; the QR code read by a camera |
+| The app's Core | `swift test` (295), `live-test.sh` (12 × 2) | macOS and iOS: the Keychain store, the iOS `URLSession` transport, `ASWebAuthenticationSession` |
+| The app's screens | `uicheck` (67 files on 13 December; 70 now, not run since); the Xcode build; `ThemeTests`. The new look: about 180 screenshots, before and after, light, dark, large text, upright and on its side, and the running app against both relays (fake model) on iPhone 17 with iOS 27.2 and iPhone 17 Pro with iOS 26.5; Relay mode on an iPad simulator. On 2026-12-13 a scripted run in the simulator against the Python relay (fake model): pair by link, one and two pages, send, answer, the time limit in Settings, a notice, upright and on its side, on iPhone SE, 13 mini and iPad mini, up to the largest text size | **the live camera picture, above all on its side** (the simulator has no camera); VoiceOver; the sign-in, account and relay screens beyond their build; the permission alerts; whether the sign-in sheet keeps the `#…` part of its start address and returns by itself |
 | Sign in with Apple, Google | the relay's checks, against test keys; the app's Google flow with a scripted transport | any real sign-in; the Google console steps; the Apple capability |
 | The update of an existing database | migration 003 applied to a database of commit `5cce7cb` with a user in it; its token still accepted | the developer's own database |
 | A real model | nothing | still never called, in Python, Rust or Swift |
@@ -1326,7 +1405,34 @@ beside a `relay-rs` on the same database would write asks the Rust relay does no
 OK on 39 files with `swift:6.2`, not run with `swift:latest`. `live-test.sh` was not run: no request,
 no DTO and no rule of Core changed.
 
-**Test suites on 2026-12-10:** `relay/tests` 279 passed, 1 skipped (`test_accounts.py` 183,
+**Every suite on 2026-12-13, after the new file layout, the new look and the comments** (Apple M3, idle): `relay-py/tests`
+279 passed, 1 skipped by design, the two browser tests included; `relay-rs` 17 passed, clippy and `cargo fmt` clean;
+`swift test` 278 in 27 suites; `xcodebuild test` 289 in 30 suites (iOS 27.2; also iOS 26.5 before the comments); `uicheck` OK
+on 67 files with `swift:6.2`; `live-test.sh` 12 of 12 on both rounds, with a port forward added for Docker on a Mac. `burst`,
+30 phones, three passes each in turn: p50 1.8 to 1.9 ms before the new layout and 1.5 to 1.9 ms after, p95 2.5 to 3.5 ms and
+2.2 to 3.4 ms; 200 taps sent twice made 200 model calls. No real model was called and nothing ran on a device.
+
+**Words for the model on Try again, and the comments of the Rust relay, 2026-12-13** (late evening; a busy Mac). Try again opens a
+sheet for words that go to the model in `note` (§3.3); the iPad relay reads `note` too (§3.5). Every `///` of `relay-rs` became
+`/** … */`: `cargo doc` gives the same 173 pages and the code is unchanged. Verified: `relay-py/tests` 453 passed, 1 skipped by
+design, with a check that the typed words are what both relays send to Claude; `relay-rs` 18 passed, clippy and `cargo fmt`
+clean; `swift test` 295 in 28 suites; `xcodebuild test` 316 in 32 suites. A scripted run of the sheet in the simulator against a
+stand-in relay, up to the largest text size on an iPhone SE. Prepared and not switched on: sign-in through an OAuth2 server and
+PostgreSQL on Supabase (`docs/2026-12-13/sign_in_and_supabase.html`). Not run: a real model, a real device, VoiceOver, `uicheck`.
+
+**The seven older bugs, fixed on 2026-12-13** (evening; Apple M3, not idle). What changed: a failed ask is not settled, a key
+belongs to its user, the photo store gets 3000 ms and `done` says `photos_stored` (§4.3, §6.3); questions stand in line on
+the phone, Try again starts afresh, the photo prompt (§3.3); the iPad relay's `TimeLimit` (§3.5); the practice page sends
+again and has a toast, grading reads symbols and minus signs (§7). Verified: `relay-py/tests` 453 passed, 1 skipped by design,
+the two browser tests included; `relay-rs` 18 passed, clippy and `cargo fmt` clean; `swift test` 292 in 28 suites;
+`xcodebuild test` 311 in 32 suites (iPhone 17 simulator, iOS 27.2). The app's Core against both relays, 12 of 12 in both rounds, in
+a copy of `live-test.sh` that runs `swift test` on the Mac instead of in Docker. One scripted run of the Answer tab in the
+simulator against both relays: three questions in line; a photo store that hangs (answer at 1.5 s, `done` at 4.7 s with
+`photos_stored: false`), Try again while it hangs and once it is back, Quit; a failed ask answered under its id on Try again.
+`burst`, 30 phones, old and new in turn, three passes each on a busy Mac: p50 2.1 to 3.5 ms before, 2.3 to 3.3 ms after; 200 taps
+sent twice made 200 model calls. Not run: `uicheck`, Linux, Safari, VoiceOver, a real iPhone or iPad, a real model.
+
+**Test suites on 2026-12-10:** `relay-py/tests` 279 passed, 1 skipped (`test_accounts.py`, now `tests/accounts/`, 183,
 `test_api.py` 22, `test_contract.py` 11 in each of its three runs, one of them skipped by design
 for the Rust relay alone, `test_relay_rs.py` 11, `test_claude.py` 29, `test_web.py` 1 in each of
 its two runs). `test_claude.py :: test_answers_go_out_before_the_reviews_and_usage_is_stored` no
@@ -1336,7 +1442,7 @@ clippy clean. `ios`: `swift test` 278 passed in 27 suites (290 in 28 on Linux, w
 tests are compiled and skipped); `live-test.sh` 12 of 12 on both rounds; `uicheck` OK on 39 files.
 `xcodebuild test`: not run.
 
-**Test suites on 2026-12-07:** `relay/tests` 88 passed (`test_api.py` 22, `test_contract.py` 10 in
+**Test suites on 2026-12-07:** `relay-py/tests` 88 passed (`test_api.py` 22, `test_contract.py` 10 in
 each of its three runs, `test_relay_rs.py` 7, `test_claude.py` 29). `relay-rs` 12 unit tests, clippy
 clean. `ios/AskRelayTests` 10 passed, and no Swift file has changed since 2026-11-19.
 
@@ -1362,7 +1468,7 @@ clean. `ios/AskRelayTests` 10 passed, and no Swift file has changed since 2026-1
 | The Mac sleeps, or the iPad app leaves the foreground | `caffeinate -i` on the Mac; the iPad relay keeps the screen on and says so |
 | Provider outage or refusal | SDK retry in the Python relay (the Rust relay makes one attempt), server-side fallbacks on Claude (not Haiku), a clear `refused` or `failed` card; switch `LLM_PROVIDER` without an app release |
 | An agent backend (Hermes) is slow or wraps JSON in prose | `prompt` mode extracts the JSON; use the 30 s and 60 s deadlines |
-| Duplicate charges on retry | Idempotency-Key + `asks.client_id unique` + in-flight map. In the Rust relay: one writer, enforced by a lock, and every key in memory. |
+| Duplicate charges on retry | Idempotency-Key + `asks.client_id unique` + in-flight map. A retry after a failure is a second attempt on purpose, with its own `llm_calls` row. In the Rust relay: one writer, enforced by a lock, and every key in memory. |
 | A password or token read on the Wi-Fi (plain http) | The app warns on its sign-in screen; the QR code and passkeys keep the password off the network; https through Tailscale (§8) |
 | Three implementations drift apart (Python, Rust, Swift) | Shared prompt and schema files, one contract (§6). One black-box suite runs against the Python and the Rust relay, and a stand-in provider compares their Claude requests. The Swift relay has its own contract tests. |
 | The Rust front door misbehaves | `ASKS_VIA=python`, or the Python relay alone on port 8000 (§9) |

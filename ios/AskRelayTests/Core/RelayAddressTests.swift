@@ -3,9 +3,17 @@
 
 import Foundation
 import Testing
+
 @testable import AskRelay
 
+/// `RelayAddress`: one text in, one base URL or nothing out.
 struct RelayAddressTests {
+    /// The user leaves things out: the scheme follows from the host, the port is guessed for http only, and a path
+    /// or a token is dropped.
+    ///
+    /// - Parameters:
+    ///   - text: `String`, as typed, or pasted.
+    ///   - expected: `String`, the base URL.
     @Test(arguments: [
         // No scheme typed: http on the hosts iOS lets an app reach without TLS, with the relay's port.
         ("my-mac.local", "http://my-mac.local:8000"),
@@ -38,13 +46,19 @@ struct RelayAddressTests {
         #expect(RelayAddress.typed(text)?.absoluteString == expected)
     }
 
+    /// Refused typed and refused in a link: credentials, other schemes, impossible ports, malformed hosts.
+    ///
+    /// - Parameter text: `String`.
     @Test(arguments: [
         "", "   ", "http://", "https:///path", "://my-mac.local",
         "user:password@my-mac.local", "http://user:password@my-mac.local:8000", "http://user@my-mac.local",
         "ftp://my-mac.local", "askrelay://pair?url=http://my-mac.local:8000", "file:///etc/hosts", "javascript://x",
-        "my-mac.local:0", "my-mac.local:65536", "my-mac.local:123456", "my-mac.local:80a", "my-mac.local:", "my-mac.local:-1",
-        "http://my-mac.local:8000:9000", "fe80::1", "[fe80::1", "[fe80::1]8000", "[]", "[zz::1]", "[1234]", "[fe80::1%en0]",
-        "my mac.local", "my-mac..local", ".local", "my-mac.local.", "exa$mple.com", "caf\u{e9}.local", "mac\u{200b}.local",
+        "my-mac.local:0", "my-mac.local:65536", "my-mac.local:123456", "my-mac.local:80a", "my-mac.local:",
+        "my-mac.local:-1",
+        "http://my-mac.local:8000:9000", "fe80::1", "[fe80::1", "[fe80::1]8000", "[]", "[zz::1]", "[1234]",
+        "[fe80::1%en0]",
+        "my mac.local", "my-mac..local", ".local", "my-mac.local.", "exa$mple.com", "caf\u{e9}.local",
+        "mac\u{200b}.local",
         "http:/my-mac.local", "http:my-mac.local", "a\\b",
     ])
     func whatIsNotAnAddressIsRefused(text: String) {
@@ -52,16 +66,23 @@ struct RelayAddressTests {
         #expect(RelayAddress.linked(text) == nil)
     }
 
+    /// DNS's own limits, 63 characters a label and 253 in all, and the underscore some machines have.
     @Test func aNameIsCheckedLabelByLabel() {
         let label = String(repeating: "a", count: 63)
         #expect(RelayAddress.typed(label + ".local") != nil)
         #expect(RelayAddress.typed(label + "a.local") == nil)
-        let long = Array(repeating: label, count: 3).joined(separator: ".") + "." + String(repeating: "b", count: 61)  // 253
+        // 253 characters: the longest name there is.
+        let long = Array(repeating: label, count: 3).joined(separator: ".") + "." + String(repeating: "b", count: 61)
         #expect(long.count == 253 && RelayAddress.typed(long) != nil)
         #expect(RelayAddress.typed(long + "b") == nil)
         #expect(RelayAddress.typed("my_mac-2.local")?.absoluteString == "http://my_mac-2.local:8000")
     }
 
+    /// A relay wrote it, so nothing is guessed: plain http without a port stays on port 80.
+    ///
+    /// - Parameters:
+    ///   - text: `String`, the `url` field of a link.
+    ///   - expected: `String`, the base URL.
     @Test(arguments: [
         ("http://Johns-Mac.local:8000", "http://johns-mac.local:8000"),
         ("http://192.168.1.5:8080", "http://192.168.1.5:8080"),
@@ -75,19 +96,28 @@ struct RelayAddressTests {
         #expect(RelayAddress.linked(text)?.absoluteString == expected)
     }
 
+    /// What is short for a user is incomplete in a link.
     @Test func aLinkedAddressMustSayItsScheme() {
         #expect(RelayAddress.linked("my-mac.local:8000") == nil)
         #expect(RelayAddress.linked("192.168.1.5") == nil)
     }
 
+    /// In lower case, without the port, with the brackets of an IPv6 address; nil for a URL that is no relay's.
     @Test func theHostIsWhatTheUserIsShown() throws {
         #expect(RelayAddress.host(of: try #require(URL(string: "http://my-mac.local:8000"))) == "my-mac.local")
-        #expect(RelayAddress.host(of: try #require(URL(string: "https://MAC.Example.com/practice"))) == "mac.example.com")
+        #expect(
+            RelayAddress.host(of: try #require(URL(string: "https://MAC.Example.com/practice"))) == "mac.example.com")
         #expect(RelayAddress.host(of: try #require(URL(string: "http://[fe80::1]:8000"))) == "[fe80::1]")
         #expect(RelayAddress.host(of: try #require(URL(string: "askrelay://pair"))) == nil)
     }
 
+    /// Case, a default port and an end slash make no second relay; another port, scheme or name does.
     @Test func theSameRelayIsRecognisedHoweverItWasStored() throws {
+        /// Makes a URL.
+        ///
+        /// - Parameter text: `String`.
+        /// - Returns: `URL`.
+        /// - Throws: when the text is none, which fails the test.
         func url(_ text: String) throws -> URL { try #require(URL(string: text)) }
         // A relay paired by the first version of the app was stored as the link spelled it.
         #expect(RelayAddress.same(try url("http://Johns-Mac.local:8000"), try url("http://johns-mac.local:8000")))
@@ -100,45 +130,70 @@ struct RelayAddressTests {
         #expect(!RelayAddress.same(try url("http://relay.example.com"), try url("http://relay.example.com:8000")))
         #expect(RelayAddress.same(try url("ftp://a"), try url("ftp://a")))
         #expect(!RelayAddress.same(try url("ftp://a"), try url("ftp://b")))
+        // Stored with a slash at the end or without: the same page of it.
+        for stored in ["https://mac.tailnet.ts.net/", "https://mac.tailnet.ts.net"] {
+            let page = RelayAddress.page("/healthz", of: try url(stored))
+            #expect(page?.absoluteString == "https://mac.tailnet.ts.net/healthz")
+        }
     }
 }
 
+/// `RelayLink`: every askrelay:// link a relay hands out, whole or not at all.
 struct RelayLinkTests {
     private let token = Samples.token
     private let appCode = "ir3Lzl4b4s-tlMirvq_-Ra6WP-qEoM-ve0f87gmcKl8"
     private let state = "Zm9vYmFyLXN0YXRlLTAxMjM0NTY3ODktYWJjZGVmZ2g"
 
+    /// Reads a text as the app reads a link it was opened with.
+    ///
+    /// - Parameter text: `String`.
+    /// - Returns: `RelayLink?`, nil when a field is missing or malformed.
     private func link(_ text: String) -> RelayLink? {
         URL(string: text).flatMap(RelayLink.init)
     }
 
+    /// Makes the URL an expectation names.
+    ///
+    /// - Parameter text: `String`.
+    /// - Returns: `URL`, `/` for a text that is none: the expectation then fails.
     private func url(_ text: String) -> URL {
         URL(string: text) ?? URL(fileURLWithPath: "/")
     }
 
     // MARK: pair
 
+    /// `app.pair` percent-encodes every field.
     @Test func thePairingLinkOfTheMacRelay() {
-        // app.pair percent-encodes every field.
-        let parsed = link("askrelay://pair?url=http%3A//johns-mac.local%3A8000&token=\(token)&name=John%27s%20Mac%20mini&kind=mac")
-        #expect(parsed == .pair(url: url("http://johns-mac.local:8000"), token: token, name: "John's Mac mini", kind: "mac"))
+        let parsed = link(
+            "askrelay://pair?url=http%3A//johns-mac.local%3A8000&token=\(token)&name=John%27s%20Mac%20mini&kind=mac")
+        #expect(
+            parsed == .pair(url: url("http://johns-mac.local:8000"), token: token, name: "John's Mac mini", kind: "mac")
+        )
         #expect(parsed?.relayURL == url("http://johns-mac.local:8000"))
     }
 
+    /// Made by URLComponents, which leaves ":" and "/" as they are in a query.
     @Test func thePairingLinkOfRelayMode() {
-        // URLComponents leaves ":" and "/" as they are in a query.
         let ipadToken = String(repeating: "0f", count: 32)
-        let parsed = link("askrelay://pair?url=http://192.168.1.5:8080&token=\(ipadToken)&name=iPad%20de%20L%C3%A9a&kind=ipad")
-        #expect(parsed == .pair(url: url("http://192.168.1.5:8080"), token: ipadToken, name: "iPad de Léa", kind: "ipad"))
+        let parsed = link(
+            "askrelay://pair?url=http://192.168.1.5:8080&token=\(ipadToken)&name=iPad%20de%20L%C3%A9a&kind=ipad")
+        #expect(
+            parsed == .pair(url: url("http://192.168.1.5:8080"), token: ipadToken, name: "iPad de Léa", kind: "ipad"))
     }
 
+    /// The two fields that may be missing. The case of the link and the order of its fields do not matter.
     @Test func aPairingLinkWithoutNameOrKindGetsTheHostAndMac() {
-        #expect(link("askrelay://pair?url=https://Mac.Tailnet.ts.net&token=\(token)")
-            == .pair(url: url("https://mac.tailnet.ts.net"), token: token, name: "mac.tailnet.ts.net", kind: "mac"))
-        #expect(link("ASKRELAY://PAIR/?token=\(token)&kind=iphone&url=http://10.0.0.7:8000")
-            == .pair(url: url("http://10.0.0.7:8000"), token: token, name: "10.0.0.7", kind: "iphone"))
+        #expect(
+            link("askrelay://pair?url=https://Mac.Tailnet.ts.net&token=\(token)")
+                == .pair(url: url("https://mac.tailnet.ts.net"), token: token, name: "mac.tailnet.ts.net", kind: "mac"))
+        #expect(
+            link("ASKRELAY://PAIR/?token=\(token)&kind=iphone&url=http://10.0.0.7:8000")
+                == .pair(url: url("http://10.0.0.7:8000"), token: token, name: "10.0.0.7", kind: "iphone"))
     }
 
+    /// One wrong field is enough: a link is never half accepted.
+    ///
+    /// - Parameter text: `String`, the link, with `TOKEN` where a good token goes.
     @Test(arguments: [
         "askrelay://pair",
         "askrelay://pair?token=TOKEN",  // no relay
@@ -166,21 +221,32 @@ struct RelayLinkTests {
 
     // MARK: account
 
+    /// From `app.account invite`, `app.account reset`, and the QR of the web page's "Connect an iPhone".
     @Test func theAccountLinks() {
         let relay = url("http://mac.local:8000")
-        // app.account invite, app.account reset, and the QR of the web page's "Connect an iPhone".
-        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&invite=ABCDE-FGHJK") == .invite(url: relay, code: "ABCDE-FGHJK"))
-        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&reset=QRSTV-WXYZ0&email=Ada%40Example.com")
-            == .reset(url: relay, code: "QRSTV-WXYZ0", email: "ada@example.com"))
-        #expect(link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&code=\(appCode)") == .appCode(url: relay, code: appCode))
-        #expect(link("askrelay://account?code=\(appCode)&url=https://relay.example.com/")?.relayURL == url("https://relay.example.com"))
+        #expect(
+            link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&invite=ABCDE-FGHJK")
+                == .invite(url: relay, code: "ABCDE-FGHJK"))
+        #expect(
+            link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&reset=QRSTV-WXYZ0&email=Ada%40Example.com")
+                == .reset(url: relay, code: "QRSTV-WXYZ0", email: "ada@example.com"))
+        #expect(
+            link("askrelay://account?url=http%3A%2F%2Fmac.local%3A8000&code=\(appCode)")
+                == .appCode(url: relay, code: appCode))
+        #expect(
+            link("askrelay://account?code=\(appCode)&url=https://relay.example.com/")?.relayURL
+                == url("https://relay.example.com"))
     }
 
+    /// A link a relay really sent, not one written for a test.
     @Test func theLinkOfTheAppCodeSampleParses() throws {
         let sample = try Wire.decoder.decode(AppCode.self, from: Data(Samples.appCodeForQR.utf8))
         #expect(link(try #require(sample.link)) == .appCode(url: url("http://my-mac.local:8000"), code: sample.code))
     }
 
+    /// One relay, one task, and all it needs: two tasks in a link are as wrong as none.
+    ///
+    /// - Parameter text: `String`, the link, with `APPCODE` where a good code goes.
     @Test(arguments: [
         "askrelay://account",
         "askrelay://account?url=http://mac.local:8000",  // nothing to do there
@@ -207,12 +273,18 @@ struct RelayLinkTests {
 
     // MARK: auth
 
+    /// Neither form names a relay: both answer the one whose page the sheet showed.
     @Test func theWebSheetComingBack() {
         #expect(link("askrelay://auth?code=\(appCode)&state=\(state)") == .authCode(code: appCode, state: state))
         #expect(link("askrelay://auth?done=1") == .authDone)
-        #expect(link("askrelay://auth?done=1")?.relayURL == nil && link("askrelay://auth?code=\(appCode)&state=\(state)")?.relayURL == nil)
+        #expect(
+            link("askrelay://auth?done=1")?.relayURL == nil
+                && link("askrelay://auth?code=\(appCode)&state=\(state)")?.relayURL == nil)
     }
 
+    /// Above all a code without its `state`, which could come from anywhere.
+    ///
+    /// - Parameter text: `String`, the link, with `APPCODE` and `STATE` where good values go.
     @Test(arguments: [
         "askrelay://auth",
         "askrelay://auth?code=APPCODE",  // no state: it could be anybody's redirect
@@ -226,11 +298,15 @@ struct RelayLinkTests {
         "askrelay://auth?code=APPCODE&state=STATE&state=STATE",
     ])
     func aSheetReplyThatIsNotWholeIsNoLink(text: String) {
-        #expect(link(text.replacingOccurrences(of: "APPCODE", with: appCode).replacingOccurrences(of: "STATE", with: state)) == nil)
+        #expect(
+            link(text.replacingOccurrences(of: "APPCODE", with: appCode).replacingOccurrences(of: "STATE", with: state))
+                == nil)
     }
 }
 
+/// `queryFields` and `formEncoded`: reading and writing `name=value&…`.
 struct QueryTests {
+    /// Only what is between the first `?` and the `#`, and only the first `=` of a pair splits it.
     @Test func fieldsAreSplitAndDecoded() {
         #expect(queryFields(of: "askrelay://auth") == [:])
         #expect(queryFields(of: "askrelay://auth?") == [:])
@@ -239,11 +315,15 @@ struct QueryTests {
         #expect(queryFields(of: "x://y?a=b=c") == ["a": "b=c"])
         #expect(queryFields(of: "x://y?&&a=1&") == ["a": "1"])
         #expect(queryFields(of: "x://y?a=1#b=2") == ["a": "1"])
-        #expect(queryFields(of: "x://y?name=iPad%20de%20L%C3%A9a&n%61me2=%26%3D%23") == ["name": "iPad de Léa", "name2": "&=#"])
+        #expect(
+            queryFields(of: "x://y?name=iPad%20de%20L%C3%A9a&n%61me2=%26%3D%23") == [
+                "name": "iPad de Léa", "name2": "&=#",
+            ])
         #expect(queryFields(of: "x://y?a=1+2") == ["a": "1+2"])  // "+" is a plus: no relay writes a space that way
         #expect(queryFields(of: "x://y?u=http://h:1/p?q=1") == ["u": "http://h:1/p?q=1"])
     }
 
+    /// One bad pair makes the whole query nil: nobody has to guess which value was meant.
     @Test func aQueryThatIsNotCleanIsNoQuery() {
         #expect(queryFields(of: "x://y?a=1&a=2") == nil)
         #expect(queryFields(of: "x://y?a=1&%61=2") == nil)  // the same name, spelled another way
@@ -252,11 +332,13 @@ struct QueryTests {
         #expect(queryFields(of: "x://y?=1") == nil)
     }
 
+    /// Everything else is percent-encoded, "+" too, so `queryFields` reads the same fields back.
     @Test func formEncodingLeavesOnlyUnreservedCharacters() {
         #expect(formEncoded([]) == "")
         #expect(formEncoded([("q", "C++ & café?"), ("k", "5")]) == "q=C%2B%2B%20%26%20caf%C3%A9%3F&k=5")
-        #expect(formEncoded([("a b", "AZaz09-._~"), ("redirect_uri", "com.example:/cb?x=1#y")])
-            == "a%20b=AZaz09-._~&redirect_uri=com.example%3A%2Fcb%3Fx%3D1%23y")
+        #expect(
+            formEncoded([("a b", "AZaz09-._~"), ("redirect_uri", "com.example:/cb?x=1#y")])
+                == "a%20b=AZaz09-._~&redirect_uri=com.example%3A%2Fcb%3Fx%3D1%23y")
         let fields = [("name", "Léa & Tom = 100% + \"x\""), ("empty", ""), ("url", "http://mac.local:8000/#t=1")]
         #expect(queryFields(of: "x://y?" + formEncoded(fields)) == Dictionary(uniqueKeysWithValues: fields))
     }
