@@ -17,6 +17,13 @@ from app import main  # noqa: E402
 def client():
     """The relay, in process: one TestClient on an emptied database, for the whole run.
 
+    The first test that asks for this starts the app, and all later ones of `test_api.py` and of the folder `accounts`
+    get the same one. Opening it runs `lifespan` in `app/main.py`: the migrations, the database pool, the photo bucket,
+    then the background task of `embed_missing`. From then on the app lives on an event loop, the loop that runs all its
+    async code, in a thread of its own beside the tests. A test that needs the pool or another async part of the app
+    reaches that loop through `run` in `in_process.py`. When all tests are done, leaving the `with` lets `lifespan`
+    close the pool again.
+
     Yields:
         TestClient: Open, with the app's lifespan running.
     """

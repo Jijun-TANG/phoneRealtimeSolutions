@@ -80,6 +80,11 @@ def fake_delays(note: str | None) -> tuple[float, float]:
 
     It is how a black-box test, which cannot patch this module, gets a slow model.
 
+    `fake_stream` reads the delays at the start of each ask. A test in the same process can change `FAKE_TTFA_S`
+    instead, for all asks at once; one that talks to a relay over HTTP writes the delay into the `note` of its ask. The
+    app never sends such a note by accident, because `AskNote` begins every note with a sentence of its own. The fake
+    model of the Rust relay reads the note by the same rule, so one test can run against both.
+
     Args:
         note (str | None): The note of the ask. One that does not start with "fake:" changes nothing.
 
@@ -101,6 +106,11 @@ async def fake_stream(
     images: list[bytes], profile: Profile, note: str | None, subject: str | None
 ) -> AsyncIterator[tuple[str, object]]:
     """Answer each photo with the next question of the bank, in turn over all asks.
+
+    `stream_answer` gives this to `run_ask` when `LLM_PROVIDER=fake`. For `run_ask` it is a model like any other: the
+    events, the rows and the photos take their normal way. The questions are picked before the first wait, so asks that
+    arrive together each get their turn in the bank. Both delays are sleeps on the event loop (the one thread on which
+    all requests take turns), so any number of asks can wait side by side, and `watch_deadline` can fire meanwhile.
 
     Args:
         images (list[bytes]): The photos: only their number counts.

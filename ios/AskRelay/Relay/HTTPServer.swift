@@ -29,6 +29,12 @@ enum HTTPParser {
     ///
     /// Without a Content-Length it has no body: a chunked one is not read.
     ///
+    /// After every piece that arrives, `HTTPServer.read` asks this again with everything received so far, on the
+    /// server's queue, a line of work that is apart from the screen. An ask with photos comes in many pieces, so for
+    /// most of them the answer is to read more. The call that finds the request complete also notes the moment, in
+    /// `arrived`, and `TimeLimit` counts the time of an ask from there. Nobody has checked a token yet: anyone on the
+    /// network can send these bytes, and none of them may stop the app.
+    ///
     /// - Parameter buffer: `Data`, what the connection has sent so far.
     /// - Returns: `HTTPRequest?`, nil means "read more".
     /// - Throws: `HTTPParseError.malformed`, also when the head has no end after 64 KB, or `.tooLarge` for a body over
@@ -73,6 +79,12 @@ enum HTTPParser {
 
     /// Splits a multipart/form-data body into its fields and files. A part with a filename is a file.
     ///
+    /// `RelayCore.ask` calls this once the token is accepted and the request has an Idempotency-Key, the id that stays
+    /// the same when a phone sends an ask again. The form was written on the phone by `multipartBody`, and a test in
+    /// `RelayModeTests` checks that what one writes the other reads. Nothing is judged here: `RelayCore.ask` then looks
+    /// at how many photos there are, how large they are, and whether they are JPEGs. In the Rust relay
+    /// `parse_multipart` has this place.
+    ///
     /// - Parameters:
     ///   - body: `Data`.
     ///   - contentType: `String`, the request's header, which names the boundary.
@@ -111,6 +123,10 @@ enum HTTPParser {
 
     /// Reads a quoted value out of a part's header: `images` from `name="images"`.
     ///
+    /// Each part of the form passes through here, and `multipart` leaves out one without a name. The name says what the
+    /// part is: `RelayCore.ask` looks for `deadline_s`, `note` and `images`. The first match in the header counts,
+    /// which fits the order in which `multipartBody` writes them, the name before the file name.
+    ///
     /// - Parameters:
     ///   - key: `String`.
     ///   - header: `String`, all the header lines of the part.
@@ -122,8 +138,52 @@ enum HTTPParser {
     }
 }
 
+/// The way back to whoever asked, as `RelayCore` sees it: a whole reply (`send`), or `startEvents`, events, `finish`.
+///
+/// `HTTPResponder` writes to a phone's connection (Relay mode), `DirectResponder` to the app itself (direct mode).
+protocol Responder: Sendable {
+    /// Sends a whole JSON response and ends it.
+    ///
+    /// - Parameters:
+    ///   - status: `Int`.
+    ///   - json: `Data`, empty for a response without a body.
+    func send(status: Int, json: Data)
+
+    /// Opens an event stream (status 200), which stays open until `finish()`.
+    func startEvents()
+
+    /// Sends one Server-Sent Event, after `startEvents()`.
+    ///
+    /// - Parameters:
+    ///   - name: `String`, accepted, answer, timeout, review or done.
+    ///   - json: `Data`, on one line.
+    func event(_ name: String, _ json: Data)
+
+    /// Ends the event stream.
+    func finish()
+}
+
+extension Responder {
+    /// Sends a refusal in the form the Mac relay gives it, `{"detail": "…"}`, through `send(status:json:)`.
+    ///
+    /// Every refusal of `RelayCore` goes out through here: from `RelayCore.handle` when the token is wrong or the route
+    /// unknown, from `RelayCore.ask` when the key, the form or the session is not in order, and from
+    /// `RelayCore.history` and `RelayCore.end` for a session they do not know. In Relay mode `HTTPServer.read` also
+    /// refuses here what can never become a request. `HTTPResponder.send` then writes the refusal to the phone's
+    /// connection, and in direct mode `DirectResponder.send` hands it to `DirectTransport` as the reply. On the phone
+    /// `RelayClient.refusal` takes the sentence out again, for the card of the question or for the banner. Once
+    /// `startEvents` has run a refusal is no longer possible, and what goes wrong is told by the `done` event.
+    ///
+    /// - Parameters:
+    ///   - status: `Int`.
+    ///   - detail: `String`, the sentence for the user.
+    func send(status: Int, detail: String) {
+        send(status: status, json: (try? JSONEncoder().encode(["detail": detail])) ?? Data())
+    }
+}
+
 /// Writes the response of one connection. Sends are ordered by Network.framework.
-final class HTTPResponder: @unchecked Sendable {
+final class HTTPResponder: Responder, @unchecked Sendable {
     private let connection: NWConnection
     private static let reasons = [
         200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 401: "Unauthorized",
@@ -133,6 +193,10 @@ final class HTTPResponder: @unchecked Sendable {
 
     /// Takes over a connection whose request was read.
     ///
+    /// `HTTPServer.read` makes one when a request is complete, and also when it has to refuse what came in. With a good
+    /// request it goes through the handler to `RelayCore.handle`, and from there to the route that answers. A
+    /// connection carries one request only, so the responder is never used for a second one.
+    ///
     /// - Parameter connection: `NWConnection`.
     init(_ connection: NWConnection) {
         self.connection = connection
@@ -140,10 +204,16 @@ final class HTTPResponder: @unchecked Sendable {
 
     /// Sends a whole JSON response, then closes the connection.
     ///
+    /// In Relay mode `RelayCore.handle` and its short routes answer with this, through the `Responder` protocol: the
+    /// health check, the warm-up, everything about sessions. In direct mode `DirectResponder.send` answers instead. It
+    /// returns at once and the system sends the bytes on its own. Only when they are handed over does the connection
+    /// close. On the phone `RelayClient.send` waits for the whole of it. For an ask that was accepted there is no such
+    /// reply: an event stream takes its place.
+    ///
     /// - Parameters:
     ///   - status: `Int`.
     ///   - json: `Data`, empty for a response without a body.
-    func send(status: Int, json: Data = Data()) {
+    func send(status: Int, json: Data) {
         let head =
             "HTTP/1.1 \(status) \(Self.reasons[status] ?? "OK")\r\nContent-Type: application/json\r\n"
             + "Content-Length: \(json.count)\r\nConnection: close\r\n\r\n"
@@ -152,16 +222,11 @@ final class HTTPResponder: @unchecked Sendable {
             completion: .contentProcessed { [connection] _ in connection.cancel() })
     }
 
-    /// Sends a refusal in the form the Mac relay gives it, `{"detail": "…"}`, then closes the connection.
-    ///
-    /// - Parameters:
-    ///   - status: `Int`.
-    ///   - detail: `String`, the sentence for the user.
-    func send(status: Int, detail: String) {
-        send(status: status, json: (try? JSONEncoder().encode(["detail": detail])) ?? Data())
-    }
-
     /// Opens an event stream (status 200). The connection stays open until `finish()`.
+    ///
+    /// `RelayCore.run` calls this for a new ask before it starts the model call, and `RelayCore.replay` for one that
+    /// was answered before. On the phone the wait in `URLSessionTransport.lines` ends with this head, and every `event`
+    /// that follows arrives as lines of the same reply. The Rust relay opens its stream with `sse` at this point.
     func startEvents() {
         let head =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
@@ -169,6 +234,12 @@ final class HTTPResponder: @unchecked Sendable {
     }
 
     /// Sends one Server-Sent Event.
+    ///
+    /// For one ask this is called from tasks that run side by side: in `RelayCore.run` one reads the model and another
+    /// watches the time limit. Each event goes out as one piece, and the pieces leave in the order of the calls, so two
+    /// events are never mixed. On the phone `SSEParser` puts the lines together again, and `AskItem.apply` takes the
+    /// event in for the card. When the phone has gone away, nobody here is told, and the ask runs to its end all the
+    /// same.
     ///
     /// - Parameters:
     ///   - name: `String`, accepted, answer, timeout, review or done.
@@ -181,6 +252,10 @@ final class HTTPResponder: @unchecked Sendable {
     }
 
     /// Ends the event stream and closes the connection.
+    ///
+    /// Right after the `done` event `RelayCore.finish` comes here, for a live ask and for a replay. The phone sees the
+    /// reply end, and since `RelayClient.ask` has read `done` before, it takes this as a good end and not as a lost
+    /// connection. After a live ask `RelayCore.ask` goes on alone: it saves the ask and writes a line for the log.
     func finish() {
         connection.send(
             content: nil, contentContext: .finalMessage, isComplete: true,
@@ -198,6 +273,11 @@ final class HTTPServer: @unchecked Sendable {
     private let handler: Handler
 
     /// Prepares the listener. `start(onState:)` opens it.
+    ///
+    /// `RelayHost.start` makes the server when Relay mode comes on screen, with the name of the device and a handler
+    /// that passes each request on to `RelayCore.handle`. No phone can come in before `start` is called. The app does
+    /// not look for the name that is announced: a phone has the address from the QR code. `RelayServerTests` makes
+    /// servers of the same kind on a free port, also to play the model provider.
     ///
     /// - Parameters:
     ///   - port: `UInt16`.
@@ -217,6 +297,11 @@ final class HTTPServer: @unchecked Sendable {
 
     /// Opens the listener. Connections are read on the server's queue.
     ///
+    /// `RelayHost.start` calls this right after it has made the server, and learns through `onState` whether the port
+    /// is open. It returns at once. From then on the system calls in on the server's queue, one call after the other
+    /// and never on the main actor, where the screen is drawn. Every phone that connects is handed to `read`. A new
+    /// state has to hop to the main actor before the screen can show it, and `RelayHost` does that.
+    ///
     /// - Parameter onState: `@escaping @Sendable (NWListener.State) -> Void`, called on that queue at each change.
     func start(onState: @escaping @Sendable (NWListener.State) -> Void) {
         listener.stateUpdateHandler = onState
@@ -229,6 +314,10 @@ final class HTTPServer: @unchecked Sendable {
     }
 
     /// Takes no new connection. The asks already running still end normally.
+    ///
+    /// The button that ends Relay mode leads here, through `RelayHost.stop`. Each ask under way has a task of its own,
+    /// which keeps the server and `RelayCore` alive until it has ended. When the app only leaves the screen nobody
+    /// calls this: iPadOS suspends the whole app, with the listener and the running asks in it.
     func stop() {
         listener.cancel()
     }
@@ -237,6 +326,12 @@ final class HTTPServer: @unchecked Sendable {
     ///
     /// What can never become a request is refused here, with 413 or 400. A connection that ends too early is closed
     /// without a reply.
+    ///
+    /// `start` hands every new connection to this, which then calls itself for each further piece. It never waits: the
+    /// system calls back on the server's queue when the next piece is there, so a slow phone does not hold up the
+    /// others. The complete request goes to the handler in a new task, away from that queue, and so to
+    /// `RelayCore.handle`. The Mac relays have no counterpart of their own, because their web frameworks read the
+    /// requests.
     ///
     /// - Parameters:
     ///   - connection: `NWConnection`.

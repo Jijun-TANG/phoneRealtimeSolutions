@@ -1,5 +1,5 @@
 //  WelcomeView.swift — first launch, no relay yet: type the relay's address, or pair with its QR
-//  code, or make this device a relay.
+//  code, or do without a relay, or make this device one.
 
 import SwiftUI
 
@@ -17,6 +17,7 @@ struct WelcomeView: View {
                 Section {
                     TroubleConnecting(address: address)
                 }
+                directSection
                 RelayModeSection(model: model)
             }
             .navigationTitle("AskRelay")
@@ -25,6 +26,8 @@ struct WelcomeView: View {
     }
 
     /// What the app does, on the page itself: there is nothing to fill in or tap.
+    ///
+    /// `body` puts it on top, above the two ways to connect in `addressSection` and `qrSection`.
     private var introSection: some View {
         Section {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
@@ -40,6 +43,10 @@ struct WelcomeView: View {
     }
 
     /// The first way in: the relay's address, typed.
+    ///
+    /// `RelayAddressForm` brings the field and the Continue button, which calls `AppModel.connect`. The text is kept by
+    /// this screen, because `TroubleConnecting` further down tests the same address. When a relay has answered,
+    /// `AppModel.route` changes and the sign-in screen takes the place of this one.
     private var addressSection: some View {
         Section {
             RelayAddressForm(model: model, address: $address)
@@ -54,6 +61,10 @@ struct WelcomeView: View {
     }
 
     /// The other way in, with nothing to type. Words only: iOS's Camera app reads the code, not this one.
+    ///
+    /// On the Mac `showQr` on the relay's page makes such a code. The Camera app opens the link in it with AskRelay,
+    /// `RootView` hands the link to `AppModel.handle`, and after the user's yes the phone is signed in without a word
+    /// typed.
     private var qrSection: some View {
         Section {
             Text("1. On the Mac open http://localhost:8000 and sign in.")
@@ -68,6 +79,17 @@ struct WelcomeView: View {
                 )
                 Text(Self.localNetworkSentence)
             }
+        }
+    }
+
+    /// The way in without a relay: `answerDirectly` opens the camera, and `DirectModeSection` in Settings has the rest.
+    private var directSection: some View {
+        Section {
+            Button("Ask the model without a relay") { model.answerDirectly(true) }
+        } footer: {
+            Text(
+                "Direct mode: your questions go from this device straight to the model, with your own API key. Enter the key in Settings, under Direct mode, before your first question."
+            )
         }
     }
 

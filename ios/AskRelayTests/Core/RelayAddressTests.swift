@@ -11,6 +11,10 @@ struct RelayAddressTests {
     /// The user leaves things out: the scheme follows from the host, the port is guessed for http only, and a path
     /// or a token is dropped.
     ///
+    /// It runs once for each line of the table. `AppModel.connect` gives the typed text to `RelayAddress.typed` before
+    /// it sends anything, and every later request to that relay is built on the result. `TroubleConnecting` uses the
+    /// same call for its link "Test in Safari", so both always mean the same address.
+    ///
     /// - Parameters:
     ///   - text: `String`, as typed, or pasted.
     ///   - expected: `String`, the base URL.
@@ -48,6 +52,10 @@ struct RelayAddressTests {
 
     /// Refused typed and refused in a link: credentials, other schemes, impossible ports, malformed hosts.
     ///
+    /// Each text is tried on both ways in: `typed` for what a person writes, `linked` for the `url` field of a link.
+    /// Both begin in the private `parse`, and that is where these texts fail. In the app the first way ends in the
+    /// notice `invalidAddress`, and on the second the whole link counts as none.
+    ///
     /// - Parameter text: `String`.
     @Test(arguments: [
         "", "   ", "http://", "https:///path", "://my-mac.local",
@@ -67,6 +75,10 @@ struct RelayAddressTests {
     }
 
     /// DNS's own limits, 63 characters a label and 253 in all, and the underscore some machines have.
+    ///
+    /// `RelayAddress.typed` hands the name to `parse`, which cuts it at its dots and looks at each label. For both
+    /// limits the test takes the longest name that is allowed and then adds one letter, so a limit that is wrong by one
+    /// is found. No name is looked up here: that is left to the system when the first request goes out.
     @Test func aNameIsCheckedLabelByLabel() {
         let label = String(repeating: "a", count: 63)
         #expect(RelayAddress.typed(label + ".local") != nil)
@@ -79,6 +91,11 @@ struct RelayAddressTests {
     }
 
     /// A relay wrote it, so nothing is guessed: plain http without a port stays on port 80.
+    ///
+    /// `RelayLink.init` calls `RelayAddress.linked` for the `url` field of every pairing and account link, after
+    /// `queryFields` has decoded it. On the Mac that field comes from `PUBLIC_URL`, and an iPad in Relay mode writes
+    /// its own address into it. Only the spelling is tidied: small letters, no port that the scheme already implies,
+    /// and nothing behind the address.
     ///
     /// - Parameters:
     ///   - text: `String`, the `url` field of a link.
@@ -97,12 +114,20 @@ struct RelayAddressTests {
     }
 
     /// What is short for a user is incomplete in a link.
+    ///
+    /// `RelayAddress.typed` would take both texts and put `http://` in front. `linked` gives nil, and `RelayLink.init`
+    /// then refuses the whole link, so `AppModel.handle` never gets as far as asking the user about it.
     @Test func aLinkedAddressMustSayItsScheme() {
         #expect(RelayAddress.linked("my-mac.local:8000") == nil)
         #expect(RelayAddress.linked("192.168.1.5") == nil)
     }
 
     /// In lower case, without the port, with the brackets of an IPv6 address; nil for a URL that is no relay's.
+    ///
+    /// The host is what a person sees of an address: in the question before a link to an unknown relay is opened, in
+    /// the sentences about a relay that was not reached, and as the name of a relay that has sent none.
+    /// `AppModel.handle`, `Notice` and `SignInState.host` show the whole address instead when `RelayAddress.host` gives
+    /// nil.
     @Test func theHostIsWhatTheUserIsShown() throws {
         #expect(RelayAddress.host(of: try #require(URL(string: "http://my-mac.local:8000"))) == "my-mac.local")
         #expect(
@@ -112,8 +137,16 @@ struct RelayAddressTests {
     }
 
     /// Case, a default port and an end slash make no second relay; another port, scheme or name does.
+    ///
+    /// `AppModel.relay` asks `RelayAddress.same` when an address comes in, typed or in a link, to find the relay this
+    /// phone already knows. With a wrong no the relay would be in the list twice, and with a wrong yes two relays would
+    /// be taken for one. The last part is about `RelayAddress.page`, which must build the same address from a stored
+    /// one with and without a slash at its end.
     @Test func theSameRelayIsRecognisedHoweverItWasStored() throws {
         /// Makes a URL.
+        ///
+        /// Every comparison of the test makes its two addresses with it. A text that is no URL ends the test at once,
+        /// so a typing mistake here cannot pass for two relays that differ.
         ///
         /// - Parameter text: `String`.
         /// - Returns: `URL`.
@@ -146,6 +179,9 @@ struct RelayLinkTests {
 
     /// Reads a text as the app reads a link it was opened with.
     ///
+    /// All tests of this suite go through it. In the app the same `RelayLink.init` is called by `AppModel.handle`, with
+    /// the URL iOS has opened the app with, and by `PageSignIn.reply`, with the address the web sheet came back to.
+    ///
     /// - Parameter text: `String`.
     /// - Returns: `RelayLink?`, nil when a field is missing or malformed.
     private func link(_ text: String) -> RelayLink? {
@@ -153,6 +189,10 @@ struct RelayLinkTests {
     }
 
     /// Makes the URL an expectation names.
+    ///
+    /// The tests put it on the right side of a comparison, for the address that must come out of a link. It does not
+    /// throw, so it can stand in the middle of an expression; `RelayAddressTests` has one that does. It tidies nothing:
+    /// what is written in the test is what `RelayAddress.linked` has to give.
     ///
     /// - Parameter text: `String`.
     /// - Returns: `URL`, `/` for a text that is none: the expectation then fails.
@@ -163,6 +203,11 @@ struct RelayLinkTests {
     // MARK: pair
 
     /// `app.pair` percent-encodes every field.
+    ///
+    /// On the Mac `app.pair` prints such a link, as text and as a QR code for the Camera app of the phone.
+    /// `RelayLink.init` takes the fields apart with `queryFields`, reads the address with `RelayAddress.linked` and
+    /// checks the name with `SignInRules.name`. After that `AppModel.handle` looks for the relay by `relayURL`. When
+    /// the phone does not know it, the user is asked first; then the relay is saved with this name and this token.
     @Test func thePairingLinkOfTheMacRelay() {
         let parsed = link(
             "askrelay://pair?url=http%3A//johns-mac.local%3A8000&token=\(token)&name=John%27s%20Mac%20mini&kind=mac")
@@ -173,6 +218,10 @@ struct RelayLinkTests {
     }
 
     /// Made by URLComponents, which leaves ":" and "/" as they are in a query.
+    ///
+    /// On the iPad `RelayHost.pairingLink` builds it, and `RelayModeView` shows it as a QR code. Its token is the one
+    /// `RelayHost` has made on its first use: 64 hexadecimal digits, without the dot that a token of the Mac relay has.
+    /// The accent in the name shows that what one device has encoded comes out right on the other.
     @Test func thePairingLinkOfRelayMode() {
         let ipadToken = String(repeating: "0f", count: 32)
         let parsed = link(
@@ -182,6 +231,10 @@ struct RelayLinkTests {
     }
 
     /// The two fields that may be missing. The case of the link and the order of its fields do not matter.
+    ///
+    /// `RelayLink.init` fills the two in by itself: the host of the address becomes the name, and the kind is "mac".
+    /// The kind matters later, because `AppModel.practicePageURL` only gives a page for a Mac and `sendLabel` names the
+    /// device. The second link is written in capitals and in another order on purpose.
     @Test func aPairingLinkWithoutNameOrKindGetsTheHostAndMac() {
         #expect(
             link("askrelay://pair?url=https://Mac.Tailnet.ts.net&token=\(token)")
@@ -192,6 +245,10 @@ struct RelayLinkTests {
     }
 
     /// One wrong field is enough: a link is never half accepted.
+    ///
+    /// It runs once for each link of the list, after `TOKEN` has been replaced by a token that is good. In the app
+    /// `AppModel.handle` shows the notice `invalidLink` for such a link, and neither a question nor a request follows.
+    /// Anybody can make a link and print it as a QR code, so nothing in it is taken on trust.
     ///
     /// - Parameter text: `String`, the link, with `TOKEN` where a good token goes.
     @Test(arguments: [
@@ -222,6 +279,11 @@ struct RelayLinkTests {
     // MARK: account
 
     /// From `app.account invite`, `app.account reset`, and the QR of the web page's "Connect an iPhone".
+    ///
+    /// In the app each of the three goes its own way through `AppModel.open`: the invite leads to the form for a new
+    /// account, the reset to the form for a new password, and the code is exchanged for a token at once. The email
+    /// comes out in small letters, the form in which the relay keeps it. The last link has its fields in another order
+    /// and a slash at the end of the address.
     @Test func theAccountLinks() {
         let relay = url("http://mac.local:8000")
         #expect(
@@ -239,12 +301,21 @@ struct RelayLinkTests {
     }
 
     /// A link a relay really sent, not one written for a test.
+    ///
+    /// `Samples.appCodeForQR` is a reply of `POST /v1/me/app-code` as the Python relay has sent it. `Wire.decoder`
+    /// reads it into an `AppCode`, and its `link` goes through `RelayLink.init`. The code in the link must be the one
+    /// that stands beside it in the reply. So both ends are tied together: what `app_code` writes on the relay is what
+    /// the iPhone can read.
     @Test func theLinkOfTheAppCodeSampleParses() throws {
         let sample = try Wire.decoder.decode(AppCode.self, from: Data(Samples.appCodeForQR.utf8))
         #expect(link(try #require(sample.link)) == .appCode(url: url("http://my-mac.local:8000"), code: sample.code))
     }
 
     /// One relay, one task, and all it needs: two tasks in a link are as wrong as none.
+    ///
+    /// It runs once for each link of the list, after `APPCODE` has been replaced by a code that is good.
+    /// `RelayLink.init` checks the length and the letters of every code before anything is shown or sent. What it
+    /// refuses never reaches `AppModel.open`: the user reads that the link is not valid, and that is all.
     ///
     /// - Parameter text: `String`, the link, with `APPCODE` where a good code goes.
     @Test(arguments: [
@@ -274,6 +345,10 @@ struct RelayLinkTests {
     // MARK: auth
 
     /// Neither form names a relay: both answer the one whose page the sheet showed.
+    ///
+    /// After a sign-in on the relay's page the web sheet closes with the first of these addresses. `PageSignIn.reply`
+    /// reads it and compares its `state` with the one of the attempt that opened the sheet. `relayURL` must be nil for
+    /// both, because `AppModel.handle` stops there: such a link does nothing when it is opened from anywhere else.
     @Test func theWebSheetComingBack() {
         #expect(link("askrelay://auth?code=\(appCode)&state=\(state)") == .authCode(code: appCode, state: state))
         #expect(link("askrelay://auth?done=1") == .authDone)
@@ -283,6 +358,11 @@ struct RelayLinkTests {
     }
 
     /// Above all a code without its `state`, which could come from anywhere.
+    ///
+    /// It runs once for each address of the list, after `APPCODE` and `STATE` have been replaced by good values.
+    /// `PageSignIn.reply` answers `invalid` to all of them, and `signInOnPage` then ends with an error and sends no
+    /// code to the relay. The app has made the `state` up for this one attempt, so it is the proof that the answer
+    /// belongs to it.
     ///
     /// - Parameter text: `String`, the link, with `APPCODE` and `STATE` where good values go.
     @Test(arguments: [
@@ -307,6 +387,10 @@ struct RelayLinkTests {
 /// `queryFields` and `formEncoded`: reading and writing `name=value&…`.
 struct QueryTests {
     /// Only what is between the first `?` and the `#`, and only the first `=` of a pair splits it.
+    ///
+    /// `queryFields` takes a text and gives a dictionary, and touches nothing else. `RelayLink.init` reads every link
+    /// with it, and `GoogleSignIn.reply` the address where Google's page has ended. The cases go from no query at all
+    /// to an address inside a field, which is what every pairing link carries.
     @Test func fieldsAreSplitAndDecoded() {
         #expect(queryFields(of: "askrelay://auth") == [:])
         #expect(queryFields(of: "askrelay://auth?") == [:])
@@ -324,6 +408,10 @@ struct QueryTests {
     }
 
     /// One bad pair makes the whole query nil: nobody has to guess which value was meant.
+    ///
+    /// `RelayLink.init` and `GoogleSignIn.reply` both give up when `queryFields` gives nil, so one bad pair spoils the
+    /// whole answer. The second line hides the repeated name behind percent-encoding and shows that names are compared
+    /// after they have been decoded.
     @Test func aQueryThatIsNotCleanIsNoQuery() {
         #expect(queryFields(of: "x://y?a=1&a=2") == nil)
         #expect(queryFields(of: "x://y?a=1&%61=2") == nil)  // the same name, spelled another way
@@ -333,6 +421,10 @@ struct QueryTests {
     }
 
     /// Everything else is percent-encoded, "+" too, so `queryFields` reads the same fields back.
+    ///
+    /// `formEncoded` writes the query of `RelayClient.search`, the two requests of a sign-in with Google, and the
+    /// address of the relay's own sign-in page. First the results are compared with texts written by hand. Then
+    /// difficult values go through `formEncoded` and `queryFields` one after the other and must come back unchanged.
     @Test func formEncodingLeavesOnlyUnreservedCharacters() {
         #expect(formEncoded([]) == "")
         #expect(formEncoded([("q", "C++ & café?"), ("k", "5")]) == "q=C%2B%2B%20%26%20caf%C3%A9%3F&k=5")

@@ -7,6 +7,11 @@ use serde_json::Value;
  *
  * The same cases as scan_answers() in the Python relay: shared/scanner_cases.json.
  *
+ * `Reply.feed` calls it after each new piece of text, until it has given the answers once. They then travel through
+ * `stream` to `run_ask`, which sends them to the phone while the model is still writing the reviews. That is why the
+ * answer comes quickly: the prompt makes the model write `answers` first, and this finds the end of them. It keeps
+ * nothing between two calls, so the scans of several asks cannot disturb each other.
+ *
  * Args:
  * - `buf` (`&str`): all the text received so far.
  *
@@ -48,6 +53,10 @@ pub(super) fn scan_answers(buf: &str) -> Option<Vec<Value>> {
 /**
  * Reads the model's JSON reply once it is whole. Code fences or prose around the object are tolerated.
  *
+ * `Reply.finish` calls it once for a reply, and only when the model has stopped in the normal way: after a refusal or a
+ * cut the text is not looked at. The object becomes the `data` of the `Final`, and `build_questions` makes the review
+ * from it. When there is none, the reason given here stands in `llm_calls`, together with the beginning of the reply.
+ *
  * Args:
  * - `text` (`&str`): the whole reply.
  *
@@ -74,6 +83,11 @@ mod tests {
      * Whatever the cut, the scanner gives nothing or the whole array.
      *
      * The same file as `test_scanner_cases_shared_with_the_rust_relay` in relay-py/tests/test_api.py.
+     *
+     * The test finds the file through `root` and takes one case after the other. `scan_answers` first gets the whole
+     * text, then every shorter beginning of it, as if the stream had just come that far. That is how `Reply.feed` uses
+     * it, where nobody knows at which letter the next piece ends. The Python test makes the same checks on the same
+     * cases, so the two scanners cannot drift apart unnoticed.
      */
     #[test]
     fn scanner_agrees_with_the_python_relay_on_the_shared_cases() {
@@ -93,7 +107,14 @@ mod tests {
         }
     }
 
-    /** Text around the object does no harm; a reply without one, or cut inside it, is an error. */
+    /**
+     * Text around the object does no harm; a reply without one, or cut inside it, is an error.
+     *
+     * `parse_reply` gets short texts from the test, and neither a model nor a stream is involved. A reply may look like
+     * the good ones when the schema is only described in the prompt (`LLM_STRUCTURED=prompt`) and nothing forces the
+     * model to keep to it. The bad ones must come back as an error, because `Reply.finish` then ends the call as failed
+     * instead of showing an empty review.
+     */
     #[test]
     fn reply_is_parsed_through_fences_and_prose() {
         assert_eq!(parse_reply("```json\n{\"answers\": []}\n```").unwrap(), json!({"answers": []}));

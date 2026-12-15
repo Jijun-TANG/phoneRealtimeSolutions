@@ -34,6 +34,10 @@ REVIEWS = (
 def _started(model: str) -> dict:
     """The event that opens a reply.
 
+    `stream_for` puts this at the head of every reply it plans. Both relays read two things from it: the model that
+    serves the ask and the number of tokens that went in. The case `stub:fallback` names another model here, as the API
+    does when a second model takes over from the first.
+
     Args:
         model (str): The model that serves it.
 
@@ -62,6 +66,10 @@ HOLD_S = 8.0  # and no longer: a relay that keeps the answer back gets its revie
 def _text(index: int, *pieces) -> list:
     """One block of text, cut into pieces.
 
+    `stream_for` puts this after the opening event, and what ends the reply follows it. `do_POST` later sends the events
+    one by one and obeys the pauses, so the place of a cut decides what a relay has at each moment. The answers of the
+    good reply come in several pieces: a relay that looked at one piece alone would never see them whole.
+
     Args:
         index (int): Its place among the blocks of the reply.
         *pieces (str | float | object): The text. A float between the pieces is a pause in seconds,
@@ -83,6 +91,11 @@ def _text(index: int, *pieces) -> list:
 def _stopped(reason: str, details: dict | None = None) -> list:
     """The two events that end a reply.
 
+    `stream_for` ends a reply with this, unless the case is one that breaks off. Both relays look at the reason before
+    they parse the text: `refusal` makes the ask refused, `max_tokens` makes it failed, and with `end_turn` the whole
+    text is read. The number of output tokens is in here too, and the tests check the cost that a relay computes from
+    it.
+
     Args:
         reason (str): The stop_reason.
         details (dict | None): The stop_details the API adds to a refusal.
@@ -96,6 +109,10 @@ def _stopped(reason: str, details: dict | None = None) -> list:
 
 def stream_for(note: str, model: str) -> list:
     """The events of one reply. The ask's note picks the case.
+
+    `Provider.do_POST` calls this for every request that gets a stream. The note is how a test steers the stand-in: it
+    goes into the ask, the relay puts it into its request as the last text, and the case it names comes back as a reply.
+    Nothing is sent here. The list is a plan, and `do_POST` carries it out event by event, the pauses included.
 
     Args:
         note (str): What the ask said: "stub:refusal", "stub:silent"… Any other note gets a good reply.
@@ -166,6 +183,10 @@ class Provider(BaseHTTPRequestHandler):
     def log_message(self, *_):
         """Print nothing: by default every request gets a line on stderr.
 
+        The server's base class calls this by itself each time `send_response` writes a status line. The output of the
+        tests would otherwise be full of the stand-in's requests. What the tests want to know about them is in `seen`,
+        which `_record` fills.
+
         Args:
             *_ (object): The line's format and values.
         """
@@ -173,6 +194,10 @@ class Provider(BaseHTTPRequestHandler):
 
     def _record(self, body=None) -> str:
         """Keep one request for the tests to read.
+
+        `do_GET` and `do_POST` call this before they answer. So once a relay has its reply, the request is in `seen`,
+        where `sent` looks for it. Each connection has a thread and an instance of its own, and all of them add to the
+        one list.
 
         Args:
             body (dict | None): Its JSON. None for a GET.
@@ -195,6 +220,10 @@ class Provider(BaseHTTPRequestHandler):
     def _json(self, status: int, payload: dict) -> None:
         """Send a reply that is not a stream.
 
+        `do_GET` answers with this, and so does `do_POST` when the case is an HTTP error instead of a stream. The length
+        in the header tells the relay where the reply ends, so the connection stays open for its next request. A stream
+        has no length: `do_POST` closes the connection at its end.
+
         Args:
             status (int): The HTTP status.
             payload (dict): The JSON body.
@@ -207,7 +236,13 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        """Answer GET /v1/models?limit=1: how both relays open the connection."""
+        """Answer GET /v1/models?limit=1: how both relays open the connection.
+
+        The server calls this on a thread of its own when a relay warms its connection: at its start, when a session is
+        opened and on `/v1/warm`, at most once in 20 seconds. The request is kept with `_record`. An empty list goes
+        back, since the relays only want the connection and do not read the models.
+        `test_warm_opens_the_provider_connection` looks for the request in `seen`.
+        """
         self._record()
         self._json(200, {"data": [], "has_more": False, "first_id": None, "last_id": None})
 
@@ -215,6 +250,12 @@ class Provider(BaseHTTPRequestHandler):
         """Answer POST /v1/messages: an error, a dropped connection, or the stream the ask's note picks.
 
         The note is the last text of the message: the relay puts it after the photos.
+
+        Every model call of the two relays ends here, on a thread of the server. The request is kept with `_record`,
+        then the note in it picks the case, and the events of `stream_for` go out one by one, so that a relay can act on
+        the first while the rest is still to come. At a `HOLD` the thread waits for `answer_out`, which the test sets as
+        soon as the relay's `answer` has reached it. A relay that gives up closes the connection, so a write can fail,
+        and that is no error here.
         """
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         self._record(body)
@@ -249,6 +290,10 @@ class Provider(BaseHTTPRequestHandler):
 def sent(who: str, method: str = "POST") -> list[dict]:
     """List the requests one relay has made so far.
 
+    `shapes` and the tests that look at a request itself read it here, once the ask that caused it is over. The list is
+    never emptied and all the tests of the file share it, so a test that has just asked takes the last ones. The server
+    fills it on its own threads, always before it answers.
+
     Args:
         who (str): python or rust.
         method (str): The HTTP method.
@@ -262,6 +307,12 @@ def sent(who: str, method: str = "POST") -> list[dict]:
 @pytest.fixture(scope="module")
 def relays():
     """Both relays, each pointed at the stand-in. Rust only when it is built.
+
+    It is made once, for the first test of the file that needs a relay. The order counts: the tables first, then the
+    stand-in on a thread of this process, because a relay calls its provider as soon as it starts. The two relays then
+    run side by side on one database, each with its own asks. Only the Rust one takes the writer lock, which allows one
+    such relay per database, so they do not get in each other's way. At the end the relays stop first and the stand-in
+    after them.
 
     Yields:
         dict[str, Relay]: By kind, running for all the tests of this file.
@@ -292,6 +343,10 @@ def relays():
 def relay(request, relays):
     """One relay after the other. The Rust runs are skipped when relay-rs is not built.
 
+    Each test that takes this runs twice, once for each relay, with the same checks. That is how the request built by
+    hand in Rust is held to the results of the official SDK, Anthropic's own library for its API. Nothing starts here:
+    `relays` has started both, and they stay up for the next test.
+
     Args:
         request (pytest.FixtureRequest): Says which one.
         relays (dict[str, Relay]): Those that run.
@@ -306,6 +361,11 @@ def relay(request, relays):
 
 def new_session(relay, headers, subject=None) -> str:
     """Open a session, and check that the relay would ask Claude, with the default model of each tier.
+
+    The tests of this file call it between `token` and `ask`, in place of the one in `harness.py`. The reply of
+    `create_session` names the provider and the model of each deadline, so a relay that had not taken over the settings
+    of `relays` would be found out before any ask. The relay keeps the subject with the session and adds it to the
+    prompt of each ask in it. `test_the_request_follows_the_claude_api_rules` looks for it there.
 
     Args:
         relay (Relay): The relay to open it on.
@@ -332,6 +392,10 @@ def new_session(relay, headers, subject=None) -> str:
 def call(ask_id: str) -> list[tuple]:
     """The llm_calls rows of an ask: every attempt leaves one.
 
+    The tests call this with the id they have read in `done`. By then `finish_ask` has written the row, in Python or in
+    Rust, and for the same reply both must have written the same. It goes to Postgres through `db`, past the relay, so
+    it shows what is stored and not what the relay says about it.
+
     Args:
         ask_id (str): The ask.
 
@@ -350,6 +414,11 @@ def call(ask_id: str) -> list[tuple]:
 
 def ask_and_watch(relay, headers, session_id, *, note: str, on_event) -> list[tuple[str, dict]]:
     """Send an ask with a 10 s deadline and read it as it streams.
+
+    `test_answers_go_out_before_the_reviews_and_usage_is_stored` needs this, because `ask` comes back only when all is
+    over. It reads the reply line by line on the test's own thread, while the ask is still running in the relay. So the
+    test can act in between: on `answer` it sets the event for which the stand-in waits on another thread, and only then
+    do the reviews follow.
 
     Args:
         relay (Relay): The relay to ask.
@@ -382,6 +451,13 @@ def ask_and_watch(relay, headers, session_id, *, note: str, on_event) -> list[tu
 
 def test_answers_go_out_before_the_reviews_and_usage_is_stored(relay):
     """The answer leaves the relay while the reviews are still to come. Then: what the call cost, for two models.
+
+    Three parties work at the same time: the relay as a process, the stand-in on a thread, and the test. What the run
+    for the other relay may have left in `answer_out` and `released` is cleared first, because both live on the class.
+    Then the waiting fixes the order: `stream_for` holds the reviews back, `ask_and_watch` sees the relay's `answer`,
+    and only that lets `do_POST` send the rest. The second ask has a shorter deadline and so another model, and `call`
+    shows that the price of that one was used. If this failed, everybody would get the answer only once its explanation
+    is written too.
 
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
@@ -444,6 +520,11 @@ def test_answers_go_out_before_the_reviews_and_usage_is_stored(relay):
 def test_refusals_cut_replies_and_provider_errors(relay, note, status, call_status, issue, names):
     """Whatever goes wrong, the phone gets a status and one reason, and the call leaves its row.
 
+    The note of each case travels through the relay to the stand-in, which plays it: a stream that ends badly, an HTTP
+    error, or a connection that closes without a word. The relay makes a status and one sentence of it, and `done`,
+    `llm_calls` and the ask itself must tell the same. The SDK of the Python relay tries once more after some of these
+    errors, the Rust relay never does. For the phone both are one ask with one reason, and one row is left.
+
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
         note (str): The case the stand-in plays.
@@ -469,6 +550,12 @@ def test_a_refusal_is_settled_and_a_provider_error_is_not(relay):
 
     The second time with the note of the new request: the words typed on Try again, line break and all.
 
+    Two keys are used twice each, against a relay that keeps running. The refused ask is settled, which means that its
+    result is final, so its second request ends in `replay`: the stored reason comes back, and `call` still shows one
+    row. The failed one is run again. `sent` shows that the new words have reached the stand-in, in the place where the
+    standard sentence would stand, and the stored ask keeps its id and takes the new note. The other way round, a
+    refusal would be paid for at each try and a passing error could never be made good.
+
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
     """
@@ -493,6 +580,11 @@ def test_a_refusal_is_settled_and_a_provider_error_is_not(relay):
 def test_a_provider_that_goes_silent_is_cut_at_the_hard_cap(relay):
     """A stream that opens and then says nothing does not hold the ask past deadline plus grace.
 
+    The stand-in opens the stream and then sleeps longer than the relay may wait. `start_relay` gives the relays under
+    test one second of grace, the time a call may run on after its deadline; without that setting it is thirty. While
+    the call is silent, the deadline passes and `timeout` goes out, then `run_ask` cuts the call and stores the reason.
+    Both relays must use the same sentence for it.
+
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
     """
@@ -507,6 +599,11 @@ def test_a_provider_that_goes_silent_is_cut_at_the_hard_cap(relay):
 
 def test_the_model_that_served_is_the_one_stored(relay):
     """After a fallback the reply names another model: that name and its price are what is stored.
+
+    The note makes the stand-in open its reply with the name of another model, as the API does when the first one has
+    declined. `accepted` has gone out before that and names the model that was asked. `done`, the row that `call` reads
+    and the ask itself must name the one that answered. The price is looked up by that name, so with the wrong one the
+    history would show a wrong cost.
 
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
@@ -529,6 +626,11 @@ def shapes(relay) -> tuple[dict, dict]:
 
     Asked once per relay, then kept in _shapes.
 
+    The tests of the request call this, and whichever comes first has to wait until both asks are over. It opens a
+    session with a subject, sends the asks one after the other and takes the last two requests of this relay from
+    `sent`. Nothing else can slip in between: the tests run one at a time, and warming the connection is a GET, which
+    `sent` leaves out here.
+
     Args:
         relay (Relay): The relay to ask.
 
@@ -546,6 +648,11 @@ def shapes(relay) -> tuple[dict, dict]:
 
 def test_the_request_follows_the_claude_api_rules(relay):
     """The "Claude API rules" of CLAUDE.md, read off the requests themselves, for Haiku and for Opus.
+
+    `shapes` has sent two asks through the relay, and what is checked is what arrived at the stand-in, headers included.
+    For Python that is the work of `anthropic_request` and the SDK, for Rust of `claude_body`. The schema is compared as
+    text, because its order is what makes the model write the answers first. If one of these rules broke, the real API
+    would refuse the request or answer later than it could, and no test with the fake model would notice.
 
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
@@ -593,6 +700,11 @@ def test_the_request_follows_the_claude_api_rules(relay):
 def test_the_rust_relay_sends_what_the_official_sdk_sends(relays):
     """Rust has no official SDK: the request built by hand must equal the one the Python SDK makes.
 
+    It takes `relays` and not `relay`, because it needs both at once, and compares what `shapes` has gathered for each.
+    The request of the Python relay is the pattern, since the official SDK has made it; in Rust `claude_body` builds the
+    same by hand. Comparing two JSON objects says nothing about the order of their keys, so the order of the schema is
+    checked on its own. Whoever changes one of the two builders and forgets the other is stopped here.
+
     Args:
         relays (dict[str, Relay]): Both, or the test is skipped.
     """
@@ -609,6 +721,11 @@ def test_the_rust_relay_sends_what_the_official_sdk_sends(relays):
 
 def test_warm_opens_the_provider_connection(relay):
     """Warming is a free GET with the key, so that the first ask finds the connection open.
+
+    The relay answers 204 at once and warms the connection behind that answer, so the test has to wait a little and look
+    for the request at the stand-in. Often it is there already, since each relay warms its connection once at its start.
+    The app calls this route again and again while its answer screen is open. Otherwise the first ask after a quiet
+    while would spend a part of its deadline on opening the connection.
 
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.
@@ -628,6 +745,10 @@ def test_logs_carry_ids_and_timings_never_content(relay):
     """The ask's log line says who asked, which model answered and how it ended.
 
     The key, the token, the note, the subject, the answer and the photo are nowhere in the log.
+
+    The log is the file into which `start_relay` sends all that the relay prints. The line of an ask is written after
+    `done` has gone out, so the test reads the file again until it is there. Then the whole file is searched, not only
+    that line: what earlier tests of this file have made the relay print is in it too.
 
     Args:
         relay (Relay): The relay under test, with the stand-in as its Claude API.

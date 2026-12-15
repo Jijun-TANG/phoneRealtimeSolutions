@@ -17,6 +17,11 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 def new_code() -> str:
     """Make an invite or reset code: 10 characters of Crockford base32 (50 bits).
 
+    In the relay only `_new_code` of `app.account` calls this, for `invite` and `reset`, and `stored_code` of the
+    account tests makes its codes the same way; the code is printed on the Mac and typed by a person. The alphabet
+    leaves out I, L, O and U, so nothing can be misread, and `normalize_code` forgives the look-alikes that are typed
+    anyway. `secrets` draws the characters, so nobody can guess the next code from the last.
+
     Returns:
         str: The code as it is shown, XXXXX-XXXXX.
     """
@@ -26,6 +31,10 @@ def new_code() -> str:
 
 def normalize_code(typed: str) -> str:
     """Bring a typed code back to what was issued: case, dashes and spaces do not count, O is 0, I and L are 1.
+
+    `_new_code` sends a new code through it before the hash, and `_invite_for` and `email_reset` what was typed: both
+    sides must, or the two hashes would never meet. App codes never pass here: they are not typed, and their case
+    counts.
 
     Args:
         typed (str): What someone typed.
@@ -38,6 +47,10 @@ def normalize_code(typed: str) -> str:
 
 def hash_code(code: str) -> str:
     """Hash a code: the database never holds one in clear.
+
+    Every code is hashed here before it meets the database: `_new_code` and `app_code` when they store one,
+    `_invite_for`, `email_reset` and `exchange` when one comes back. The hash is the key of `auth_codes`, so a code is
+    found in one lookup, and the codes themselves are printed or sent once and kept nowhere.
 
     Args:
         code (str): The code exactly as given. Normalise a typed one first.
@@ -58,6 +71,9 @@ def new_app_code() -> str:
 
     Case matters: hash it as it is, never through normalize_code.
 
+    In the relay only `app_code` calls this. The code travels in a link, a QR code or the redirect of the page, and
+    nobody types it, so it can be long. `exchange` finds it by `hash_code` alone.
+
     Returns:
         str: 43 characters, 256 bits.
     """
@@ -66,6 +82,11 @@ def new_app_code() -> str:
 
 def pkce_challenge_ok(challenge: str) -> bool:
     """Say whether this is a PKCE S256 challenge: the base64url of 32 bytes.
+
+    `app_code` calls this before it makes a code for the app's sign-in sheet. PKCE is the rule by which whoever asks for
+    a code keeps a secret, the verifier, and shows only its hash, the challenge: here the app made both, put the
+    challenge into the page's address (`PageSignIn`), and the page passed it on in `backToApp`. A malformed one is
+    refused at once, before a code exists.
 
     Args:
         challenge (str): What the app sent when it asked for a code.
@@ -79,6 +100,11 @@ def pkce_challenge_ok(challenge: str) -> bool:
 
 def pkce_ok(verifier: str | None, challenge: str | None) -> bool:
     """Check a PKCE verifier (RFC 7636, S256): base64url(SHA-256(verifier)) is the challenge the code was made for.
+
+    `exchange` calls this right after `consume_code` has used the code up, so a wrong verifier costs the code and nobody
+    gets a second try. For a QR code, made without a challenge, anyone who holds the code may exchange it within its two
+    minutes. With one, only the app's sign-in sheet that made the verifier gets in: a code caught on its way back is
+    worth nothing.
 
     Args:
         verifier (str | None): What the app sends with the code.

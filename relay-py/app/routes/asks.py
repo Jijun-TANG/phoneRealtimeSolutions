@@ -20,6 +20,11 @@ router = APIRouter()
 async def _read_photos(images: list[UploadFile]) -> list[bytes]:
     """Read the uploaded photos into memory, or refuse them.
 
+    `create_ask` calls this after the deadline has been checked and before it looks at the key, so a request with bad
+    photos never gets as far as a flight (the events of a running ask, which a retry joins). The whole form has arrived
+    by then; here the photos are only taken out of it. The list stays in memory as long as the ask runs: `run_ask` sends
+    it to the model first and to the photo store later, `replay` needs it only when a page is missing there.
+
     Args:
         images (list[UploadFile]): The `images` parts of the form.
 
@@ -57,6 +62,15 @@ async def create_ask(
     session has ended. Never a second model call, but for an ask that is not settled and that nobody runs: it
     failed, or it is still `pending` (the relay stopped, or could not store the result). That one is run again, under
     the same id.
+
+    Before this starts, `Arrival` has stamped the request, FastAPI has read the whole upload and `current_user` has
+    checked the token; the deadline and the photos are checked next, then `running` says whether somebody is answering
+    this key already. If not, a new flight goes into `INFLIGHT` at once, and `precheck` makes the one round trip to the
+    database that every ask needs before the model call. `spawn` then starts `run_ask`, or `replay` for a settled ask,
+    as a task of its own, and the reply opens without waiting for it: the phone only reads the flight, so it can hang up
+    and come back without harm to the ask. The phones reach this through the Rust relay, whose `proxy` passes asks on
+    only when it does not answer them itself; while it does, none may be sent straight to this relay, because the key
+    would be missing from its memory.
 
     Args:
         request (Request): Carries the moment its headers arrived (main.Arrival).

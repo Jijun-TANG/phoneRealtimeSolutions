@@ -1,6 +1,6 @@
 //  LLMSettingsView.swift — how the phone asks the model: the subject of the session, a custom
-//  instruction, the language of the explanations. Which model answers is the relay's choice and
-//  is only shown here.
+//  instruction, the language of the explanations. Which model answers is the relay's choice, or in
+//  direct mode that of Settings, and is only shown here.
 
 import SwiftUI
 
@@ -31,7 +31,13 @@ struct LLMSettingsView: View {
         .onDisappear { commit() }
     }
 
-    /// The subject, the instruction and the language. An iPad or iPhone in Relay mode ignores the subject: it is grey.
+    /// The subject, the instruction and the language. An iPad or iPhone in Relay mode ignores the subject, and so does
+    /// direct mode: it is grey.
+    ///
+    /// `body` shows it above `modelSection`. What is typed stays a draft in this screen until `commit` hands it to
+    /// `AppModel`; the language is stored the moment it is chosen. The subject travels with the session, when
+    /// `AppModel.ensureSession` opens one. The instruction and the language travel with each question, in the note that
+    /// `AppSettings.note` writes.
     private var askSection: some View {
         Section {
             TextField("Subject", text: $subject)
@@ -56,6 +62,11 @@ struct LLMSettingsView: View {
     }
 
     /// The relay's provider, and its model for each time limit.
+    ///
+    /// `body` draws it under `askSection`. The names came with the session: `AppModel.ensureSession` copied them from
+    /// the relay's answer, so every row says "not known yet" until a first session has been opened with this relay.
+    /// Nothing in it can be tapped, because the model is chosen elsewhere, and the footer, `AppModel.modelChoiceNote`,
+    /// says where: on the relay, or under Direct mode in Settings.
     private var modelSection: some View {
         Section {
             LabeledContent("Provider", value: model.provider ?? "not known yet")
@@ -65,22 +76,18 @@ struct LLMSettingsView: View {
         } header: {
             Text("Model (read only)")
         } footer: {
-            Text(modelFooter)
-        }
-    }
-
-    /// Where the model is chosen: in the Mac's .env, or on the iPad or iPhone in Relay mode.
-    private var modelFooter: String {
-        if model.usesSubject {
-            "The Mac chooses the model for each time limit: PROFILE_5, PROFILE_10, PROFILE_30, PROFILE_60 in .env, "
-                + "then restart both relays. On the phone you choose the time limit."
-        } else {
-            "This relay chooses the model on its own screen. On the phone you choose the time limit."
+            Text(model.modelChoiceNote)
         }
     }
 
     /// Hands the drafts to the model. An unchanged subject costs nothing; a new one starts a new session at the next
     /// question.
+    ///
+    /// It runs when the user finishes a field on the keyboard, and once more when the screen is left, so that nothing
+    /// typed is lost. `AppModel.setSubject` forgets the open session when the subject is a new one, and
+    /// `AppModel.ensureSession` then opens another, at the next question or when the Answer tab comes back. That is why
+    /// the subject is not handed over letter by letter. The fields are filled again afterwards and show what was really
+    /// stored.
     private func commit() {
         model.setSubject(subject)
         model.setInstruction(instruction)

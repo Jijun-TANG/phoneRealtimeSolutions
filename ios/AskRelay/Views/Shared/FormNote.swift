@@ -21,6 +21,10 @@ struct FormNote: View {
     }
 
     /// The icon of each kind, an SF Symbol.
+    ///
+    /// `body` draws it in front of the sentence, in the colour of `tint`. The screen that shows the note chooses the
+    /// kind: `QuestionPhoto` a warning when a photo cannot be loaded, `SettingsView` a check mark when a new session
+    /// has started, `SignInView` an error when a sign-in was refused.
     private var symbol: String {
         switch kind {
         case .info: "info.circle"
@@ -31,6 +35,9 @@ struct FormNote: View {
     }
 
     /// The colour of the icon. The sentence stays in the colour of text.
+    ///
+    /// `body` reads it together with `symbol`. The colours come from `Theme`, so a warning in a form looks like a
+    /// warning on an answer card.
     private var tint: Color {
         switch kind {
         case .info: Theme.soft

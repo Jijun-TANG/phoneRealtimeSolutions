@@ -13,6 +13,12 @@ ANSWER_SCHEMA: dict = json.loads((config.ROOT / "shared" / "answer_schema.json")
 def system_prompt(subject: str | None, in_prompt_schema: bool) -> str:
     """Write the system prompt: the shared text, then what this relay and this session add.
 
+    `anthropic_request` and `openai_request` call this for every ask, so each model gets the same instructions. The
+    subject has come a long way by then: the app sends it when it opens a session, `precheck` reads it from the row, and
+    `run_ask` passes it on. The shared text and the schema are read from disk once, when the relay starts, so a change
+    in `shared/` needs a restart. The Rust relay builds its prompt from the same two files, with the same lines behind
+    them.
+
     Args:
         subject (str | None): What the session is about.
         in_prompt_schema (bool): True: spell the schema out, for a provider that takes none (LLM_STRUCTURED=prompt).

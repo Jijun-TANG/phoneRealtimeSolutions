@@ -45,6 +45,12 @@ pytestmark = pytest.mark.skipif(
 def rust():
     """The Rust relay, alone, on a database that has its tables.
 
+    The tests that need one relay and never stop it take this; those that kill or restart one start it themselves. Each
+    test gets a new process, so the relay's memory holds only what `load_memory` has just read from the database. No
+    Python relay is started with it, so these tests keep to the routes that Rust answers itself. `stop_relay` at the end
+    also frees the writer lock, which allows one Rust relay per database: without that the relay of the next test could
+    not start.
+
     Yields:
         Relay: Running for one test.
     """
@@ -56,6 +62,11 @@ def rust():
 
 def log_line(relay, needle: str) -> str:
     """Wait for a line of a relay's log: it can be written after the reply has arrived.
+
+    Tests call this with the id of an ask, or with words from the lines that a relay prints at its start. The relay is
+    another process and prints the line of an ask only after `done` has gone out, so a test that has just read the reply
+    may look too early. What it is after is something that only the log tells, such as how many queries the ask has
+    waited for.
 
     Args:
         relay (Relay): The relay.
@@ -79,6 +90,12 @@ def test_no_database_round_trip_before_the_model_call(rust):
     """An ask in a known session waits for no query before its model call.
 
     Its log line has the proof, with the stages that add up to all the time spent before the call.
+
+    Opening the session through the relay has put both the session and the user into its memory, so `create_ask` finds
+    all it needs there. For the second part `db` writes a session behind the relay's back: `decide` looks it up once and
+    then knows it too. The stages come from the `Stopwatch` that an ask carries from `create_ask` into `run_ask`, and
+    their sum is held against the total that the relay prints. A query that crept in before the model call would take
+    its time from the deadline of every ask.
 
     Args:
         rust (Relay): The Rust relay, alone.
@@ -121,6 +138,11 @@ def test_no_database_round_trip_before_the_model_call(rust):
 def test_a_second_relay_on_the_same_database_refuses_to_start(rust):
     """The lock keeps one writer per database: a second relay exits, and says why.
 
+    The relay of the `rust` fixture is running and holds the writer lock. The second one is not started with
+    `start_relay`, because its end is what the test waits for. It gets as far as `become_only_writer`, where Postgres
+    refuses it the lock. Each relay answers from its own memory of the keys, so with two of them the same ask could be
+    run and paid twice.
+
     Args:
         rust (Relay): The Rust relay, alone.
     """
@@ -132,7 +154,15 @@ def test_a_second_relay_on_the_same_database_refuses_to_start(rust):
 
 
 def test_a_killed_relay_resumes_the_ask_under_the_same_id():
-    """The pending row survives `kill -9`: the phone's retry finishes that ask, and does not start another."""
+    """The pending row survives `kill -9`: the phone's retry finishes that ask, and does not start another.
+
+    The test starts its relays itself, because it has to kill one. `first_attempt` sends the ask on a thread, while the
+    test watches the database until the row of the ask is there, still marked as pending: `spawn_pending_row` writes it
+    beside the model call. The kill frees the writer lock, so a second relay can start, and `load_memory` learns from
+    that row that the key belongs to an ask which is not finished. The phone's retry then runs it to its end, and one
+    more request gets a replay, the stored result sent again. Without the row the answer would come under another id
+    than the one the phone was given first.
+    """
     ensure_schema()
     first = start_relay("rust")
     try:
@@ -142,7 +172,12 @@ def test_a_killed_relay_resumes_the_ask_under_the_same_id():
         broken = []
 
         def first_attempt():
-            """Send the ask that will be cut. Keep the text that came, or the error."""
+            """Send the ask that will be cut. Keep the text that came, or the error.
+
+            It runs on a thread because `ask` only comes back when the stream is over, and the test has to kill the
+            relay before that. The note makes the model take three seconds, which is time enough to find the pending
+            row. When the thread has ended, the test looks into `broken` and must not find a `done` there.
+            """
             try:
                 broken.append(ask(first, headers, session_id, key=key, note="fake:ttfa=3").text)
             except httpx.HTTPError as error:
@@ -181,6 +216,12 @@ def test_a_failed_ask_is_asked_again_after_a_restart_and_after_a_kill():
     """What memory knows of a failed ask comes back from the database: not settled, its id, its owner.
 
     The second run is cut by `kill -9`: the third one still finishes the same ask.
+
+    Three relays follow one another on the same database, and each knows the ask only from what the one before has
+    stored. The first leaves it failed. The second turns Bob away, because `load_keys` reads the owner of each key as
+    well, and is then killed while `swallowed` waits for Alice's answer on a thread. The third has only a pending row to
+    go by. A relay that forgot unfinished keys at its start would give the ask a new id, and would let Bob take the key
+    over.
     """
     ensure_schema()
     relay = start_relay("rust")
@@ -212,7 +253,14 @@ def test_a_failed_ask_is_asked_again_after_a_restart_and_after_a_kill():
 
 
 def test_a_settled_ask_is_replayed_after_a_restart():
-    """An ask that ended answered, late or refused is settled for the next relay too: no second model call."""
+    """An ask that ended answered, late or refused is settled for the next relay too: no second model call.
+
+    The first relay answers one ask for each status. The rows are changed between the two relays, while none is running:
+    a running one would not notice, since it answers from memory. The second relay reads each key with its status in
+    `load_keys`, and `decide` then has `replay` send the stored result, whichever of the three it is. `model_calls`
+    still shows only the call of the first relay. A status forgotten in that query would make people pay again for an
+    ask that is over.
+    """
     ensure_schema()
     relay = start_relay("rust")
     try:
@@ -236,6 +284,10 @@ def test_a_settled_ask_is_replayed_after_a_restart():
 def swallowed(relay, headers, session_id, key) -> None:
     """Send an ask that will be cut after its row is written, and ignore how it ends.
 
+    `test_a_failed_ask_is_asked_again_after_a_restart_and_after_a_kill` runs this on a thread and kills the relay as
+    soon as the pending row is there. The connection then breaks in the middle of the stream and `ask` raises, which is
+    expected and would only fill the output of the tests. What became of the ask is read from the database.
+
     Args:
         relay (Relay): The relay, killed meanwhile.
         headers (dict): The Authorization header.
@@ -250,6 +302,12 @@ def swallowed(relay, headers, session_id, key) -> None:
 
 def test_a_run_that_cannot_write_its_row_keeps_its_key(rust):
     """The key of an ask stays its owner's, with its id, when the database refuses the row of its next run.
+
+    The first run fails and leaves its row, and the test then locks that row from a connection of its own. The next run
+    calls the model and answers, but `spawn_pending_row` waits for the locked row until the relay's five seconds for a
+    statement are over, so `done` has to say that nothing was stored. In the relay's memory the key must still be
+    Alice's, under the same id and free for another run. Bob's 409 shows whose it is, and her last request shows the
+    rest: by then the lock is gone and the result is stored.
 
     Args:
         rust (Relay): The Rust relay, alone.
@@ -270,6 +328,12 @@ def test_a_run_that_cannot_write_its_row_keeps_its_key(rust):
 def test_the_key_of_a_deleted_ask_can_be_used_again(rust):
     """app.purge deletes rows behind this relay: the key then stands for nothing, and is not refused for ever.
 
+    The session is deleted with `db` while the relay runs, so its memory still says that the ask is settled, which means
+    that its result is final. The first request therefore starts `replay`, which finds no row, says so in `done` and
+    makes the relay forget both the key and the session. The second one then looks the session up and gets a 404, and
+    the third, in a new session, is answered like any new ask. If the relay did not forget, the key would lead into the
+    same dead end until the next restart.
+
     Args:
         rust (Relay): The Rust relay, alone.
     """
@@ -286,7 +350,13 @@ def test_the_key_of_a_deleted_ask_can_be_used_again(rust):
 
 
 def test_startup_loads_a_hundred_thousand_keys_in_under_a_second():
-    """Every Idempotency-Key is loaded before the first request: many of them must not delay the start."""
+    """Every Idempotency-Key is loaded before the first request: many of them must not delay the start.
+
+    One statement of `db` fills the table before the relay starts. `load_memory` reads all of it between taking the
+    writer lock and opening the port, and prints how long that took, which is the line the test reads with `log_line`.
+    Until then no phone gets an answer, and that is why the time has a limit. The rows go again at the end, even after a
+    failure: every later relay on this database would have to load them.
+    """
     ensure_schema()
     ((user_id,),) = db(
         "insert into users (name) values ('rs-bulk') on conflict (name) do update set revoked_at = null returning id"
@@ -315,6 +385,10 @@ def test_startup_loads_a_hundred_thousand_keys_in_under_a_second():
 def refused_to_start(extra: dict) -> str:
     """Start the Rust relay with a configuration it must refuse.
 
+    `test_the_relay_refuses_a_configuration_that_cannot_work` calls this for each wrong setting. It waits for the
+    program to end, where `start_relay` would wait for an answer on `/healthz`. The relay checks its settings before it
+    touches the database or the writer lock, so it does not matter whether another one is running.
+
     Args:
         extra (dict): Environment variables on top of those of every test.
 
@@ -331,6 +405,12 @@ def test_everything_but_the_ask_path_is_answered_by_the_python_relay():
     """One address, two relays: Rust answers the ask path, Python every other route.
 
     Python also embeds the questions Rust stored. When it is gone, asks go on and the rest is a 502 that names it.
+
+    `start_pair` starts the two relays as in service, except that `embed_missing` in the Python one looks for new
+    questions every 0.2 seconds instead of every 30. All requests go to the Rust relay, and the logs tell who has done
+    the work: the ask appears in the front one only. The other routes come back through `proxy`, one of each subject:
+    the page, the history, the photo, practice and search. Then the test stops the relay behind, while the front one
+    goes on. An ask needs nothing from the stopped one, and for everything else `proxy` finds nobody there any more.
     """
     ensure_schema()
     rust = start_pair(python_extra={"EMBED_EVERY_S": "0.2"})
@@ -382,7 +462,13 @@ def test_everything_but_the_ask_path_is_answered_by_the_python_relay():
 
 
 def test_asks_go_to_the_python_relay_for_a_provider_without_a_rust_client():
-    """With a provider only Python can call, the Rust relay passes the asks on too, and says so at startup."""
+    """With a provider only Python can call, the Rust relay passes the asks on too, and says so at startup.
+
+    Only the relay in front is told to use `openai`; the one behind keeps the fake model, so the answer costs nothing.
+    In the Rust relay `native_asks` is false for this provider, and `router` then passes every request to `proxy`. The
+    line of the ask stands in Python's log and not in the other. If the Rust relay took such an ask itself, its
+    `stream_answer` would fall back to the fake model and send an invented answer.
+    """
     ensure_schema()
     # the Python relay behind keeps the fake model
     rust = start_pair({"LLM_PROVIDER": "openai", "LLM_MODEL": "some-model"})
@@ -398,7 +484,12 @@ def test_asks_go_to_the_python_relay_for_a_provider_without_a_rust_client():
 
 
 def test_the_relay_refuses_a_configuration_that_cannot_work():
-    """A setting that cannot work stops the relay at startup, with a sentence that names the variable."""
+    """A setting that cannot work stops the relay at startup, with a sentence that names the variable.
+
+    Each case is one wrong setting on top of those that work, given to `refused_to_start`. `Config.check` finds the
+    mistake, and `main` prints its sentence and stops before anything is opened. So a typing error in `.env` is seen by
+    whoever starts the relay, and not by the first person who asks a question.
+    """
     assert "ASKS_VIA must be rust or python" in refused_to_start({"ASKS_VIA": "sideways"})
     assert "needs ANTHROPIC_API_KEY" in refused_to_start({"LLM_PROVIDER": "anthropic"})
     assert "LLM_STRUCTURED must be schema or prompt" in refused_to_start({"LLM_STRUCTURED": "maybe"})
@@ -411,6 +502,10 @@ def test_the_relay_refuses_a_configuration_that_cannot_work():
 
 def bumped(name: str) -> dict:
     """The token the Python relay hands out after a password change, a reset or a rotation.
+
+    `token` has made the user before, and the relay under test already has the row in its memory. The new version goes
+    straight into the database with `db`, just as the Python relay would write it, and nobody tells the Rust relay. What
+    it then does with the new token and with the old one is what the tests look at.
 
     Args:
         name (str): The user's name.
@@ -427,6 +522,11 @@ def bumped(name: str) -> dict:
 def warm(relay, headers: dict) -> int:
     """Call POST /v1/warm: a route the Rust relay answers itself, and which checks the token.
 
+    The tests of changed and refused tokens use this as the smallest request that needs a token: no session, no ask, and
+    nothing to warm with the fake model. The status comes from `current_user` in `auth.rs`. It trusts the user's row in
+    its memory, and looks at the database only when it has no fresh one or when that row refuses the token. A 204 also
+    has the relay read the row again, for the ask that may follow.
+
     Args:
         relay (Relay): The relay.
         headers (dict): The Authorization header.
@@ -439,6 +539,11 @@ def warm(relay, headers: dict) -> int:
 
 def test_a_new_token_works_at_once_and_ends_the_old_one(rust):
     """The cached user row refuses the new token, so the relay reads the row again, once. The old token ends there.
+
+    Opening the session has just put the user's row into the relay's memory, and `bumped` changes the version in the
+    database behind it. The new token does not fit the row in memory, so `recheck` reads it again before the ask goes
+    on. The log line of that ask shows the one query, that of the next ask shows none. Without the second look somebody
+    who has changed their password would be locked out here for up to 30 seconds.
 
     Args:
         rust (Relay): The Rust relay, alone.
@@ -457,6 +562,11 @@ def test_a_new_token_works_at_once_and_ends_the_old_one(rust):
 def test_a_refused_token_costs_one_read_a_second(rust):
     """A flood of forged tokens is no flood of queries. The price: a new token can wait for the next second.
 
+    `warm` is called several times in a row, then once more after a pause. The forged token uses up the one read that
+    `recheck` allows in a second, so the new token, which is good, has to wait for the next. The test cannot see the
+    reads themselves: that a good token gets a 401 is its proof that none took place. Without the limit anybody could
+    keep the database busy with made-up tokens.
+
     Args:
         rust (Relay): The Rust relay, alone.
     """
@@ -474,6 +584,11 @@ def test_a_refused_token_costs_one_read_a_second(rust):
 def test_an_account_enabled_again_does_not_wait_for_the_cache(rust):
     """The relay keeps "disabled" for up to 30 seconds, yet the next request gets in: a refusal makes it read again.
 
+    Both changes are written with `db`, from outside the relay like those of the command line, and nobody tells the
+    relay. The first request puts the disabled row into the relay's memory. The second finds that row, is refused by it,
+    and so makes `recheck` look at the database, where the account is enabled again. The other way round there is no
+    such look: a row that accepts a token is trusted until it is 30 seconds old.
+
     Args:
         rust (Relay): The Rust relay, alone.
     """
@@ -488,6 +603,12 @@ def test_an_account_made_through_the_front_door_asks_and_its_rotated_token_works
     """Sign up, ask and rotate the token through the Rust relay: the two relays agree on who is who.
 
     Afterwards neither log holds the email, the password, the code or a token.
+
+    `start_pair` runs both relays, and the invite is stored as `app.account` would store it. Signing up and changing the
+    token are routes of Python, opening a session and asking are routes of Rust, and the phone sees one address. The two
+    agree because both compute the signature from the same secret and from the version in the same row. After the change
+    the Rust relay still has the old row in memory and has to look again, in `recheck`. Both logs are searched at the
+    end, since what was typed has passed through both.
     """
     ensure_schema()
     rust = start_pair()

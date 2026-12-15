@@ -39,6 +39,10 @@ class PasskeyRefused(Exception):
 def _origin(text: object) -> tuple[str, str] | None:
     """Read an origin as a browser writes it, `scheme://host[:port]`.
 
+    `public_origin`, `shown_origin` and `passkey_rp_id` all read an origin through this, from `PUBLIC_URL`, from the
+    `Origin` header of a request, or from the client data that a browser signed. One spelling for each origin lets them
+    compare with `==`, so a default port or upper case changes nothing.
+
     Args:
         text (object): What came, of any type.
 
@@ -60,6 +64,10 @@ def public_origin() -> str:
     It is where links for the phone point, and the one address besides http://localhost where passkeys work. Never
     taken from the request: behind the Rust relay its address and scheme say nothing.
 
+    `passkey_rp_id` compares every origin with it, `passkey_host` names it in its refusal, and `app_code` builds the
+    link behind the QR code from it. `app.account` and `app.pair` take `PUBLIC_URL` for their links as well, so every
+    way a phone is sent to the relay leads to the same address.
+
     Returns:
         str: `scheme://host[:port]`, or PUBLIC_URL itself when no origin can be read in it.
     """
@@ -70,6 +78,11 @@ def public_origin() -> str:
 
 def shown_origin(origin: object) -> str | None:
     """Make an Origin header safe to repeat in a sentence.
+
+    Only `passkey_host` calls this, when it refuses a page, to write the page's address into the sentence that names the
+    setting to change. What a browser sends as `Origin` is not trusted text, so only what reads as an origin is
+    repeated: `test_passkeys_work_at_public_url_and_at_localhost_and_nowhere_else` checks that a header with a script in
+    it is not.
 
     Args:
         origin (object): The header as it came, None without one.
@@ -87,6 +100,10 @@ def passkey_rp_id(origin: object) -> str | None:
     Allowed: the origin of PUBLIC_URL, and http://localhost on any port. A passkey belongs to one host, so the list
     is this short.
 
+    `passkey_host` asks it with the `Origin` header of a request, and `passkey_client_data` with the origin that the
+    browser signed into its client data, so the page that asks and the page that signs must be at the same allowed
+    address. Because `public_origin` is read at every call, a test can move `PUBLIC_URL` with `monkeypatch`.
+
     Args:
         origin (object): The Origin header, or the origin in clientDataJSON, as it came.
 
@@ -102,6 +119,10 @@ def passkey_rp_id(origin: object) -> str | None:
 
 def user_handle(user_id: UUID) -> str:
     """Write a user id as a passkey carries it (user.id of WebAuthn).
+
+    `new_passkey_options` puts it into the options as the user's id, and the browser stores it in the passkey. When the
+    passkey signs in later, the browser sends it back as `user_handle`, and `passkey_assertion` checks that it belongs
+    to the owner of the stored passkey.
 
     Args:
         user_id (UUID): The user.
@@ -123,6 +144,11 @@ class ClientData:
 
 def passkey_client_data(encoded: str, kind: str, purpose: str) -> ClientData:
     """Read clientDataJSON and check its type, its challenge and its origin. Spends nothing.
+
+    `passkey_login` calls this first, before any query, and `new_passkey` as its first check when a passkey is added.
+    The type tells a registration from a sign-in, the challenge must be one of this relay's for the purpose, and the
+    origin an allowed one; the `rp_id` found here is the host that the authenticator data must match next. The challenge
+    is only looked at, through `challenge_ok`: the route spends it when everything else has held.
 
     Args:
         encoded (str): clientDataJSON, base64url.
@@ -151,6 +177,11 @@ def passkey_client_data(encoded: str, kind: str, purpose: str) -> ClientData:
 def _authenticator_data(encoded: str, rp_id: str, flags: int) -> bytes:
     """Decode the authenticator data and check its fixed head: the host and the flags.
 
+    `new_passkey` asks for the flags of a new passkey, with its credential data attached, and `passkey_assertion` for
+    those of a sign-in. The first 32 bytes must be the hash of the host that the client data named, so a passkey made
+    for another site does not pass; the flags demand that the person was present and verified, with a fingerprint, a
+    face or the device's code.
+
     Args:
         encoded (str): The data, base64url.
         rp_id (str): The host it must have been made for.
@@ -172,6 +203,10 @@ def _authenticator_data(encoded: str, rp_id: str, flags: int) -> bytes:
 
 def _load_key(der: bytes | None, alg: int) -> ec.EllipticCurvePublicKey | rsa.RSAPublicKey | None:
     """Load a passkey's public key, if it is of a kind this relay accepts.
+
+    `new_passkey` loads the key the browser sent, and `passkey_assertion` the one stored in `passkeys`, so a key is
+    checked the same way when it comes in and when it is used. Any other kind of key gives None, and the caller refuses
+    the passkey.
 
     Args:
         der (bytes | None): SubjectPublicKeyInfo. None: what came was not base64url.
@@ -208,6 +243,10 @@ def new_passkey(
 ) -> NewPasskey:
     """Check what navigator.credentials.create() returned for a challenge this relay gave this user. Spends nothing.
 
+    In the relay only `add_passkey` calls this, after the name and the address of the page have passed. The checks
+    follow the order of the data: the client data, the host and the flags, the credential id inside, then the key. What
+    comes back holds the challenge for the route to spend, and the rest of the row that `insert_passkey` writes.
+
     Args:
         user_id (UUID): Who adds the passkey.
         credential_id (str): The id the browser reports, base64url.
@@ -239,6 +278,11 @@ def passkey_assertion(
     stored: dict | None, client: ClientData, authenticator_data: str, signature: str, user_handle: str | None
 ) -> int:
     """Check what navigator.credentials.get() returned against the stored passkey. Spends nothing.
+
+    `passkey_login` calls this between `passkey_client_data` and spending the challenge, with the row that
+    `store.passkeys.passkey` has read. The signature covers the authenticator data and the hash of the client data, so
+    neither can be swapped. The counter it returns goes to `passkey_used`, which writes it only if it still grows, in
+    one statement.
 
     Args:
         stored (dict | None): The row of store.passkeys.passkey(). None: there is no such credential.

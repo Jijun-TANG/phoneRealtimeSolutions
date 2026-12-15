@@ -30,6 +30,9 @@ struct PendingContact: Equatable, Sendable {
     var retriedOnActive = false
 
     /// Whether it holds a one-time code, worth nothing after `lifetime`.
+    ///
+    /// `sceneBecameActive` and `attemptContact` look at it before they try again. An old code is dropped with
+    /// `expireCode`, while a typed address may wait as long as the user likes.
     var carriesCode: Bool {
         if case .appCode = purpose { true } else { false }
     }
@@ -39,6 +42,11 @@ extension AppModel {
     /// Goes from a typed address to the relay's sign-in screen: Continue on the welcome screen, or "Add a relay".
     ///
     /// A relay the phone is already signed in to is selected instead.
+    ///
+    /// `RelayAddressForm` hands over what was typed, on the welcome screen or in the list of relays.
+    /// `RelayAddress.typed` reads the text first, so a slip of the finger costs no request. For a new address `contact`
+    /// starts a task of its own, and `isConnecting` keeps the Continue button grey while that runs. Once the relay has
+    /// answered, `reach` fills `signIn`, and the sign-in screen appears by itself.
     ///
     /// - Parameter address: `String`, as typed, see `RelayAddress.typed`.
     /// - Returns: `Task<Void, Never>`, ends when the sign-in screen is up, or the reason on the banner.
@@ -57,11 +65,18 @@ extension AppModel {
     }
 
     /// Whether the notice gets a Retry button: an address or a code still waits for its relay.
+    ///
+    /// `NoticeBanner` reads this to decide whether it shows the Retry button, the one that calls `retryContact`. It
+    /// turns false when `reach` has had an answer that settles the matter.
     var canRetryContact: Bool {
         pendingContact != nil
     }
 
     /// Tries the pending address or code once more: Retry on the notice.
+    ///
+    /// The Retry button of `NoticeBanner` calls it, and is grey while an attempt is running. `contact` gets the same
+    /// address or code again, but for a single try, because the user can tap once more. The moment the contact began is
+    /// kept: a code does not live longer because somebody taps Retry.
     ///
     /// - Returns: `Task<Void, Never>`, ends when the relay answered, or the reason is on the banner again.
     @discardableResult
@@ -75,6 +90,11 @@ extension AppModel {
     ///
     /// A first contact that failed is tried once more within its `lifetime`, and a code older than that is dropped. The
     /// sign-in screen gets a fresh Apple nonce.
+    ///
+    /// `RootView` calls it whenever the app comes to the front, and also when an alert of iOS has closed. iOS never
+    /// tells an app how the user answered that alert, so `attemptContact` notes each failure, and this acts on the
+    /// note. It does so only once for each contact, and leaves one alone that has not failed yet. `contact` then runs
+    /// the try in a task of its own.
     ///
     /// - Returns: `Task<Void, Never>`, ends with that attempt or that nonce.
     @discardableResult
@@ -94,6 +114,11 @@ extension AppModel {
 
     /// Starts a first contact, in place of the one still running.
     ///
+    /// `connect`, `retryContact`, `sceneBecameActive` and `open` all pass through here, so there is never more than one
+    /// first contact at a time. The new task runs `attemptContact` on the main actor, where the whole model lives. A
+    /// task that was replaced notices its cancel and does not touch `isConnecting`, because that belongs to the new
+    /// one. `cancelSignIn` and a pairing link cancel the same task when nobody needs it any more.
+    ///
     /// - Parameters:
     ///   - pending: `PendingContact`, kept until its relay answers.
     ///   - automaticRetry: `Bool`, whether a local address gets its one further try without the user.
@@ -111,12 +136,21 @@ extension AppModel {
     }
 
     /// Drops a code that waited longer than it lives, and says so.
+    ///
+    /// `sceneBecameActive` does this when the app comes back too late, and `attemptContact` before a try that would be
+    /// wasted. The relay would refuse such a code anyway, because it lives two minutes there as well. With
+    /// `pendingContact` empty the banner offers no Retry: the user has to scan a new code.
     private func expireCode() {
         pendingContact = nil
         notice = .codeExpired
     }
 
     /// Tries the pending contact until its relay answers or the tries are used up.
+    ///
+    /// The task of `contact` runs this. `reach` makes each try and shows nearly every result itself; only a relay that
+    /// could not be reached, or a cancel, comes back here as an error. The reason goes on the banner before the pause
+    /// of two seconds, so the user can read it and answer iOS's question about the local network meanwhile. When a
+    /// newer contact takes over, the pause ends early and nothing more is shown.
     ///
     /// - Parameter automaticRetry: `Bool`, two tries instead of one.
     private func attemptContact(automaticRetry: Bool) async {
@@ -140,6 +174,12 @@ extension AppModel {
     }
 
     /// Makes one attempt and shows what came of it: the sign-in screen, a finished sign-in, or a notice.
+    ///
+    /// Each try of `attemptContact` is one run of this. For an address, an invite or a reset code, `greet` finds out
+    /// who is there and `authConfig` what that relay offers; filling `signIn` then brings up the sign-in screen. For
+    /// the code of a QR, `RelayClient.exchange` trades it for a token, and `finishSignIn` saves the relay and opens its
+    /// session. These requests go out one after the other and without a token, because there is none yet. When
+    /// something has answered, but not as hoped, the notice is written here and `attemptContact` hears nothing of it.
     ///
     /// - Parameter pending: `PendingContact`
     /// - Throws: `URLError` when the relay could not be reached, or a cancel. Every other outcome is shown here.
@@ -205,6 +245,11 @@ extension AppModel {
     /// A bare name that is not found ("my-mac") is tried once more as "my-mac.local": what `scutil --get LocalHostName`
     /// prints lacks the suffix.
     ///
+    /// `reach` calls this before anything else, because every further question only makes sense to a relay.
+    /// `RelayClient.health` makes the request. The address that answered is handed back and used from then on, so the
+    /// relay is saved under the name that works. If both names fail, `attemptContact` gets the error and puts it on the
+    /// banner.
+    ///
     /// - Parameter url: `URL`, the relay's base URL.
     /// - Returns: `(url: URL, health: Health)`, the address that answered, and who.
     /// - Throws: `URLError` about the address that was typed, or `RelayError` when something answered that is no relay.
@@ -231,6 +276,10 @@ extension AppModel {
     }
 
     /// Whether a contact is young enough to be tried again: its `lifetime` is not over.
+    ///
+    /// `sceneBecameActive` asks it before its one more try, and `attemptContact` before it sends a code and before it
+    /// waits for a second try. The time comes from `timing.now`, which a test moves forward instead of waiting two
+    /// minutes.
     ///
     /// - Parameter pending: `PendingContact`
     /// - Returns: `Bool`

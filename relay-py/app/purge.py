@@ -15,7 +15,14 @@ from . import config, store
 
 
 async def main() -> None:
-    """Delete one session, or everything past its retention, and print how much went."""
+    """Delete one session, or everything past its retention, and print how much went.
+
+    `asyncio.run` starts this when somebody types `python -m app.purge`; the relay never does it by itself. It opens
+    connections of its own with `store.start`, beside a relay that may be running. `sessions_older_than` names the
+    sessions, and `delete_session` takes them one after the other, the rows first and then the photos. The one-time
+    codes come last, and only when no single session was named. A running Rust relay is not told: it still knows the
+    keys of the deleted asks, and forgets one when its own `replay` finds no row for it.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--session", type=UUID, help="delete this session now")
     parser.add_argument("--days", type=int, default=config.RETENTION_DAYS)

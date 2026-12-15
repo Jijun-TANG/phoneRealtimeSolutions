@@ -14,6 +14,10 @@ enum RelayAddress {
     /// With no scheme: `http` for an IP address, a single-label name or a `.local` name (the hosts iOS lets an app
     /// reach without TLS), `https` for every other name. `http` without a port gets `relayPort`.
     ///
+    /// The text of the address field comes from `AppModel.connect`, and a nil becomes the notice about an address that
+    /// cannot be used. `TroubleConnecting` reads the same text to offer the test in Safari. `parse` takes it apart,
+    /// then `url` writes the address in its one spelling. A new relay that answers there is saved under that spelling.
+    ///
     /// - Parameter text: `String`, as typed.
     /// - Returns: `URL?`, the relay's base URL, nil when the text is no address.
     static func typed(_ text: String) -> URL? {
@@ -26,6 +30,10 @@ enum RelayAddress {
     /// Reads the `url` of a link made by a relay. It says `http` or `https` itself and is taken as it is: no port is
     /// guessed.
     ///
+    /// `RelayLink` reads the address of the relay in a link with it. `same` uses it too, to bring two saved addresses
+    /// into one spelling before it compares them. Unlike in `typed` there is nothing to guess, because a relay has
+    /// written the whole address itself.
+    ///
     /// - Parameter text: `String`, the field, percent-decoded.
     /// - Returns: `URL?`, the relay's base URL, nil without a scheme.
     static func linked(_ text: String) -> URL? {
@@ -34,6 +42,10 @@ enum RelayAddress {
     }
 
     /// The host of a base URL, for showing ("Connect to my-mac.local?").
+    ///
+    /// The alert about a new relay tells the user with it where the phone would connect, and the notices name a relay
+    /// that was not reached. It also stands in for the name of a relay that has sent none, in `RelayLink` and in
+    /// `SignInState`. When it gives nothing, most callers show the whole address instead.
     ///
     /// - Parameter url: `URL`
     /// - Returns: `String?`, in lower case, nil when it is no http or https address.
@@ -45,6 +57,10 @@ enum RelayAddress {
     ///
     /// A relay paired by an earlier version of the app was stored as its link spelled it
     /// ("http://Johns-Mac.local:8000"): compared without case, with default ports left out.
+    ///
+    /// `AppModel.relay` goes through the saved relays with it, so a link or a sign-in finds the relay that is there
+    /// already and adds no second one. `AppModel.remove` uses it to see whether the sign-in on screen belongs to the
+    /// relay that goes. Two equal addresses are recognised at once, and only the others are read by `linked`.
     ///
     /// - Parameters:
     ///   - a: `URL`
@@ -58,6 +74,10 @@ enum RelayAddress {
 
     /// Whether iOS counts a request to this relay as local-network traffic (its alert, its switch in Settings).
     ///
+    /// `AppModel.attemptContact` asks it before its second try, because only a local address can have failed while iOS
+    /// was still asking the user about the local network. `Notice` asks it as well, to decide whether a hint about the
+    /// switch in Settings makes sense.
+    ///
     /// - Parameter url: `URL`, the relay's base URL.
     /// - Returns: `Bool`, true for plain http, an IP address, a single-label name, a `.local` name.
     static func isLocal(_ url: URL) -> Bool {
@@ -67,6 +87,9 @@ enum RelayAddress {
 
     /// Adds `.local` to a bare name: `http://my-mac:8000` → `http://my-mac.local:8000`, what a Mac's name means on a
     /// home network.
+    ///
+    /// When the name that was typed could not be found, `AppModel.greet` takes this address and asks once more. If a
+    /// relay answers there, it is the address the app goes on with and saves.
     ///
     /// - Parameter url: `URL`, the address that was not found.
     /// - Returns: `URL?`, nil unless the host is a single-label name (and not "localhost").
@@ -79,6 +102,10 @@ enum RelayAddress {
     }
 
     /// An address on the relay. Its base URL may end in a slash, or not.
+    ///
+    /// Everything that opens the relay in a browser is put together here: the practice page, the test in Safari and the
+    /// page where a passkey signs in. The requests of `RelayClient` do not come this way, because they add their path
+    /// to the address themselves.
     ///
     /// - Parameters:
     ///   - rest: `String`, what follows the relay's address, from the slash on ("/healthz"), percent-encoded.
@@ -104,6 +131,11 @@ enum RelayAddress {
     ///
     /// A path, query or fragment after it is dropped (a pasted practice link ends in `#t=<token>`: it must not travel
     /// further). `user:password@` is refused.
+    ///
+    /// Every function here that reads an address begins with it: `typed` for what the user wrote, `linked` for a link,
+    /// and `host`, `isLocal` and `withLocalSuffix` for an address the app has already. It only takes apart what is
+    /// there. A missing scheme or port stays nil, and whoever called decides what that means. `url` puts the parts
+    /// together again.
     ///
     /// - Parameter text: `String`, an address from anywhere: nothing about it is trusted.
     /// - Returns: `Parts?`, nil when one part is malformed, or the scheme is another than http and https.
@@ -163,6 +195,9 @@ enum RelayAddress {
 
     /// Puts a base URL together. The scheme's own port is left out, so that one address has one spelling.
     ///
+    /// `typed`, `linked` and `withLocalSuffix` end with it, once `parse` has checked every part. Because the result has
+    /// only one spelling, `same` can simply compare two of them.
+    ///
     /// - Parameters:
     ///   - scheme: `String`, "http" or "https": it counts, not the one in `parts`.
     ///   - parts: `Parts`, for the host and the port.
@@ -186,7 +221,7 @@ enum RelayLink: Equatable, Sendable {
     case reset(url: URL, code: String, email: String)
     /// `askrelay://account?url=…&code=<app code>`: sign in as the account whose page showed the QR.
     case appCode(url: URL, code: String)
-    /// `askrelay://auth?code=…&state=…`: the relay's sign-in page is done (see `PasskeySignIn`).
+    /// `askrelay://auth?code=…&state=…`: the relay's sign-in page is done (see `PageSignIn`).
     case authCode(code: String, state: String)
     /// `askrelay://auth?done=1`: the relay's page was closed. Nothing sends it today (the page that
     /// did was cut); it is read so that such a link is never mistaken for a sign-in.
@@ -195,12 +230,20 @@ enum RelayLink: Equatable, Sendable {
     /// Reads a link. nil unless every field it needs is there once and well-formed: a link is all right or it is no
     /// link.
     ///
+    /// `AppModel.handle` reads every link with it that opens the app, and `PageSignIn.reply` the one the web sign-in
+    /// sheet comes back with. `queryFields` takes the link apart first, and then each kind of link looks for its own
+    /// fields. Nothing is saved or sent here. When it gives nothing, `AppModel.handle` says so on the banner, unless
+    /// the link was meant for that sheet.
+    ///
     /// - Parameter url: `URL`, what opened the app, or what the web sign-in sheet came back with.
     init?(_ url: URL) {
         let text = url.absoluteString
         guard text.lowercased().hasPrefix("askrelay://"), let fields = queryFields(of: text) else { return nil }
         let kind = text.dropFirst("askrelay://".count).prefix { !"/?#".contains($0) }.lowercased()
         /// Reads a field in the alphabets of every code the relay makes: Crockford base32 with a dash, base64url.
+        ///
+        /// The invite, the reset, the one-time code and the two fields of the web sheet are read with it. It looks only
+        /// at the form of a code. Whether the code is good is for the relay to say, when `RelayClient` sends it there.
         ///
         /// - Parameters:
         ///   - name: `String`, the field.
@@ -260,6 +303,9 @@ enum RelayLink: Equatable, Sendable {
     }
 
     /// The relay the link is about. The two `auth` forms name none: they answer the relay that opened the sheet.
+    ///
+    /// `AppModel.handle` asks for it as soon as the link has been read. With an address it looks for the saved relay,
+    /// and without one it stops, because the web sheet gets its own answer directly.
     var relayURL: URL? {
         switch self {
         case .pair(let url, _, _, _), .invite(let url, _), .reset(let url, _, _), .appCode(let url, _): url
@@ -271,6 +317,10 @@ enum RelayLink: Equatable, Sendable {
 // MARK: - Queries
 
 /// Reads the `name=value` pairs after the first `?` of a URL, percent-decoded.
+///
+/// `RelayLink` uses it for the links that open the app, and `GoogleSignIn.reply` for the address that Google's page
+/// comes back to. Both go by single fields afterwards, so a query in which one field comes twice, and could mean two
+/// things, is refused here for both.
 ///
 /// - Parameter urlText: `String`, the whole URL.
 /// - Returns: `[String: String]?`, empty without a query, nil when a name is empty or comes twice, or the
@@ -294,11 +344,18 @@ func queryFields(of urlText: String) -> [String: String]? {
 /// Everything but RFC 3986's unreserved characters is percent-encoded. (`URLComponents` leaves "+" alone, and a server
 /// reads it as a space.)
 ///
+/// `RelayClient.search` writes its query with it, `GoogleSignIn` the address of Google's page and the form that trades
+/// in the code, and `PageSignIn` what follows the # in the address of the relay's page. `queryFields` is the way back
+/// for the addresses that return.
+///
 /// - Parameter fields: `[(String, String)]`, names and values, written in this order.
 /// - Returns: `String`
 func formEncoded(_ fields: [(String, String)]) -> String {
     let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
     /// Percent-encodes one name or value.
+    ///
+    /// `formEncoded` sends each name and each value through it before it joins them with its own signs. An ampersand or
+    /// an equals sign inside a value can then no longer be taken for the end of a field.
     ///
     /// - Parameter text: `String`
     /// - Returns: `String`

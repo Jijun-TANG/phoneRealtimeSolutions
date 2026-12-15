@@ -18,6 +18,12 @@ PRICES = {
 def cost_usd(profile: Profile, model: str, tokens_in: int | None, tokens_out: int | None) -> float | None:
     """Compute what one call cost.
 
+    `anthropic_stream` calls this once a reply has ended, also when it was a refusal or was cut off. The sum travels in
+    the `Final` through `_call_row` into `llm_calls`, and `session_summary`, a query stored in the database, adds it up
+    for each session. When no whole reply has come, after a timeout or an error of the provider, nobody calls it, and
+    the row has no cost. `relay-rs/src/llm/claude.rs` has a copy of `PRICES` for the asks of the Rust relay, so a new
+    price goes into both.
+
     Args:
         profile (Profile): What was asked for: only its fast mode counts here.
         model (str): The model that answered.

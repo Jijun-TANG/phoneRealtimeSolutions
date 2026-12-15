@@ -23,6 +23,11 @@ _anthropic_client: AsyncAnthropic | None = None
 def supports_fallbacks(model: str) -> bool:
     """Say whether a Claude model has server-side refusal fallbacks. Haiku 5.5 has none.
 
+    `anthropic_request` asks this for each request, about the model that the deadline has chosen. After a yes, Claude
+    may hand a refused request to another model by itself, and `anthropic_stream` finds out from the reply which one has
+    answered. The Rust relay keeps the same list in `relay-rs/src/llm/claude.rs`, so a new family of models goes into
+    both.
+
     Args:
         model (str): The model's id.
 
@@ -34,6 +39,11 @@ def supports_fallbacks(model: str) -> bool:
 
 def anthropic_client() -> AsyncAnthropic:
     """Return the one SDK client, made at the first call: a relay on another provider never loads the SDK.
+
+    `anthropic_stream` and `anthropic_warm` take the client from here, so a connection that the warm-up has opened is
+    there for the next ask. As a rule `warm` is the first to need it, at the start of the relay. Nothing is awaited
+    while the client is made, so on the one event loop (the thread on which all requests take turns) two calls can never
+    make two. All asks that run at the same time share it and its connections.
 
     Returns:
         AsyncAnthropic: It retries once. It gives up on a connection that is not open after 5 s, or that is silent for
@@ -61,6 +71,11 @@ def anthropic_request(images: list[bytes], profile: Profile, note: str | None, s
     """Build the keyword arguments for client.beta.messages.stream(). Pure, so tests can check the shape.
 
     `claude_body` in relay-rs/src/llm/claude.rs builds the same body: change both together.
+
+    `anthropic_stream` calls this when an ask begins, and the SDK, the official library for Claude, sends the result.
+    `anthropic_warm` calls it without a photo, so the schema that Claude prepares at the start is the very one that the
+    asks send later. The photos are turned into text here, on the event loop and after `run_ask` has taken
+    `pre_model_us`: the work counts as time of the model. `system_prompt` adds the text that every provider gets.
 
     Args:
         images (list[bytes]): The JPEGs. More than one: each gets its page number in front.
@@ -116,6 +131,13 @@ async def anthropic_stream(
 
     The errors named below end in a Final. Any other is raised, such as a connection that breaks or falls silent in
     the middle of the stream, which the SDK does not wrap.
+
+    `stream_answer` hands this generator, a function that delivers its results one by one, to `run_ask`. Each piece of
+    text from Claude goes through `scan_answers`, and the answers are delivered the moment they are complete: this code
+    stands still until `run_ask` has put them on their way to the phone. The rest is only collected; `parse_reply` reads
+    it when Claude has ended in the normal way. The last thing delivered is the `Final`, with the price from `cost_usd`,
+    and `run_ask` turns it into a row of `llm_calls`. When the time is up, `run_ask` cancels the wait in here, and the
+    stream to Claude is closed. The Rust relay does the same work without the SDK, in `relay-rs/src/llm/claude.rs`.
 
     Args:
         images (list[bytes]): The JPEGs, in page order.
@@ -173,6 +195,11 @@ async def anthropic_stream(
 
 async def anthropic_warm(schema: bool) -> None:
     """Open or refresh the connection to the API, free of charge unless the schema is asked for.
+
+    Only `warm` calls this, always in a task that nobody waits for; an error goes up to it and ends as a line in the
+    log. The client is that of `anthropic_client`, so the next `anthropic_stream` finds the connection open. The billed
+    request goes out only at the start of this relay, and only with `LLM_WARM=schema`. That is so even when the Rust
+    relay answers the asks, because that one opens its own connection and never has the schema compiled.
 
     Args:
         schema (bool): True: send the one billed request that has the schema compiled.

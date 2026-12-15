@@ -12,6 +12,10 @@ struct AskItemTests {
 
     /// An ask of one photo, just started.
     ///
+    /// Each test makes its own card with this and then gives it events by hand. In the app `AppModel.ask` builds the
+    /// item, from the photos just taken and the settings of that moment. The four bytes are the beginning of a JPEG
+    /// file; the item never reads them, it only keeps or drops them.
+    ///
     /// - Parameter deadline: `Int`, the time limit in seconds.
     /// - Returns: `AskItem`.
     private func item(deadline: Int = 10) -> AskItem {
@@ -19,6 +23,10 @@ struct AskItemTests {
     }
 
     /// An `answer` event of the stream.
+    ///
+    /// On the phone `AskEvent.decode` makes this event from a line of the relay's stream. The tests build it directly,
+    /// so that they can choose the words, the relay's own time, and whether the relay calls the answer late. It goes
+    /// into `AskItem.apply` together with the time that the phone would have measured.
     ///
     /// - Parameters:
     ///   - answers: `[String]`, one per question, numbered from 1.
@@ -36,6 +44,10 @@ struct AskItemTests {
 
     /// The `done` event that closes a stream.
     ///
+    /// A real stream always ends with this event, so a test gives it to `AskItem.apply` last. The status decides how
+    /// the card ends, and `photosStored` whether it keeps its photos. The numbers are filler: the card takes its times
+    /// from the `answer` event.
+    ///
     /// - Parameters:
     ///   - status: `String`, how the ask ended: `answered`, `late`, `refused` or `failed`.
     ///   - model: `String?`, the model that answered.
@@ -52,6 +64,9 @@ struct AskItemTests {
     }
 
     /// Nothing is shown, timed or failed before the relay has said something.
+    ///
+    /// This is the card between the tap and the first event of the relay, and also while a question stands in line.
+    /// `AskCard` shows the countdown then, or the place in line.
     @Test func aNewItemWaits() {
         let item = item()
         #expect(item.phase == .waiting && item.answers.isEmpty && item.questions.isEmpty && item.issues.isEmpty)
@@ -61,6 +76,10 @@ struct AskItemTests {
     }
 
     /// `accepted` is no answer: the item goes on waiting.
+    ///
+    /// The relay sends `accepted` first, with the name of the model it is about to ask. `AskItem.apply` notes the name,
+    /// and `AskCard` writes it in the small line under the answer later. The empty effect tells `AppModel.apply` that
+    /// there is nothing to do, so the next question stays in line.
     @Test func acceptedNamesTheModel() {
         var item = item()
         let effect = item.apply(
@@ -70,6 +89,11 @@ struct AskItemTests {
     }
 
     /// Both times are kept, this phone's and the relay's, and several answers are spoken as one sentence.
+    ///
+    /// `AskItem.apply` changes the card itself and returns what is left to do. `AppModel.apply` then gives back the
+    /// slot, the one place for a question that waits for its answer, and has the words spoken when that setting is on.
+    /// The photos must still be there, because the connection can break before `done`, and then the same ask is sent
+    /// again.
     @Test func theFirstAnswerStopsTheClockAndFreesTheSlot() {
         var item = item()
         let effect = item.apply(answer(["B", "Canberra"]), elapsedMs: 3200)
@@ -80,6 +104,10 @@ struct AskItemTests {
     }
 
     /// This phone's clock or the relay's word, either is enough; 10,000 ms of a 10 s limit is still in time.
+    ///
+    /// Three cards with the same time limit get the same answer at different moments. The two clocks can disagree: the
+    /// phone counts from the tap, the relay from the moment the request came in. `AskCard` writes the word late in red,
+    /// and `AnswerView` makes the phone vibrate as for an error and not as for a success.
     @Test func anAnswerPastTheDeadlineIsLate() {
         var onTime = item(deadline: 10)
         var past = item(deadline: 10)
@@ -91,6 +119,11 @@ struct AskItemTests {
     }
 
     /// The connection dropped after the answer, and the retry replays the stream from the start.
+    ///
+    /// `RelayClient.ask` sends the same ask again by itself, and the relay says once more what it has said before. The
+    /// second `answer` comes long after the limit, yet the card keeps the first time, when the user could read it. The
+    /// effect frees the slot a second time, which does no harm: `AppModel.free` looks first whether the slot still
+    /// belongs to this ask.
     @Test func aReplayedAnswerDoesNotRestartTheClock() {
         var item = item(deadline: 10)
         _ = item.apply(answer(["B"], ttfaMs: 2900), elapsedMs: 3200)
@@ -101,6 +134,10 @@ struct AskItemTests {
     }
 
     /// `timeout` only says that the deadline has passed: the ask still waits for its answer.
+    ///
+    /// On the relay a task that runs beside the model call sends this event when the time is up, and the call goes on.
+    /// So the card keeps waiting and keeps the slot: the empty effect says that. Then the answer comes after all, it is
+    /// shown, and it counts as late.
     @Test func aTimeoutIsRememberedAndNothingElseChanges() {
         var item = item()
         let effect = item.apply(.timeout, elapsedMs: 10_050)
@@ -110,6 +147,10 @@ struct AskItemTests {
     }
 
     /// The review fills in under an answer already shown: same phase, nothing to speak, no slot to free.
+    ///
+    /// The questions come from a session that a relay once sent, so the review has its real shape. In a stream it
+    /// follows the answer once the model has finished, and `AskCard` puts the questions under the answer. The card is
+    /// not done yet: that comes with `done`, after the relay has dealt with the photos.
     @Test func theReviewFillsTheQuestions() throws {
         var item = item()
         _ = item.apply(answer(), elapsedMs: 3000)
@@ -122,6 +163,10 @@ struct AskItemTests {
     }
 
     /// `answered` and `late` are both good endings: no retry will need the photos.
+    ///
+    /// For each of the two endings a card first gets `accepted` and `answer`, as in a real stream. The model named in
+    /// `done` takes the place of the first one, because the provider can pass a question on to another model. The slot
+    /// is freed again, which changes nothing when the answer has done it already.
     @Test func doneEndsAnAnsweredAskAndDropsItsPhotos() {
         for status in ["answered", "late"] {
             var item = item()
@@ -136,6 +181,11 @@ struct AskItemTests {
     }
 
     /// Only the word `false` keeps the photos of an answered ask: a relay that says nothing has no photo store.
+    ///
+    /// `done` can say three things about the photos: stored, not stored, or nothing, which is how an iPad in Relay mode
+    /// answers. When photos are left over, `AskItem.photosMissing` is true, and `AskCard` offers to send them again
+    /// with `AppModel.resendPhotos` or to give them up with `AppModel.dropPhotos`. The sentence on that card is checked
+    /// as well.
     @Test func photosTheRelayCouldNotStoreAreKept() {
         for (stored, kept) in [(true, false), (false, true), (nil, false)] as [(Bool?, Bool)] {
             var item = item()
@@ -148,6 +198,10 @@ struct AskItemTests {
     }
 
     /// A null model at the end must not blank the name already on the card.
+    ///
+    /// The events come without an answer in between, since only the name of the model counts here. `accepted` has
+    /// written it, `done` says nothing about it, and `AskItem.apply` keeps what it has for the small line under the
+    /// answer.
     @Test func doneWithoutAModelKeepsTheOneAcceptedNamed() {
         var item = item()
         _ = item.apply(
@@ -157,6 +211,10 @@ struct AskItemTests {
     }
 
     /// The first issue is the reason shown, and without one the status is.
+    ///
+    /// Two cards end badly here. The one that failed keeps its photos, and `AppModel.retry` can send the same ask
+    /// again. The one that was refused drops them, and without photos `AskCard` shows no Try again. The slot is freed,
+    /// so nobody in line waits for an answer that will not come.
     @Test func doneFailedSaysWhyAndKeepsThePhotosForARetry() {
         var failed = item()
         let effect = failed.apply(done("failed", issues: ["The model timed out.", "second"]), elapsedMs: 61_000)
@@ -170,6 +228,10 @@ struct AskItemTests {
     }
 
     /// What a relay really sent, from its lines to the card: parser, events and item together.
+    ///
+    /// The test does by hand what `RelayClient.ask` and `AppModel.apply` do on the phone: every line goes to
+    /// `SSEParser.feed`, every event to `AskItem.apply`. It counts the effects instead of acting on them. The slot is
+    /// freed at the answer and again at the end, but the words to speak come only once.
     @Test func theCapturedStreamEndsInADoneItem() throws {
         var item = item()
         var parser = SSEParser()
@@ -192,6 +254,10 @@ struct AskItemTests {
     }
 
     /// Two copies are equal until an event reaches one of them.
+    ///
+    /// `AskItem` is a value, so the second constant is a copy that the event on the first one does not reach. The tests
+    /// of the model rely on this comparison: those of `AppModelQueueTests` keep a card from before and prove with it
+    /// that nothing on it has changed.
     @Test func itemsCompareByWhatIsShown() {
         let id = UUID()
         let started = Date(timeIntervalSince1970: 1_800_000_000)
@@ -210,6 +276,10 @@ struct AskNoteTests {
     /// The words come last, behind the note the ask had or, without one, behind the relay's own sentence. So they can
     /// be no directive for the fake model either. They have a line of their own: an instruction may end without a full
     /// stop. No words: the ask goes out as it was.
+    ///
+    /// `AppModel.run` and `AppModel.resendPhotos` read `AskItem.sentNote` at the moment the ask goes out. The test sets
+    /// the note and the words by hand, as `AppModel.ask` and `AppModel.retry` would. In the middle `AskNote.compose`
+    /// writes a real note, so the text is checked as the model behind the relay would read it.
     @Test func theWordsTypedOnTryAgainComeLast() {
         var item = AskItem(id: UUID(), startedAt: Date(), deadline: 10, jpegs: [], prepMs: 0)
         #expect(item.words.isEmpty && item.sentNote == nil)
@@ -225,12 +295,19 @@ struct AskNoteTests {
     }
 
     /// An instruction of spaces counts as none, and without a note the relay uses its own text.
+    ///
+    /// `AppSettings.note` gives the language and the instruction to `AskNote.compose`, and `RelayClient.ask` leaves the
+    /// field out when it gets nil. On a phone where nobody has touched the LLM settings this is the normal case.
     @Test func nothingToAddIsNoNote() {
         #expect(AskNote.compose(language: .question, instruction: "") == nil)
         #expect(AskNote.compose(language: .question, instruction: "  \n\t ") == nil)
     }
 
     /// The note replaces the relays' own user text, so it opens with that very sentence.
+    ///
+    /// The sentence is written out in full first, because the relays have it in their own code and all of them must say
+    /// the same. Then `AskNote.compose` is called with the language alone, with the instruction alone and with both.
+    /// What it returns travels in the `note` field of the ask, and the relay hands it to the model.
     @Test func theNoteStartsWithTheTaskThenTheLanguageThenTheInstruction() {
         #expect(AskNote.task == "Answer the question(s) in the photo.")
         #expect(
@@ -249,6 +326,10 @@ struct AskNoteTests {
     }
 
     /// The relay reads a note that starts with "fake:" as a directive for its test model: our own sentence goes first.
+    ///
+    /// The tests of the relays use such notes to make the fake model slow or to make it fail. Somebody who types the
+    /// same words as an instruction must not be able to do that, so the test tries them in every language and in
+    /// several spellings. `AskNote.compose` filters nothing out: the sentence in front is the whole protection.
     @Test func whatTheUserTypedIsNeverAFakeModelDirective() {
         for language in ExplanationLanguage.allCases {
             for typed in ["fake:ttfa=9", "  fake:ttfa=9,review=9", "fake:", "FAKE:x"] {
@@ -260,6 +341,10 @@ struct AskNoteTests {
     }
 
     /// The model reads the names in English, and the question's own language needs no name.
+    ///
+    /// `AskNote.compose` puts the name into its sentence, and writes no sentence when there is none. The order of
+    /// `allCases` is the order of the rows in `LLMSettingsView`. The last check holds the words that `AppSettings.save`
+    /// stores: with another spelling a phone would lose its choice at the next update.
     @Test func theLanguagesAreNamedForTheModel() {
         #expect(ExplanationLanguage.allCases == [.question, .english, .french])
         #expect(ExplanationLanguage.allCases.map(\.nameForTheModel) == [nil, "English", "French"])

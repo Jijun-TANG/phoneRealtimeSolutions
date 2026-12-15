@@ -42,6 +42,11 @@ impl IntoResponse for Denied {
     /**
      * The refusal every route gives.
      *
+     * Every route that needs a token returns it as soon as `current_user` has said no, before it looks at anything else
+     * in the request. What was wrong is told to nobody, neither a missing account nor a bad signature. The app does not
+     * give up at once: it first asks `GET /v1/me`, a route of the Python relay, whether the token is still good. Only
+     * when that says no as well does it show the sign-in screen again.
+     *
      * Returns:
      * `Response`: 401, `missing or invalid token`.
      */
@@ -63,6 +68,14 @@ pub(crate) struct Users {
 impl Users {
     /**
      * The user row, from memory when it is less than 30 seconds old.
+     *
+     * `current_user` comes here as soon as it has read the user id out of the token, for every request to this relay's
+     * own routes but `healthz`. A request that `proxy` passes on never comes here: the Python relay checks its token.
+     * Usually the row is in memory: it is copied out under a lock that many requests can read at once, and the lock is
+     * let go before anything is awaited. Only a missing or an old copy leads on to `refresh`, and then the request
+     * waits for the database. While its answer screen is open the app calls `/v1/warm` every 25 seconds, so its next
+     * ask normally finds a fresh row. The second value tells `current_user` whether a refusal is final or whether
+     * `recheck` is worth a try.
      *
      * Args:
      * - `pool` (`&PgPool`): read when the copy is missing or too old.
@@ -87,6 +100,12 @@ impl Users {
     /**
      * Reads the row again now, and keeps what it found. A database error counts as "no such user".
      *
+     * `row` comes here when it has no fresh copy, `recheck` when the copy has refused a token, and the route `warm` to
+     * have the row ready for the next ask. The lock on the rows is not held during the query, only for the moment in
+     * which the result is put in. Two requests may therefore read the same row at the same time, and what the last one
+     * brings is kept. This is how the relay learns that somebody has changed the password or signed out everywhere: the
+     * Python relay raises `token_version` in the row.
+     *
      * Args:
      * - `pool` (`&PgPool`): the database.
      * - `id` (`Uuid`): the user.
@@ -107,6 +126,12 @@ impl Users {
      * account enabled again. The limit holds whatever arrives: a flood of forged tokens for one user costs
      * one read a second. Requests that come together share that read: they wait on the lock, then see the
      * row the first of them fetched.
+     *
+     * It is the last step of `current_user`, taken only when a row from memory has refused a token. The lock used here
+     * is of a kind that may be held while the database is asked: a request that waits for it gives its thread back
+     * meanwhile. It is one lock for all users, but a request whose token the copy accepts never comes here, so an
+     * ordinary ask is not held up. A phone that has just received a new token gets in this way, without waiting until
+     * the copy is 30 seconds old. `_recheck` in the Python relay does the same.
      *
      * Args:
      * - `pool` (`&PgPool`): the database.
@@ -132,6 +157,11 @@ impl Users {
 /**
  * Checks a signature against a user row, in constant time. A revoked user is refused whatever the signature.
  *
+ * `current_user` asks it after `row`, and once more after `recheck` if the first answer was no. The expected signature
+ * is computed anew each time with `Config.signature`, because this relay keeps no list of tokens. So the version in the
+ * row alone decides which tokens are still good. How long the comparison takes tells a forger nothing about how close a
+ * guess was. Neither the database nor a lock is touched.
+ *
  * Args:
  * - `cfg` (`&Config`): the secret.
  * - `id` (`Uuid`): the user the token names.
@@ -152,6 +182,12 @@ fn accepted(cfg: &Config, id: Uuid, row: &Row, signature: &str) -> Option<String
  *
  * A refusal that rests on a cached row is checked against the database once more: a token made a moment
  * ago works at once, or a second later when another refused token of that user has just forced a read.
+ *
+ * Each route of this relay calls it first, all but `healthz`. A request that `proxy` passes on is not checked here: the
+ * Python relay does that with its own `current_user`. The steps are always the same: `Users.row` finds the row,
+ * `accepted` compares, and only a refusal that came from memory leads on to `Users.recheck`. With a fresh row in memory
+ * nothing is awaited, so the check costs an ask next to nothing. The id it returns decides whose sessions and keys the
+ * request may use, and the name stands in the log line of the ask.
  *
  * Args:
  * - `app` (`&App`): the secret, the user rows, the database.
@@ -184,7 +220,14 @@ pub(crate) async fn current_user(app: &App, headers: &HeaderMap, db_calls: &mut 
 mod tests {
     use super::*;
 
-    /** One signature, five cases: only the right user at the right version, not revoked, lets it in. */
+    /**
+     * One signature, five cases: only the right user at the right version, not revoked, lets it in.
+     *
+     * The test sets a secret of its own, so the settings of the machine do not matter. `Config.signature` signs a token
+     * for version 2, and `accepted` then meets rows that differ in one thing each: an older version, a disabled user,
+     * no user at all, another id. No relay runs and no database is asked. How the cache around it behaves is tested
+     * from outside, in `test_relay_rs.py`.
+     */
     #[test]
     fn a_row_accepts_only_its_own_version_and_never_when_revoked() {
         let cfg = Config { relay_secret: "s".repeat(32), ..Config::load() };

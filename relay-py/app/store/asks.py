@@ -20,6 +20,12 @@ async def precheck(session_id: UUID, user_id: UUID, client_id: UUID) -> tuple[di
 
     The ask is looked up by its key alone, so it may be another user's: the caller compares its `user_id`.
 
+    `create_ask` waits for this right after it has put its flight under the key, and every other request with that key
+    waits with it, in `running`. The result decides between a refusal, `replay` and `run_ask`, and it gives `run_ask`
+    the subject for the prompt. Every ask in this relay pays this round trip before the model call, which is why one
+    statement asks for the row of `sessions` and that of `asks` together. The Rust relay pays none: it has read all keys
+    and sessions into memory at its start.
+
     Args:
         session_id (UUID): The session in the request's path.
         user_id (UUID): Who asks.
@@ -56,6 +62,12 @@ async def insert_ask(
 
     The row keeps its id, its llm_calls and nothing else: the rest is the new request's, or empty again. `excluded`
     is the row that would have been inserted, the defaults of the columns not named here included.
+
+    `run_ask` starts this as a task of its own just before it calls the model, and waits for it only at the end, when
+    `finish_ask` needs the row. Until then the ask stands in the history as `pending` (`get_session`). If the relay dies
+    in between, the row stays like that, and `precheck` lets the next request with the key run the ask again under the
+    same id. An error of the database comes to light only when `run_ask` waits for the task: by then the phone has had
+    its answer, if there was one.
 
     Args:
         ask_id (UUID): The id of a new row, or the one the row has.
@@ -110,6 +122,12 @@ async def finish_ask(
     """Store how an ask ended.
 
     One transaction: the llm_calls row (always), the questions, the photos and the ask's final state.
+
+    When `run_ask` calls this, the photos are stored or given up and the pending row is there. Only afterwards is the
+    key freed and `done` sent, so whoever reads `done` finds the whole ask in `get_session` and its photo in
+    `question_image`. The embeddings alone are still missing: `embed_questions` adds them in the background. If the
+    transaction fails, nothing of it is kept: `run_ask` logs the error, `done` says that the result could not be stored,
+    and the next request with the key runs the ask again.
 
     Args:
         client_id (UUID): The Idempotency-Key, by which the row is found.
@@ -183,6 +201,11 @@ async def finish_ask(
 async def ask_photos(ask_id: UUID) -> dict | None:
     """Read which photos of an ask are stored, for a replay that may bring the missing ones.
 
+    `_store_missing_photos` calls this during a replay, when the phone has the answer and the review again. There the
+    stored pages are compared with the photos that came with the request, and `put_images` goes to work only when some
+    are missing. The session comes from this row and not from the request, because the app may have opened a newer one
+    since.
+
     Args:
         ask_id (UUID): The ask.
 
@@ -195,6 +218,11 @@ async def ask_photos(ask_id: UUID) -> dict | None:
 
 async def add_photos(ask_id: UUID, images: list[dict]) -> None:
     """Record the photos that a replay stored. The row never ends with fewer than it had.
+
+    `_store_missing_photos` calls this after `put_images`, as the last step before `done`. The condition in the
+    statement is for two replays of one ask at the same time: the one that stored fewer pages changes nothing. In this
+    relay such requests share one flight, but the Rust relay can run two replays side by side, with the same statement
+    in `relay-rs/src/store.rs`. From the row `question_image` then learns the name of the photo.
 
     Args:
         ask_id (UUID): The ask.
@@ -211,6 +239,11 @@ async def ask_results(*, session_id: UUID | None = None, ask_id: UUID | None = N
     """Read stored asks with their questions, oldest first (the AskResult shape of the API).
 
     Whose they are is not looked at here: the caller has checked it.
+
+    `get_session` calls this for a session whose owner it has just checked, `replay` for the one ask that `precheck` has
+    found. Two statements follow each other, first the asks and then the questions of all of them together, so a long
+    session costs no more round trips than a short one. They are not one transaction, so the second can see more than
+    the first: an ask that ends in between still shows as `pending`, with its questions there already.
 
     Args:
         session_id (UUID | None): All asks of this session.

@@ -12,18 +12,21 @@ struct RelayModeView: View {
             Form {
                 statusSection
                 pairingSection
-                modelSection
+                ModelSection(model: $host.model)
                 logSection
                 stopSection
             }
             .navigationTitle("Relay mode")
         }
         .task { host.start() }
-        .onChange(of: host.settings) { host.applySettings() }
-        .onChange(of: host.apiKey) { host.applySettings() }
+        .onChange(of: host.model) { host.applySettings() }
     }
 
     /// Whether the server listens, and where.
+    ///
+    /// `body` puts it at the top. Both values come from `RelayHost`: the state changes when the listener reports
+    /// something new, and the address appears once `RelayHost.start` has found it. SwiftUI notices each change and
+    /// draws the section again.
     private var statusSection: some View {
         Section {
             LabeledContent("Relay", value: host.state)
@@ -38,6 +41,10 @@ struct RelayModeView: View {
     }
 
     /// The QR code a phone scans, or what is missing for one.
+    ///
+    /// The code appears by itself once `RelayHost.start` has found a Wi-Fi address, because `RelayHost.pairingLink` has
+    /// a value from then on. `QRCode.image` draws it. On the phone that scans it, `AppModel.handle` takes over with the
+    /// link.
     private var pairingSection: some View {
         Section("Pair a phone") {
             if let link = host.pairingLink, let code = QRCode.image(for: link) {
@@ -56,37 +63,10 @@ struct RelayModeView: View {
         }
     }
 
-    /// Which model answers, and the key for it.
-    private var modelSection: some View {
-        Section {
-            Picker("Provider", selection: $host.settings.provider) {
-                Text("Claude (Anthropic)").tag("anthropic")
-                Text("OpenAI-compatible").tag("openai")
-                Text("Demo answers (no model)").tag("fake")
-            }
-            if host.settings.provider != "fake" {
-                SecureField("API key", text: $host.apiKey)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-            if host.settings.provider == "openai" {
-                TextField("Base URL", text: $host.settings.baseURL)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                TextField("Model", text: $host.settings.model)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Toggle("Send the JSON schema", isOn: $host.settings.useSchema)
-            }
-            if host.settings.provider == "anthropic" {
-                TextField("One model for every deadline (optional)", text: $host.settings.model)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-            }
-        } header: {
-            Text("Model")
-        } footer: {
-            Text(profileSummary)
-        }
-    }
-
     /// The last 30 asks, newest first.
+    ///
+    /// The lines were written by `RelayCore.ask` and came here through `RelayHost.append`. An ask that still runs is
+    /// missing, and so is one that was only replayed. No line shows a question or an answer.
     private var logSection: some View {
         Section("Recent asks") {
             if host.log.isEmpty {
@@ -99,6 +79,10 @@ struct RelayModeView: View {
     }
 
     /// The way back to the scanner.
+    ///
+    /// The order counts. `RelayHost.stop` closes the server first, then the new role changes `AppModel.route`, and
+    /// `RootView` puts a screen of the scanner in place of this one. `AppModel` also stores the role, so the app opens
+    /// as a scanner the next time.
     private var stopSection: some View {
         Section {
             Button("Stop the relay and scan instead", role: .destructive) {
@@ -106,11 +90,5 @@ struct RelayModeView: View {
                 model.role = .scanner
             }
         }
-    }
-
-    /// Which model answers each time limit, under the settings.
-    private var profileSummary: String {
-        TimeLimit.offered.map { "\($0) s: \(DeadlineProfile.resolve(deadline: $0, settings: host.settings).text)" }
-            .joined(separator: "   ")
     }
 }

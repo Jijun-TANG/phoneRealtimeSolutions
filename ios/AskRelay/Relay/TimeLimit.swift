@@ -21,6 +21,11 @@ struct TimeLimit: Sendable {
     /// The number is looked for among those offered and never converted: `Int` of "nan" or "1e400" stops the app, with
     /// every ask that runs.
     ///
+    /// `RelayCore.ask` calls this as soon as it has split the form, with the field as it came and the moment the whole
+    /// request was there. Without a result the phone gets a 422 and no event at all. The app only offers the limits it
+    /// was told by `RelayCore.createSession`. The Rust relay checks the same field in `Form.check`, the Python relay in
+    /// `create_ask`.
+    ///
     /// - Parameters:
     ///   - field: `String?`, as the phone sent it, nil when it did not.
     ///   - start: `ContinuousClock.Instant`, when the request was in.
@@ -33,21 +38,35 @@ struct TimeLimit: Sendable {
     }
 
     /// When the time is up: a phone without an answer is told so.
+    ///
+    /// The watcher in `RelayCore.run` sleeps until this moment, in a task beside the model call. `end` is counted from
+    /// it.
     var deadline: ContinuousClock.Instant {
         start + .seconds(seconds)
     }
 
     /// When the model call is cut.
+    ///
+    /// A task in `RelayCore.run` sleeps until this moment and cancels the model call if it still runs. The phone waits
+    /// a little longer before it gives up by itself: `RelayClient.ask` allows 45 seconds after the limit.
     var end: ContinuousClock.Instant {
         deadline + .seconds(Self.grace)
     }
 
     /// The milliseconds since the request was in.
+    ///
+    /// `RelayCore.run` reads this when the model call is about to start, when the answers are there, and when the call
+    /// has ended. The numbers go to the phone with the events. From the time to the answer the card works out how much
+    /// of the wait was the model's and how much was everything else.
     var elapsedMs: Int {
         Int((ContinuousClock.now - start) / .milliseconds(1))
     }
 
     /// Says whether an answer came after the limit.
+    ///
+    /// `RelayCore.run` asks this when the answer goes out, for the mark `late` in the event, and again at the end, to
+    /// call the ask `answered` or `late`. Both times it is asked about the same number, so the two agree. The phone
+    /// looks at its own clock as well, and `AskItem.apply` shows the answer as late when either of them says so.
     ///
     /// - Parameter ms: `Int`, its time, from `elapsedMs`.
     /// - Returns: `Bool`

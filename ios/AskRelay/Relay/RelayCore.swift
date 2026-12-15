@@ -1,5 +1,6 @@
-//  RelayCore.swift — Relay mode's routes: those marked "both" in docs/BUILD_PLAN.md §6.2, with the same contract as
-//  the Mac relay and a local history instead of Postgres and S3.
+//  RelayCore.swift — the relay inside the app: the routes marked "both" in docs/BUILD_PLAN.md §6.2, with the same
+//  contract as the Mac relay and a local history instead of Postgres and S3. Relay mode serves them to other phones
+//  (HTTPServer), direct mode to this app alone (DirectTransport).
 
 import Foundation
 
@@ -17,6 +18,10 @@ final class Flag: @unchecked Sendable {
     private var value = false
 
     /// Raises the flag. Nothing lowers it again.
+    ///
+    /// The task in `RelayCore.run` that reads the model calls this, just before the `answer` event goes out. The
+    /// watcher of the time limit may be looking at `isSet` at the very same moment, from another thread. The lock is
+    /// there for that.
     func set() {
         lock.lock()
         value = true
@@ -24,6 +29,9 @@ final class Flag: @unchecked Sendable {
     }
 
     /// Whether `set()` was called.
+    ///
+    /// The watcher in `RelayCore.run` reads it once, when the time limit has passed. If no answer has gone out by then,
+    /// the phone gets a `timeout` event and goes on waiting for the late answer.
     var isSet: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -31,7 +39,7 @@ final class Flag: @unchecked Sendable {
     }
 }
 
-/// The relay of Relay mode: its routes, the asks still running, the history kept on this device.
+/// The relay of Relay mode and of direct mode: its routes, the asks still running, the history.
 ///
 /// An actor, so that two requests never change the sessions or the running asks at once. While a model call is awaited
 /// it serves the others.
@@ -49,21 +57,31 @@ actor RelayCore {
     private var asks: [StoredAsk] = []
     private var running: [UUID: Task<StoredAsk, Never>] = [:]
     private let log: @Sendable (String) -> Void
-    private let folder: URL
+    private let folder: URL?
+    /// When the provider last heard of a warm-up. nil when it has not since the settings changed.
+    private var warmedAt: ContinuousClock.Instant?
 
     /// Prepares the relay and reads the history of earlier runs, whose sessions stay valid.
+    ///
+    /// `RelayHost.start` makes it before the server, so the history is in memory before the first request can come. The
+    /// file it reads was written by `save` in an earlier run. A phone can go on in a session in which it has asked
+    /// something, and for any other it gets a 404 and opens a new one by itself. The Rust relay has `load_memory` for
+    /// this, which reads the asks and the sessions out of the database. `DirectTransport.init` makes the one of direct
+    /// mode without a folder, so that one reads nothing and starts empty at each launch of the app. In
+    /// `RelayServerTests` a second relay on the same folder plays a restart.
     ///
     /// - Parameters:
     ///   - token: `String`, the one token of this relay, for every phone.
     ///   - name: `String`, how phones list it.
-    ///   - kind: `String`, "ipad" or "iphone".
+    ///   - kind: `String`, "ipad", "iphone", or "direct" for the one that answers this app alone.
     ///   - settings: `LLMSettings`.
     ///   - apiKey: `String`, of the provider.
-    ///   - folder: `URL`, where the history and the photos are kept. A test has one of its own.
+    ///   - folder: `URL?`, where the history and the photos are kept, nil to keep them nowhere: the asks then live as
+    ///     long as this relay. A test has one of its own.
     ///   - log: `@escaping @Sendable (String) -> Void`, gets one line for each ask that has ended.
     init(
         token: String, name: String, kind: String, settings: LLMSettings, apiKey: String,
-        folder: URL = URL.applicationSupportDirectory.appending(path: "relay", directoryHint: .isDirectory),
+        folder: URL? = URL.applicationSupportDirectory.appending(path: "relay", directoryHint: .isDirectory),
         log: @escaping @Sendable (String) -> Void
     ) {
         self.token = token
@@ -73,6 +91,7 @@ actor RelayCore {
         self.apiKey = apiKey
         self.log = log
         self.folder = folder
+        guard let folder else { return }
         try? FileManager.default.createDirectory(
             at: folder.appending(path: "photos"), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: folder.appending(path: "history.json")),
@@ -85,10 +104,19 @@ actor RelayCore {
 
     /// Takes new model settings, for the asks to come. An ask already running keeps those it started with.
     ///
+    /// Called by `RelayHost.applySettings` after a change on the screen of Relay mode, and by `DirectTransport` before
+    /// every request, changed or not. Another provider or key has no open connection yet: the next `warm` opens one.
+    ///
+    /// When something has changed on the screen of Relay mode, `RelayHost.applySettings` calls this in a task. The core
+    /// is an actor, which does one thing at a time, so the change waits for its turn and never lands in the middle of a
+    /// step. Each `ask` hands a copy of the settings to its `LLMClient`, and that copy is what a running ask keeps. On
+    /// the Mac the same change needs another `.env` and a restart.
+    ///
     /// - Parameters:
     ///   - settings: `LLMSettings`.
     ///   - apiKey: `String`.
     func update(settings: LLMSettings, apiKey: String) {
+        if settings != self.settings || apiKey != self.apiKey { warmedAt = nil }
         self.settings = settings
         self.apiKey = apiKey
     }
@@ -97,10 +125,19 @@ actor RelayCore {
 
     /// Finds the route of a request and answers it. Returns once the last of the response is on its way.
     ///
+    /// `HTTPServer.read` starts a task for every complete request in Relay mode, and the handler that `RelayHost.start`
+    /// has set brings it here. In direct mode `DirectTransport.answer` calls it in a task of its own, with a
+    /// `DirectResponder` as the way back. Either way the requests come from `RelayClient` on the phone. Only the health
+    /// check is open to everyone, and for all the rest `authorized` is asked first. Requests take turns on the actor,
+    /// but a turn can also end at an `await`: while one ask waits for its model, the next request is served already.
+    /// The warm-up gets its 204 first, and only then does `warm` refresh the connection to the provider, at most once
+    /// in 20 seconds, as the Mac relays do. The list of sessions is a route of the Mac only, and from the 404 the app
+    /// learns that it has to ask for the current session instead.
+    ///
     /// - Parameters:
     ///   - request: `HTTPRequest`.
-    ///   - responder: `HTTPResponder`, the way back to the phone.
-    func handle(_ request: HTTPRequest, _ responder: HTTPResponder) async {
+    ///   - responder: `any Responder`, the way back to the phone.
+    func handle(_ request: HTTPRequest, _ responder: any Responder) async {
         let path = request.path.split(separator: "/").map(String.init)
         if request.method == "GET", path == ["healthz"] {
             responder.send(status: 200, json: Self.json(Health(ok: true, name: name, kind: kind)))
@@ -112,7 +149,8 @@ actor RelayCore {
         }
         switch (request.method, path.count) {
         case ("POST", 2) where path == ["v1", "warm"]:
-            responder.send(status: 204)
+            responder.send(status: 204, json: Data())
+            await warm()
         case ("POST", 2) where path == ["v1", "sessions"]:
             createSession(responder)
         case ("GET", 3) where path[0] == "v1" && path[1] == "sessions":
@@ -126,7 +164,23 @@ actor RelayCore {
         }
     }
 
+    /// Keeps the connection to the provider open, so that the next ask doesn't pay for a TLS handshake.
+    ///
+    /// Called by `handle` for `POST /v1/warm`, after the reply: nobody waits for it. The app sends one every 25 s while
+    /// its camera is on screen, and Relay mode hears as many as it has phones, so the provider gets one in 20 s, as from
+    /// the Mac relays. The actor serves asks while `LLMClient.warm` waits for the provider.
+    private func warm() async {
+        if let warmedAt, ContinuousClock.now - warmedAt < .seconds(20) { return }
+        warmedAt = .now
+        await LLMClient(settings: settings, apiKey: apiKey).warm()
+    }
+
     /// Compares the request's bearer token with the relay's.
+    ///
+    /// `handle` asks this before every route but the health check, when it has looked at nothing but the method and the
+    /// path. `RelayHost.init` has made the token, and every phone got the same one from the QR code of
+    /// `RelayHost.pairingLink`. After a refusal the app asks once more with `GET /v1/me`, is refused again, and shows
+    /// the sign-in screen for this relay. On the Mac `current_user` is in this place and tells the users apart.
     ///
     /// - Parameter request: `HTTPRequest`.
     /// - Returns: `Bool`, false also when there is no token.
@@ -144,8 +198,13 @@ actor RelayCore {
     ///
     /// Only memory holds it until its first ask is stored.
     ///
-    /// - Parameter responder: `HTTPResponder`.
-    private func createSession(_ responder: HTTPResponder) {
+    /// The phone asks for this through `AppModel.ensureSession`, when the Answer tab opens or at the latest with the
+    /// first question. What the phone says about itself and about the subject is not read. What it is told in return
+    /// shows up in two places of the app: the time limits under Settings, and the model of each under LLM settings. On
+    /// the Mac a session is also a row in the database.
+    ///
+    /// - Parameter responder: `any Responder`.
+    private func createSession(_ responder: any Responder) {
         let id = UUID()
         sessions.insert(id)
         let profiles = Dictionary(
@@ -161,10 +220,15 @@ actor RelayCore {
     /// Sends what a session has asked so far, in the order the asks ended, with the reviews. One still running is not
     /// in it, or, when it is tried again, as it failed before.
     ///
+    /// This answers the History tab of a phone whose relay is an iPad, and that of this device in direct mode.
+    /// `AppModel.loadCurrentSession` asks for the one session in progress, because this relay has no list of sessions.
+    /// The asks come from memory, where the task in `ask` puts each one when it has ended. There are no photos to be
+    /// had here: the route for them exists on the Mac only.
+    ///
     /// - Parameters:
     ///   - sessionText: `String`, the id as the path has it.
-    ///   - responder: `HTTPResponder`.
-    private func history(_ sessionText: String, _ responder: HTTPResponder) {
+    ///   - responder: `any Responder`.
+    private func history(_ sessionText: String, _ responder: any Responder) {
         guard let session = UUID(uuidString: sessionText), sessions.contains(session) else {
             responder.send(status: 404, detail: "unknown session")
             return
@@ -185,10 +249,14 @@ actor RelayCore {
     /// Only memory holds that it ended: after a restart of Relay mode, a session known by its stored asks takes new
     /// ones.
     ///
+    /// When the user starts a new session or signs out, the phone comes here through `RelayClient.endSession`, and does
+    /// not read the reply. From then on `ask` finds the session among the ended ones and answers a new question with a
+    /// 409. One that was answered before can still be replayed, because `ask` looks at the key first.
+    ///
     /// - Parameters:
     ///   - sessionText: `String`, the id as the path has it.
-    ///   - responder: `HTTPResponder`.
-    private func end(_ sessionText: String, _ responder: HTTPResponder) {
+    ///   - responder: `any Responder`.
+    private func end(_ sessionText: String, _ responder: any Responder) {
         guard let session = UUID(uuidString: sessionText), sessions.contains(session) else {
             responder.send(status: 404, detail: "unknown session")
             return
@@ -214,12 +282,20 @@ actor RelayCore {
     /// One key, one ask: an answer or a refusal is replayed, and a phone that sends a running ask again gets its events
     /// all at once, when that ask has ended. An ask that failed is not settled: it runs again under its id.
     ///
+    /// Every ask of a phone arrives here from `handle`, once the token was checked: the form is read with
+    /// `HTTPParser.multipart` and the time limit with `TimeLimit`, then the key, the same for every try of one ask,
+    /// decides between `replay` and `run`. Between the look at the keys and the new entry in `running` there is no
+    /// `await`, so two requests with one key can never both start a model call. The run has a task of its own, which
+    /// goes on when the phone hangs up, and meanwhile the actor serves other phones. At the end the result is in memory
+    /// first, then `finish` tells the phone, and only then does `save` write to the disk, which it skips in direct
+    /// mode, and the log get its line. On the Mac `create_ask` and `run_ask` share this work.
+    ///
     /// - Parameters:
     ///   - request: `HTTPRequest`, a form with `deadline_s` (see `TimeLimit`), the JPEGs under `images` and, when there
     ///     is something to add for the model, `note`.
     ///   - sessionText: `String`, the id as the path has it.
-    ///   - responder: `HTTPResponder`.
-    private func ask(_ request: HTTPRequest, sessionText: String, _ responder: HTTPResponder) async {
+    ///   - responder: `any Responder`.
+    private func ask(_ request: HTTPRequest, sessionText: String, _ responder: any Responder) async {
         guard let key = request.headers["idempotency-key"].flatMap(UUID.init(uuidString:)) else {
             responder.send(status: 422, detail: "Idempotency-Key must be a UUID")
             return
@@ -289,16 +365,23 @@ actor RelayCore {
     /// At the deadline a phone without an answer gets a `timeout`. The model has `TimeLimit.grace` more, then the call
     /// is cut: an answer in that time still goes out, marked late. `done` is left to the caller, once the ask is stored.
     ///
+    /// `ask` starts this in a task, and it is not bound to the actor, so the questions of several phones run side by
+    /// side. After `accepted` three tasks work at the same time: one reads `LLMClient.stream` and sends the `answer`
+    /// event, one sleeps until `TimeLimit.deadline` and looks whether that has happened, and one sleeps until
+    /// `TimeLimit.end` and cancels the first. When the first has ended, the two others are cancelled, the `review`
+    /// event goes out, and `ask` keeps the result, where `run_ask` on the Mac writes it to the database. When the iPad
+    /// app leaves the screen, iPadOS suspends it, and every ask stands still with it.
+    ///
     /// - Parameters:
     ///   - client: `LLMClient`, with the settings of the moment the ask came in.
     ///   - images: `[Data]`, JPEGs, first page first.
     ///   - note: `String?`, for the model, as the phone sent it. Never logged.
     ///   - limit: `TimeLimit`, whose clock the times sent to the phone are read from.
     ///   - askID: `UUID`, a new one, or that of the try that failed before.
-    ///   - responder: `HTTPResponder`.
+    ///   - responder: `any Responder`.
     /// - Returns: `AskResult` with its questions, whatever the outcome.
     private static func run(
-        client: LLMClient, images: [Data], note: String?, limit: TimeLimit, askID: UUID, responder: HTTPResponder
+        client: LLMClient, images: [Data], note: String?, limit: TimeLimit, askID: UUID, responder: any Responder
     ) async -> AskResult {
         let profile = DeadlineProfile.resolve(deadline: limit.seconds, settings: client.settings)
         responder.startEvents()
@@ -382,10 +465,15 @@ actor RelayCore {
 
     /// Sends the last event of an ask, `done`, which has no questions in it, and ends the stream.
     ///
+    /// `ask` calls this once the result is in memory, and `replay` at the end of its events. On the phone
+    /// `AskItem.apply` takes it as the end of the ask, good or bad. This relay says nothing about stored photos, so
+    /// after an answer the phone lets go of its own copies. `RelayClient.ask` waits for exactly this event: a
+    /// connection that ends without it counts as lost, and the same ask is sent again.
+    ///
     /// - Parameters:
     ///   - stored: `StoredAsk`.
-    ///   - responder: `HTTPResponder`.
-    private static func finish(_ stored: StoredAsk, _ responder: HTTPResponder) {
+    ///   - responder: `any Responder`.
+    private static func finish(_ stored: StoredAsk, _ responder: any Responder) {
         var result = stored.result
         result.questions = nil
         responder.event("done", json(result))
@@ -396,10 +484,15 @@ actor RelayCore {
     ///
     /// Two things are not stored, so not sent again: a `timeout`, and an answer whose call then failed.
     ///
+    /// This is for a key that `ask` knows already: the question was answered or refused before, or it was still running
+    /// and has just ended. That happens when a phone lost its connection and `RelayClient.ask` sends the same request
+    /// again. To the phone the events look like those of a live ask, only that they come all at once. The `replay` of
+    /// the Mac relays also stores photos that are still missing in the photo store.
+    ///
     /// - Parameters:
     ///   - stored: `StoredAsk`.
-    ///   - responder: `HTTPResponder`.
-    private static func replay(_ stored: StoredAsk, _ responder: HTTPResponder) {
+    ///   - responder: `any Responder`.
+    private static func replay(_ stored: StoredAsk, _ responder: any Responder) {
         let result = stored.result
         let questions = result.questions ?? []
         responder.startEvents()
@@ -422,9 +515,16 @@ actor RelayCore {
     // MARK: Local history
 
     /// Writes the history and the photos of an ask to this device. A write that fails is ignored: the phone has its
-    /// answer.
+    /// answer. Without a folder nothing is written, and the history in memory keeps its length.
+    ///
+    /// Called by `ask` once `done` has gone out, so the phone waits for none of it.
     ///
     /// The photos stay when their ask leaves the history.
+    ///
+    /// The writing happens on the actor, and another request has to wait until it is over. At the next start of Relay
+    /// mode `init` reads `history.json` back, but nothing in the app reads the photos again. The core that
+    /// `DirectTransport` makes for direct mode has no folder, so there it only trims the list in memory. On the Mac
+    /// PostgreSQL and the photo store do this job.
     ///
     /// - Parameters:
     ///   - stored: `StoredAsk`, already in `asks`.
@@ -433,6 +533,7 @@ actor RelayCore {
         // ponytail: rewrites the whole history file per ask and keeps the last 500. Fine for a classroom;
         // move to SQLite (or sync to the Mac relay) if an iPad must hold months of questions.
         if asks.count > 500 { asks.removeFirst(asks.count - 500) }
+        guard let folder else { return }
         try? Wire.encoder.encode(asks).write(to: folder.appending(path: "history.json"), options: .atomic)
         guard let askID = stored.result.askId else { return }
         for (index, jpeg) in images.enumerated() {
@@ -441,6 +542,10 @@ actor RelayCore {
     }
 
     /// Encodes a value as the contract writes it, in snake_case.
+    ///
+    /// Every event and every reply that is not a refusal is written here, just before `HTTPResponder` sends it. The
+    /// encoder stands in `Wire` beside the decoder the phone reads with, so both sides spell a field alike. The short
+    /// routes call this on the actor, the tasks of `run` outside of it and perhaps at the same moment.
     ///
     /// - Parameter value: `T`.
     /// - Returns: `Data`, `{}` when it cannot be encoded.

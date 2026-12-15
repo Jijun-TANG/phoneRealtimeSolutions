@@ -31,6 +31,9 @@ enum Samples {
         """#
 
     /// The stream as the app receives it: `URLSession.AsyncBytes.lines` drops the empty lines.
+    ///
+    /// The tests give it to `FakeTransport` as the reply to an ask, as a whole or only its beginning. Two lines make
+    /// one event, so the first four are `accepted` and `answer`.
     static var askStreamLines: [String] {
         askStream.split(separator: "\n").map(String.init)
     }
@@ -109,6 +112,13 @@ enum Samples {
 
     /// The default: neither is set up.
     static let authConfigEmailOnly = #"{"providers":["email","passkey"],"google_client_id":null,"signup":"invite"}"#
+
+    /// A relay that takes everyone, with an email and a password: `SIGN_UP=open`, the setting a relay starts with.
+    static let authConfigOpen = #"{"providers":["email","passkey"],"google_client_id":null,"signup":"open"}"#
+
+    /// The same with a Supabase project: its page signs people in with Google, Apple or a confirmed email.
+    static let authConfigOnline =
+        #"{"providers":["email","passkey","supabase"],"google_client_id":null,"signup":"open","supabase_url":"https://abcdefghijklmnopqrst.supabase.co/auth/v1","supabase_key":"sb_publishable_abcDEF-123_456","page_url":"http://my-mac.local:8000"}"#
 
     /// `POST /v1/auth/challenge`.
     static let authChallenge = #"{"nonce":"YvO3isSN1QSky91z6rIqgQAAAABrGee_mIO84SEmvSFkDGiSDk6k1A","expires_in":600}"#

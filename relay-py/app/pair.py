@@ -21,6 +21,13 @@ async def main() -> None:
 
     Pairing the name of a disabled user enables it again (store.accounts.upsert_user).
 
+    `asyncio.run` starts this when somebody types `python -m app.pair` on the Mac, in a process of its own beside a
+    relay that may be running. `store.start` comes before any user is looked up and also applies missing migrations, so
+    pairing works even when the relay has never run. `upsert_user` then gives the user, and `make_token` signs the
+    token: the app reads it from the link behind the QR code, the practice page from the end of its address. A running
+    relay is not told. It accepts a new token at once, because a token that its remembered row refuses makes it read the
+    row again; after `--revoke` the old tokens can still work there for up to 30 seconds.
+
     Raises:
         SystemExit: The configuration cannot work (config.check).
     """

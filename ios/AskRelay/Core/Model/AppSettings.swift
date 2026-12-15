@@ -16,6 +16,9 @@ enum ExplanationLanguage: String, CaseIterable, Sendable {
     case french = "fr"
 
     /// How the ask's note names it; nil when there is nothing to say.
+    ///
+    /// `AskNote.compose` puts it into the note of a question, in the sentence that asks for the language of the
+    /// explanations.
     var nameForTheModel: String? {
         switch self {
         case .question: nil
@@ -25,6 +28,8 @@ enum ExplanationLanguage: String, CaseIterable, Sendable {
     }
 
     /// The row of the language picker in LLM settings.
+    ///
+    /// `LLMSettingsView` shows it in its picker. The model never sees these words: `nameForTheModel` is there for that.
     var label: String {
         switch self {
         case .question: "Same as the question"
@@ -54,10 +59,17 @@ struct AppSettings: Equatable, Sendable {
     private(set) var instruction = ""
 
     /// The settings of a new install.
+    ///
+    /// The app itself never calls it: on a phone that has stored nothing yet, `init(defaults:)` gives the same values.
+    /// `AppSettingsTests` uses it to check exactly that, and to start from settings it knows.
     init() {}
 
     /// Loads the stored settings. A missing one gets its default, and so does a photo size or a language this version
     /// does not offer.
+    ///
+    /// At each launch `AppModel.init` loads the settings with it, and finds what `save` has written. The time limit is
+    /// taken as it was stored, because only the relay knows which ones it offers. `ensureSession` corrects it as soon
+    /// as a session is open.
     ///
     /// - Parameter defaults: `UserDefaults`
     init(defaults: UserDefaults) {
@@ -75,6 +87,10 @@ struct AppSettings: Equatable, Sendable {
 
     /// Stores every setting, whichever one changed.
     ///
+    /// `AppModel` calls it from the observer of its `settings`, the code that Swift runs at every change, so a switch
+    /// in `SettingsView` is stored the moment it is moved. No screen needs a button for it or has to remember it.
+    /// `init(defaults:)` reads the same keys at the next launch.
+    ///
     /// - Parameter defaults: `UserDefaults`
     func save(to defaults: UserDefaults) {
         defaults.set(confirmBeforeSending, forKey: "confirmBeforeSending")
@@ -89,6 +105,10 @@ struct AppSettings: Equatable, Sendable {
 
     /// Stores the subject trimmed and cut to the relay's limit.
     ///
+    /// The answer tells `AppModel.setSubject` whether it has to drop the session. `clean` goes first, so a space more
+    /// at the end does not count as a new subject. The observer in `AppModel` then stores the changed value with
+    /// `save`.
+    ///
     /// - Parameter text: `String`, as typed.
     /// - Returns: `Bool`, false when that changes nothing (a new subject needs a new session, an unchanged one must not
     ///   cost one).
@@ -101,6 +121,9 @@ struct AppSettings: Equatable, Sendable {
 
     /// Stores the instruction trimmed and cut to `instructionLimit`.
     ///
+    /// `AppModel.setInstruction` has no use for the answer, because a new instruction needs no new session. The text
+    /// comes out again in `note`, which `AppModel.ask` reads for every question.
+    ///
     /// - Parameter text: `String`, as typed.
     /// - Returns: `Bool`, false when that changes nothing.
     mutating func setInstruction(_ text: String) -> Bool {
@@ -111,11 +134,17 @@ struct AppSettings: Equatable, Sendable {
     }
 
     /// The `note` of the next ask, from the language and the instruction (see `AskNote`).
+    ///
+    /// `AppModel.ask` reads it at the moment of sending and keeps the text in the `AskItem`. Without one the request
+    /// carries no note, and the relay uses its own sentence.
     var note: String? {
         AskNote.compose(language: explanationLanguage, instruction: instruction)
     }
 
     /// Trims a text and cuts it to its limit, then trims what the cut left at the end.
+    ///
+    /// `setSubject` and `setInstruction` clean what was typed, `init(defaults:)` what was stored, and `AppModel.retry`
+    /// the words of Try again. Because it counts as the relay does, a subject that passes here is not refused there.
     ///
     /// - Parameters:
     ///   - text: `String`
@@ -128,10 +157,13 @@ struct AppSettings: Equatable, Sendable {
     }
 }
 
-/// The role, the relays and the active relay, stored exactly as the first version of the app
-/// stored them, and the name a relay's token has in the secret store.
+/// The role, the relays, the active relay and direct mode, and the name a relay's token has in the secret store. The
+/// first three are stored exactly as the first version of the app stored them.
 enum StoredState {
     /// Reads what this device does.
+    ///
+    /// `AppModel.init` reads it first of all. `AppModel.route` looks at the role before anything else, so a device that
+    /// was left in Relay mode starts as a relay again.
     ///
     /// - Parameter defaults: `UserDefaults`
     /// - Returns: `AppRole`, scanner on a new install.
@@ -140,6 +172,9 @@ enum StoredState {
     }
 
     /// Stores what this device does.
+    ///
+    /// The observer of `role` in `AppModel` calls it. The role changes when the user starts or stops Relay mode, and
+    /// when a link or a sign-in turns the device back into a scanner.
     ///
     /// - Parameters:
     ///   - role: `AppRole`
@@ -150,6 +185,9 @@ enum StoredState {
 
     /// Reads the saved relays: JSON made by a plain `JSONEncoder`, kept as `Data`.
     ///
+    /// `AppModel.init` reads the list, and then looks in the Keychain for the token of each relay under the name that
+    /// `tokenKey` gives. An empty list leads to the welcome screen.
+    ///
     /// - Parameter defaults: `UserDefaults`
     /// - Returns: `[RelayProfile]`, empty when there are none, or none that can be read.
     static func relays(in defaults: UserDefaults) -> [RelayProfile] {
@@ -157,6 +195,9 @@ enum StoredState {
     }
 
     /// Stores the relays, without their tokens.
+    ///
+    /// Every change of `relays` in `AppModel` ends here: after a pairing link, after a sign-in, and when a relay is
+    /// removed. The tokens take another way, through `AppModel.setToken` into the Keychain.
     ///
     /// - Parameters:
     ///   - relays: `[RelayProfile]`, all of them.
@@ -168,6 +209,9 @@ enum StoredState {
 
     /// Reads which relay was in use.
     ///
+    /// `AppModel.init` reads it right after the list of relays. The relay it names may be gone: `AppModel.activeRelay`
+    /// then takes the first one of the list.
+    ///
     /// - Parameter defaults: `UserDefaults`
     /// - Returns: `UUID?`, nil when none was chosen.
     static func activeRelayID(in defaults: UserDefaults) -> UUID? {
@@ -175,6 +219,9 @@ enum StoredState {
     }
 
     /// Stores which relay is in use.
+    ///
+    /// `AppModel` stores its `activeRelayID` with it at every change: another relay, a sign-in or a removal. Because of
+    /// it the app opens on the same relay at the next launch.
     ///
     /// - Parameters:
     ///   - activeRelayID: `UUID?`, nil to forget it.
@@ -187,7 +234,28 @@ enum StoredState {
         }
     }
 
+    /// Reads whether direct mode was on when the app last ran. `AppModel.init` reads it before the first screen is drawn.
+    ///
+    /// - Parameter defaults: `UserDefaults`
+    /// - Returns: `Bool`, false on a new install, and on a phone updated from a version without the mode.
+    static func isDirect(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: "direct")
+    }
+
+    /// Stores whether direct mode is on. Called by `AppModel.isDirect` at each change, so the next launch starts there.
+    ///
+    /// - Parameters:
+    ///   - isDirect: `Bool`
+    ///   - defaults: `UserDefaults`
+    static func save(isDirect: Bool, to defaults: UserDefaults) {
+        defaults.set(isDirect, forKey: "direct")
+    }
+
     /// Names the place of a relay's token in the Keychain.
+    ///
+    /// `AppModel.init` reads a token under this name, and `AppModel.setToken` writes or deletes it there. The id in it
+    /// belongs to the saved relay and stays the same when that gets a new name or a new token, so no old token is left
+    /// behind.
     ///
     /// - Parameter relayID: `UUID`
     /// - Returns: `String`, `relay-token.<relay uuid>`.
@@ -201,6 +269,9 @@ extension UserDefaults {
     ///
     /// `object(forKey:) as? Int` does not bridge the same way on every platform: ask for the type.
     ///
+    /// `AppSettings` reads the photo size and the time limit with it at launch. Asked directly, `UserDefaults` answers
+    /// 0 for a number that was never stored, and nobody could tell that from a real value.
+    ///
     /// - Parameters:
     ///   - key: `String`
     ///   - value: `Int`, the default.
@@ -210,6 +281,9 @@ extension UserDefaults {
     }
 
     /// Reads a yes or no, or its default when none was stored.
+    ///
+    /// `AppSettings` reads its switches with it at launch. Asked directly, `UserDefaults` answers false for a switch
+    /// that was never stored, but Confirm before sending and the haptics are on in a new app.
     ///
     /// - Parameters:
     ///   - key: `String`

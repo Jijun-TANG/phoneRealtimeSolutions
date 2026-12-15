@@ -35,7 +35,7 @@ struct RootView: View {
             .onChange(of: model.notice) { _, notice in
                 if let notice { AccessibilityNotification.Announcement(notice.text).post() }
             }
-            .alert("New relay", isPresented: isAskingAboutLink, presenting: model.pendingLink) { _ in
+            .alert(model.pendingLink?.title ?? "", isPresented: isAskingAboutLink, presenting: model.pendingLink) { _ in
                 Button("Continue") { model.confirmPendingLink() }
                 Button("Cancel", role: .cancel) { model.dismissPendingLink() }
             } message: { link in
@@ -44,6 +44,10 @@ struct RootView: View {
     }
 
     /// The one place a screen is chosen. Every case is named: a new route does not compile until it has a screen.
+    ///
+    /// `RootView.body` places it below the banner that all screens share. No code jumps from one of these screens to
+    /// another: SwiftUI draws this again as soon as `AppModel.route` gives a different answer, for instance after
+    /// `AppModel.setToken` has stored a token, or when the device becomes a relay.
     @ViewBuilder private var screen: some View {
         switch model.route {
         case .relayMode: RelayModeView(model: model)
@@ -56,6 +60,9 @@ struct RootView: View {
     /// True while a link to an unknown relay waits for the user's yes. Each button says what happens
     /// to the link, so closing the alert changes nothing by itself: whichever of the two SwiftUI
     /// does first (reset this, call the button), the answer is the same.
+    ///
+    /// `AppModel.handle` fills `pendingLink`, and that makes this true and brings up the alert in `RootView.body`. It
+    /// turns false again once `confirmPendingLink` or `dismissPendingLink` has emptied it.
     private var isAskingAboutLink: Binding<Bool> {
         Binding(get: { @MainActor in model.pendingLink != nil }, set: { @MainActor _ in })
     }

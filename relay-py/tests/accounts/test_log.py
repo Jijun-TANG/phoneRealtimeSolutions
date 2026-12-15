@@ -37,6 +37,11 @@ def test_the_access_log_drops_the_query_however_uvicorn_sets_up_its_logging():
     uvicorn's access line carries the request target, and the query of GET /v1/search is the words
     someone typed. The filter is on the logger: it holds when uvicorn configured logging before it
     imported the app (the command line) and when it does so afterwards (uvicorn.run(app)).
+
+    Neither the relay nor the database is needed. `app/main.py` puts the filter `NoQueryInAccessLog` on the logger of
+    uvicorn, the server that runs the relay, as soon as it is imported. The test sends lines through `access` and
+    catches them with `Seen`, first with the logging as it is, then after uvicorn has set up its own. The logger belongs
+    to the whole process, so at the end it gets back the handlers and the level it had.
     """
     import logging.config
 
@@ -50,6 +55,10 @@ def test_the_access_log_drops_the_query_however_uvicorn_sets_up_its_logging():
         def emit(self, record: logging.LogRecord) -> None:
             """Keep one line.
 
+            The `logging` module calls this when `access` has written a line. The filter sits on the logger itself,
+            before any handler, so the query is already gone when the line arrives here. At the end the test compares
+            all that `seen` holds with the lines it expects.
+
             Args:
                 record (logging.LogRecord): The access line, past the filter.
             """
@@ -57,6 +66,10 @@ def test_the_access_log_drops_the_query_however_uvicorn_sets_up_its_logging():
 
     def access(target: str) -> None:
         """Log a request with the call uvicorn makes for every one (h11_impl, httptools_impl).
+
+        In each round the test logs a search, whose words have to disappear, and a path without a query, which has to
+        stay as it is. The pieces go out as separate arguments, the way uvicorn passes them, because the filter shortens
+        those and not the finished line. `Seen.emit` then receives what is left.
 
         Args:
             target (str): The path and its query.
@@ -87,6 +100,13 @@ def test_the_log_of_the_whole_run_holds_none_of_the_secrets(client, providers):
 
     It makes a run of its own first, so that it means something alone too: every kind of secret goes
     through once.
+
+    `pytest_collection_modifyitems` has put this at the end, so by now `LOG` holds the lines of all the account tests
+    and `SECRETS` what they typed or received. The round it adds goes through a sign-up, Google, a passkey and the app
+    codes, with a few refusals, a sign-out everywhere and a deletion in between. Before the search it makes sure that
+    both lists are well filled, since a search in an empty log would find nothing either. Then every secret is looked
+    for in the whole text. Last of all one is logged on purpose, to see that the search does find it, and is taken out
+    again.
 
     Args:
         client (TestClient): The relay, in process.

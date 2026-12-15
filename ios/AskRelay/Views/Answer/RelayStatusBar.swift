@@ -2,7 +2,8 @@
 
 import SwiftUI
 
-/// The active relay's name, its dot and its round-trip time, in one line over the picture.
+/// The active relay's name, its dot and its round-trip time, in one line over the picture. Direct mode has a name only:
+/// there is no relay to time, and how far the model is shows with the first answer.
 struct RelayStatusBar: View {
     let model: AppModel
 
@@ -14,11 +15,13 @@ struct RelayStatusBar: View {
                 } icon: {
                     Image(systemName: Shown.symbol(ofRelay: relay.kind))
                 }
-                StatusDot(model: model)
-                Text(model.status.text)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.soft)
-                    .accessibilityHidden(true)  // the dot's label says it
+                if !model.isDirect {
+                    StatusDot(model: model)
+                    Text(model.status.text)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.soft)
+                        .accessibilityHidden(true)  // the dot's label says it
+                }
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(Theme.ink)

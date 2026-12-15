@@ -13,6 +13,12 @@ import Testing
 struct RelayModeContractTests {
     /// Built as RelayCore, LLMReply and LLMClient build them, sent in the contract's snake_case, read back as the
     /// phone does.
+    ///
+    /// The values are made in the order in which a phone would meet them: the health of the relay, a session, the
+    /// events of an ask, and the history that is asked for later. `sent` writes them as `RelayCore` does. The session
+    /// and the history are then read back with `Wire.decoder`, as `RelayClient` does on the phone. One thing must be
+    /// missing: a relay without a photo store may not send `photos_stored`, or the phone would take it for a word about
+    /// its photos.
     @Test func relayModeStillBuildsEveryWireValueTheSameWay() throws {
         let askID = UUID()
         let session = UUID()
@@ -60,6 +66,10 @@ struct RelayModeContractTests {
 
         /// The JSON a phone would get.
         ///
+        /// It does what the private `json` of `RelayCore` does with `Wire.encoder`. Only a failure is treated
+        /// differently: here it ends the test, while `RelayCore` would send an empty object. The test looks for names
+        /// in the text that comes back, or gives it to `Wire.decoder`.
+        ///
         /// - Parameter value: `some Encodable`.
         /// - Returns: `String`.
         /// - Throws: `EncodingError`, which fails the test.
@@ -93,8 +103,16 @@ struct RelayModeContractTests {
     }
 
     /// RelayModeView.swift: `@Bindable var model: AppModel`, and its last button, `model.role = .scanner`.
+    ///
+    /// An `AppModel` over the fakes is switched to Relay mode and back by setting `role`, as the buttons of the two
+    /// screens do it. `route` must follow at once, because `RootView` chooses the screen by it. Each change is in the
+    /// settings store immediately, so an iPad that is started again comes up as what it was.
     @MainActor @Test func relayModeViewStillBindsTheModelAndLeavesRelayMode() {
         /// Compiles for what `@Bindable` accepts.
+        ///
+        /// There is nothing in its body: the compiler checks the demand on the type, and at run time nothing happens.
+        /// `RelayModeView` declares its model with `@Bindable`, so `AppModel` has to stay a class that SwiftUI can
+        /// observe. For the other screens `ViewContractTests` has a helper of the same kind.
         ///
         /// - Parameter _: `Model.Type`, the app model.
         func bindable<Model: AnyObject & Observable>(_: Model.Type) {}

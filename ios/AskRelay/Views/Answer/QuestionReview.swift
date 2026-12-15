@@ -50,6 +50,10 @@ struct QuestionReview: View {
 
     /// One choice as printed: its letter, its text, and under a wrong one what is wrong with it.
     ///
+    /// `body` calls it for each choice of a multiple-choice question, in the order the relay sent them. The right one
+    /// is bold and gets its green check mark from `mark`. A hit of the search brings no choices, so `SearchHitView`
+    /// shows no such row: there the answer is written out below the question.
+    ///
     /// - Parameters:
     ///   - choice: `Choice`.
     ///   - isCorrect: `Bool`, whether it is the answer.
@@ -78,6 +82,9 @@ struct QuestionReview: View {
     // MARK: The margin
 
     /// The question's number, when it has one to tell it from the others.
+    ///
+    /// `body` lays it over the first line of the question. The number comes from the view around it: `AskCard` and
+    /// `PastAskSection` pass one only when the photo held more than one question, and `SearchHitView` never does.
     @ViewBuilder private var numberInMargin: some View {
         if let number {
             inMargin(Text("\(number)").font(.headline.monospacedDigit()).foregroundStyle(Theme.soft))
@@ -86,6 +93,10 @@ struct QuestionReview: View {
     }
 
     /// A teacher's mark beside the line it judges.
+    ///
+    /// `row` uses it for the check mark of the right choice. `body` uses it for the pencil beside a fill-in answer, and
+    /// for the question mark beside the warning that the vision model was not sure of its answer. `inMargin` then moves
+    /// the symbol to the left of the red line, which `body` draws behind the whole question.
     ///
     /// - Parameters:
     ///   - symbol: `String`, an SF Symbol.
@@ -99,6 +110,10 @@ struct QuestionReview: View {
     }
 
     /// Moves what is drawn over the start of a line into the margin, at the left of the red line.
+    ///
+    /// `mark` and `numberInMargin` both go through here, so everything in the margin stands at the same distance from
+    /// the text. `body` keeps exactly that room free on the left: the two are tied together by `marginWidth`, and one
+    /// cannot change without the other.
     ///
     /// - Parameter content: `some View`.
     /// - Returns: `some View`.

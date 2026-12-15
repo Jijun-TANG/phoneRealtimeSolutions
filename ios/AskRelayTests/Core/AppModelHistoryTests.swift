@@ -17,6 +17,10 @@ struct AppModelHistoryTests {
 
     /// One row of `GET /v1/sessions`. Without an ask its median is null.
     ///
+    /// `historyListsTheSessionsThatHoldQuestionsNewestFirst` writes its three rows with this, because the captured
+    /// reply has a single row. The test chooses the date and the number of asks, by which `AppModel.reloadHistory`
+    /// sorts and filters. The other fields must be there too, or `SessionSummary` could not be decoded.
+    ///
     /// - Parameters:
     ///   - id: `String`, a UUID.
     ///   - started: `String`, a date as a relay writes it.
@@ -28,6 +32,11 @@ struct AppModelHistoryTests {
     }
 
     /// The phone sorts and filters itself: an older relay still lists sessions nobody asked anything in.
+    ///
+    /// The three rows come in the wrong order, and in one of them nothing was asked. `AppModel.reloadHistory` starts a
+    /// task and returns at once, so the test can look in between: the list is loading, and no sentence is shown yet.
+    /// Then it waits for the task and finds the two sessions with questions, the newer one first. `HistoryView` shows
+    /// them as they stand in `AppModel.history`.
     @Test func historyListsTheSessionsThatHoldQuestionsNewestFirst() async {
         let (model, _) = bench.signedIn()
         let old = "11111111-1111-4111-8111-111111111111"
@@ -55,6 +64,10 @@ struct AppModelHistoryTests {
     }
 
     /// A session without an ask is no history: the list is empty and the sentence says what will fill it.
+    ///
+    /// The relay answers with one session that was opened and never used, and `AppModel.reloadHistory` leaves it out.
+    /// `HistoryState.message` then knows that a load has finished and that there is nothing to list, and it gives
+    /// `HistoryView` the words for that. Before the first load has finished it says nothing.
     @Test func anEmptyHistorySaysSo() async {
         let (model, _) = bench.signedIn()
         bench.transport.on("GET", "/v1/sessions", .json(Samples.sessionsListEmptySession))
@@ -64,6 +77,10 @@ struct AppModelHistoryTests {
     }
 
     /// A missing Python relay and a missing network have different sentences, and the next good load clears both.
+    ///
+    /// Three replies stand in line for the same route: the 502 that the Rust relay sends while the Python relay is not
+    /// running, a timeout, and a good list. Each call of `AppModel.reloadHistory` takes one, as each tap on Try again
+    /// in `HistoryView` would. The reason goes into `history.failure`, where the list would be, and not on the banner.
     @Test func aFailedHistorySaysWhyAndLoadsAgain() async {
         let (model, _) = bench.signedIn()
         bench.transport.on(
@@ -83,6 +100,11 @@ struct AppModelHistoryTests {
 
     /// The iPad relay: before the first photo a sentence, then the session in progress, and never a sign-out.
     ///
+    /// It runs once with a 404 and once with a 405, the two ways a relay says that it has no such route.
+    /// `AppModel.reloadHistory` then goes on to `loadCurrentSession`, which needs an open session: at first there is
+    /// none, so only a sentence is shown. `AppModel.prepare` opens one, and the next load fetches it with its
+    /// questions. The test also looks at `AppModel.route`, because neither answer may be taken for a refused token.
+    ///
     /// - Parameter status: `Int`, how such a relay answers `GET /v1/sessions`.
     @Test(arguments: [404, 405])
     func aRelayWithoutHistoryShowsTheCurrentSessionOnly(status: Int) async {
@@ -92,7 +114,7 @@ struct AppModelHistoryTests {
 
         await model.reloadHistory().value  // no session yet
         #expect(model.history.currentSessionOnly && model.history.current == nil && model.history.failure == nil)
-        #expect(model.history.message?.hasPrefix("This relay keeps no history.") == true && model.route == .tabs)
+        #expect(model.history.message?.hasPrefix("No history is kept here.") == true && model.route == .tabs)
 
         await model.prepare()
         model.pause()
@@ -101,6 +123,10 @@ struct AppModelHistoryTests {
     }
 
     /// A failure belongs to its session, and the next try clears it.
+    ///
+    /// `SessionDetailView` calls `AppModel.loadSession` when a row of the history is opened. The scripted relay does
+    /// not answer the first time, and the reason is kept under the id of that session, apart from the list and the
+    /// banner. The second call takes it away before it asks again, and the captured session arrives with its questions.
     @Test func aSessionOpensWithItsAsksAndTheirReviews() async throws {
         let (model, _) = bench.signedIn()
         let id = try #require(UUID(uuidString: Bench.sessionID))
@@ -116,6 +142,11 @@ struct AppModelHistoryTests {
     }
 
     /// A hit has no choices, so the answer is written out: "B. Canberra".
+    ///
+    /// `AppModel.search` takes the spaces off the words, starts the request in a task and returns, so the test can see
+    /// the state while the search runs. Then `SearchHit.review` makes a `Question` of the hit, which is the form that
+    /// `SearchHitView` shows. The second search finds nothing and gets its sentence. The third is an empty field: it
+    /// takes the sentence away and asks nothing.
     @Test func searchFindsPastQuestionsAndAHitOpensAsAReview() async throws {
         let (model, _) = bench.signedIn()
         bench.transport.on("GET", "/v1/search", .json(Samples.search), .json("[]"))
@@ -148,6 +179,11 @@ struct AppModelHistoryTests {
     }
 
     /// Typing goes on while a search runs: a slow reply must not replace the newer one.
+    ///
+    /// The first reply is scripted to take thirty seconds, so the first search is still under way when the second
+    /// begins. The test waits until its request has left, since a task that has not started yet would prove nothing.
+    /// `AppModel.search` then cancels that task before it makes its own, the wait inside `FakeTransport.reply` breaks
+    /// off, and the old task leaves `history` alone. What is there at the end belongs to the second search only.
     @Test func aNewSearchCancelsThePreviousOne() async {
         let (model, _) = bench.signedIn()
         var slow = FakeTransport.Reply.json(Samples.search)
@@ -164,7 +200,12 @@ struct AppModelHistoryTests {
                 && model.notice == nil)
     }
 
-    /// The iPad relay has no such route, and on the Mac search lives in the Python relay.
+    /// The iPad relay and direct mode have no such route, and on the Mac search lives in the Python relay.
+    ///
+    /// The two searches meet two refusals. The 404 is how a relay without search answers, here an iPad, and
+    /// `AppModel.search` turns it into `Notice.searchNeedsMac` whatever the relay's own sentence. For the 502
+    /// `AppModel.historyNotice` has words of its own. Both end in `history.searchFailure`, from where
+    /// `HistoryState.searchMessage` brings them under the search field. The phone stays signed in.
     @Test func aSearchThatFailsSaysWhy() async {
         let (model, _) = bench.signedIn(kind: "ipad")
         bench.transport.on(
@@ -172,13 +213,18 @@ struct AppModelHistoryTests {
             .status(502, detail: "the Python relay does not answer"))
         await model.search("capitale").value
         #expect(
-            model.history.searchMessage == "this relay has no such route (404)" && model.history.hits.isEmpty
+            model.history.searchMessage == "Search needs the Mac relay." && model.history.hits.isEmpty
                 && model.route == .tabs)
         await model.search("capitale").value
         #expect(model.history.searchFailure == .historyNeedsPython)
     }
 
     /// The route needs the token, so the screen cannot load it by address. A photo that is gone is nil, not a notice.
+    ///
+    /// `QuestionPhoto`, on the screen of a past question, calls `AppModel.photo` when the user wants to see the
+    /// picture. The scripted relay gives three bytes the first time and a 404 the second time, as when the photo is no
+    /// longer kept. The model hands the bytes on as they are, and whether they make a picture is for the screen to find
+    /// out.
     @Test func thePhotoOfAQuestionIsFetchedWithTheToken() async throws {
         let (model, _) = bench.signedIn()
         let question = try #require(UUID(uuidString: "24bd5061-01a8-4121-a293-952cef10388b"))
@@ -190,6 +236,10 @@ struct AppModelHistoryTests {
     }
 
     /// Choosing a relay empties the tab: one relay's questions never show under another.
+    ///
+    /// A list and a search are loaded first, so that there is something to forget. `AppModel.select` is then called for
+    /// the relay that is in use already, and `resetSession` empties the history before the relay is asked anything. The
+    /// comparison with a new `HistoryState` covers every field at once, those of the search included.
     @Test func historyIsForgottenWithTheRelay() async {
         let (model, relay) = bench.signedIn()
         bench.transport.on("GET", "/v1/sessions", .json(Samples.sessionsList))

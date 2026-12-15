@@ -10,12 +10,19 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
 
     /// Wraps a date.
     ///
+    /// The app itself never calls it, because its dates come out of a relay's reply and are made by `init(from:)`.
+    /// `WireDateTests` begins with a moment it knows, wraps it here and compares the text.
+    ///
     /// - Parameter date: `Date`, kept as it is.
     init(_ date: Date) {
         self.date = date
     }
 
     /// Reads a date out of a relay's JSON.
+    ///
+    /// `JSONDecoder` calls it for each date in an account, a session or a search hit, while `RelayClient.decode` reads
+    /// the reply. `parse` does the reading. One date it cannot read makes the whole reply a `badResponse`, so no screen
+    /// ever shows half of it.
     ///
     /// - Parameter decoder: `any Decoder`, at a JSON string.
     /// - Throws: `DecodingError` when it is no string, or not a date as the relays write them.
@@ -30,6 +37,10 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
 
     /// Writes the date as `text`, which `init(from:)` reads back.
     ///
+    /// No request and no file of the app holds such a date today. It is here because the types around it, `Account` for
+    /// one, can be written as well as read. `WireDateTests` writes a date and reads it back, to see that nothing is
+    /// lost on the way.
+    ///
     /// - Parameter encoder: `any Encoder`, where one JSON string goes.
     /// - Throws: `EncodingError` from the encoder.
     func encode(to encoder: any Encoder) throws {
@@ -38,6 +49,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
     }
 
     /// Puts the earlier date first.
+    ///
+    /// `AppModel.reloadHistory` sorts the sessions with it and puts the newest on top. The Mac relay sends them in that
+    /// order already, but the list does not have to rely on it.
     ///
     /// - Parameters:
     ///   - a: `WireDate`
@@ -53,11 +67,20 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
     ///
     /// Integer arithmetic only: no formatter, no calendar, the same on every platform.
     ///
+    /// `init(from:)` brings the text of one JSON field. It is read from left to right with `digits` and `skip`, which
+    /// take what they have read off the front. Then `daysIn` tells whether the day exists, and `daysFrom1970` turns it
+    /// into a number of days, to which the time of day is added and the offset is taken off. `Shown.date` later writes
+    /// the result in the language of the phone.
+    ///
     /// - Parameter text: `String`, what the relay sent.
     /// - Returns: `Date?`, nil for anything else, a 30 February included.
     static func parse(_ text: String) -> Date? {
         var bytes = text.utf8[...]
         /// Takes a number off the front of `bytes`.
+        ///
+        /// One part after the other is read with it: the year, the month, the day, the time, the fraction and the
+        /// offset. It works on the same `bytes` as `skip`, so each call begins where the last one has stopped. A nil
+        /// makes `parse` give up.
         ///
         /// - Parameter count: `Int`, how many digits it must have.
         /// - Returns: `Int?`, nil when they are not all there: nothing is taken then.
@@ -67,6 +90,10 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
             return bytes.prefix(count).reduce(0) { $0 * 10 + Int($1) - 48 }
         }
         /// Takes one character off the front of `bytes`.
+        ///
+        /// Between two numbers `parse` checks with it that the dash, the T or the colon is there. Where there is a
+        /// choice it tries one character after the other, first Z, then plus, then minus. That works because a false
+        /// leaves the text as it was.
         ///
         /// - Parameter character: `Unicode.Scalar`, an ASCII one.
         /// - Returns: `Bool`, false when something else is there: nothing is taken then.
@@ -103,6 +130,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
     }
 
     /// The same instant as the Python relay writes it: UTC, microseconds, `Z`. `parse` reads it back.
+    ///
+    /// `encode` writes this. `civil` finds the date for the day, the rest is the time within it, and `padded` adds the
+    /// zeros in front.
     var text: String {
         // Clamped (to the years 36…9923) so the arithmetic cannot overflow and the year keeps four digits.
         let micros =
@@ -114,6 +144,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
         let inDay = seconds - days * 86400
         let (year, month, day) = WireDate.civil(daysFrom1970: days)
         /// Writes a number with leading zeros.
+        ///
+        /// Only the last lines of `text` use it, for every part from the year to the microseconds. Without the zeros
+        /// `parse` could not read the text again, because `digits` wants a fixed number of them.
         ///
         /// - Parameters:
         ///   - value: `Int`, 0 or more.
@@ -130,6 +163,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
 
     /// Counts the days of a month.
     ///
+    /// `parse` asks it as soon as the month is known to be one of the twelve, and refuses a day that this month does
+    /// not have. `daysFrom1970` therefore never gets a 30 February.
+    ///
     /// - Parameters:
     ///   - month: `Int`, 1 to 12: the caller has checked it, another number would crash here.
     ///   - year: `Int`, which decides about February.
@@ -140,6 +176,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
     }
 
     /// Counts the days from 1970-01-01 to a date: Howard Hinnant's `days_from_civil` (proleptic Gregorian calendar).
+    ///
+    /// This is the last step of `parse`, when every part of the date has been checked. `civil` is the way back.
+    /// `WireDateTests` sends every day of four centuries through both, and each has to come out as it went in.
     ///
     /// - Parameters:
     ///   - year: `Int`
@@ -155,6 +194,9 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
     }
 
     /// Finds the date of a day: Howard Hinnant's `civil_from_days`, the way back from `daysFrom1970(year:month:day:)`.
+    ///
+    /// `text` has the whole days of a moment and needs the date to write. `parse` goes the other way with
+    /// `daysFrom1970`, so the two must agree to the day.
     ///
     /// - Parameter daysFrom1970: `Int`, 0 for 1970-01-01.
     /// - Returns: `(year: Int, month: Int, day: Int)`
@@ -172,6 +214,10 @@ struct WireDate: Codable, Hashable, Comparable, Sendable {
 
 extension Int {
     /// Divides and rounds toward negative infinity (Swift's `/` rounds toward zero).
+    ///
+    /// `text` cuts a moment into seconds and then into days with it. `daysFrom1970` and `civil` find with it the period
+    /// of 400 years a date belongs to, after which the calendar repeats itself. With the plain division a moment before
+    /// 1970 would come out wrong.
     ///
     /// - Parameter divisor: `Int`, more than 0.
     /// - Returns: `Int`

@@ -13,6 +13,10 @@ struct ThemeTests {
     ///
     /// On our sheets, on the page, on a row of a system form, on a filled button.
     ///
+    /// It runs once for the light look and once for the dark one. Each colour of `Theme` that is used for words is
+    /// tried on each surface it can stand on, and `contrast` gives the number. The relay's web page has the same
+    /// colours under the same names, so a colour that is changed here has to be changed there as well.
+    ///
     /// - Parameter style: `UIUserInterfaceStyle`, light or dark.
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
     func everyColourOfWordsCanBeRead(style: UIUserInterfaceStyle) {
@@ -37,6 +41,10 @@ struct ThemeTests {
     ///
     /// Late fills it whatever the number says: on an answer card the number is the phone's, and late on the relay's
     /// clock is late too.
+    ///
+    /// Only `DeadlineBar.share` is asked, and no bar is drawn: on the screen the coloured part is stretched by this
+    /// number. `AskCard` shows the bar beside the time of an answer, and the history shows one for each old ask that
+    /// got an answer. A view belongs to the main actor, and so does this test.
     @MainActor @Test func theBarShowsThePartOfTheLimitThatWasUsed() {
         #expect(DeadlineBar(usedMs: 2500, limitS: 10, isLate: false).share == 0.25)
         #expect(DeadlineBar(usedMs: 10_400, limitS: 10, isLate: false).share == 1)
@@ -45,6 +53,10 @@ struct ThemeTests {
     }
 
     /// The contrast ratio of WCAG 2, 1 to 21.
+    ///
+    /// `everyColourOfWordsCanBeRead` calls it for each pair of words and surface. It asks `luminance` for both colours
+    /// and puts the brighter one first, so it does not matter in which order they come. The small number added on both
+    /// sides is part of the definition, and it keeps black from being a division by zero.
     ///
     /// - Parameters:
     ///   - one: `UIColor`.
@@ -57,6 +69,10 @@ struct ThemeTests {
     }
 
     /// The relative luminance of WCAG 2, 0 (black) to 1 (white).
+    ///
+    /// `contrast` needs it for each of its two colours. A colour of `Theme` only settles on its value when iOS draws
+    /// it, so the first step is to ask for the value in the given look. Then red, green and blue are turned into
+    /// amounts of light and added up with weights, in which green counts most.
     ///
     /// - Parameters:
     ///   - color: `UIColor`.

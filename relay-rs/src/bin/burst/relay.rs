@@ -22,6 +22,10 @@ pub(crate) const TEST_DB: &str = "postgresql://askrelay:askrelay@127.0.0.1:5432/
 /**
  * The folder of the repository this binary was built in.
  *
+ * `start_relay` finds the programs of both relays below it, and `relay_log` the place for the log. The path is written
+ * into this program when it is compiled, so it can be started from any folder of the same computer. The relay finds its
+ * own files in the same way, with the `root` of `config.rs`.
+ *
  * Returns:
  * `PathBuf`: where relay-rs and relay-py are.
  */
@@ -32,6 +36,10 @@ fn root() -> PathBuf {
 /**
  * Where the relay under test writes its log. Each start empties it.
  *
+ * `start_relay` creates the file and points the error output of the relay at it, where the Rust relay writes one line
+ * for each ask. `burst` reads it after `stop`, when no line can follow any more, and gives the text to `add_stages`. If
+ * a relay does not come up, the reason stands in this file too.
+ *
  * Returns:
  * `PathBuf`: a file in `target/`, outside Git.
  */
@@ -41,6 +49,10 @@ pub(crate) fn relay_log() -> PathBuf {
 
 /**
  * What the relay under test and the tokens made here are signed with.
+ *
+ * Both sides need the same one: `start_relay` passes it to the relay as `RELAY_SECRET`, and `phones` signs the tokens
+ * with it. If they differed, the relay would answer every phone with a 401. With `--relay none` nothing is passed on,
+ * so the relay that is running already must have been started with this very value.
  *
  * Returns:
  * `String`: a value for tests only.
@@ -53,6 +65,13 @@ fn secret() -> String {
  * Starts the relay under test with the test environment, and waits until it answers. Its log goes to a file.
  *
  * One that still does not answer after 200 tries, 200 ms apart, stops the program.
+ *
+ * `burst` calls it at the beginning of every run, `retry` only once, and `phones` follows when it returns. The relay
+ * runs as a process of its own, so it shares the computer with this program but nothing else. Its settings come in
+ * layers: the test values, then empty ones that switch off a developer's `.env`, then those of `--env`. After that
+ * `http` asks for `/healthz` until a 200 comes back. The Rust relay answers there only when it holds the writer lock
+ * and has loaded its memory. On a test database without the migrations it does not start at all, so the Python relay
+ * must have been there before.
  *
  * Args:
  * - `o` (`&Opts`): which relay, its port, and the variables of `--env`, which win over the test environment.
@@ -128,6 +147,11 @@ pub(crate) async fn start_relay(o: &Opts) -> Option<Child> {
 /**
  * Kills the relay under test and waits until it is gone, so that the next one finds the port and the lock free.
  *
+ * For `burst` it is the step between reading the times of a run and reading its log, and for `retry` it is the last
+ * one. The process is killed, not asked. Nothing is cut off by that, because `ask` has read `done` by then for every
+ * ask, and the relay sends that only after storing the result. With `--relay none` there is no process to end, and that
+ * relay runs on.
+ *
  * Args:
  * - `child` (`Option<Child>`): what `start_relay` gave.
  */
@@ -140,6 +164,10 @@ pub(crate) async fn stop(child: Option<Child>) {
 
 /**
  * Sends a small request with a body: sessions, health. Asks go through ask.rs.
+ *
+ * `start_relay` knocks at `/healthz` with it, and `phones` opens the sessions. Every call makes a new connection and
+ * reads until the relay closes it. That is slow and simple, and it does not matter, because nothing of it is measured.
+ * What is measured goes through `ask`, with a request that was built beforehand.
  *
  * Args:
  * - `base` (`&str`): host and port of the relay.
@@ -178,6 +206,12 @@ async fn http(
  * Makes one user and one session per phone, the way a phone gets them.
  *
  * The user row is written as `app.pair` writes it, the session is opened through the relay.
+ *
+ * `burst` and `retry` call it when the relay answers and before the first ask. For one phone after the other it writes
+ * the user into the test database, signs a token with `secret` as `Config.signature` would, and opens a session through
+ * `http`. Because the session goes through the relay, the Rust relay has it in memory afterwards, together with the row
+ * of the user, and the first ask waits for no query. `fire_rounds` gives each pair to one phone, while `retry` shares
+ * them out over its taps.
  *
  * Args:
  * - `pool` (`&PgPool`): the test database.

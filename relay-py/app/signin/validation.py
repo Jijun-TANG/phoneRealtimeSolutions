@@ -8,6 +8,12 @@ import unicodedata
 def clean_email(raw: str) -> str | None:
     """Strip and lower-case an email: the form it is stored and looked up in.
 
+    The routes of `auth.py` read every typed address through this before a lookup, `verify_id_token` and
+    `verify_access_token` the addresses that providers give, and `app.account` what is typed on the Mac. The address is
+    stored in this form (`users.email`), and `gate` counts guesses under it, so every spelling of one address meets the
+    same account and the same count. The app's `SignInRules.email` applies the same rules before it sends, so a typing
+    mistake costs no round trip.
+
     Args:
         raw (str): What someone typed, or the address a provider gives.
 
@@ -32,6 +38,11 @@ def clean_email(raw: str) -> str | None:
 def clean_name(raw: str) -> str | None:
     """Strip a display name and check it: 1 to 80 printable characters.
 
+    `email_signup` and `rename` check a typed name with it, `add_passkey` the name of a passkey, and
+    `_identity_sign_in`, `verify_id_token` and `verify_access_token` what a provider says, so no display name can carry
+    a control character to the page, the app or the terminal. The app's `SignInRules.name` and the `maxlength` of the
+    page's fields hold to the same limits.
+
     Args:
         raw (str): What someone typed, or the name a provider gives.
 
@@ -45,6 +56,10 @@ def clean_name(raw: str) -> str | None:
 def nfkc(password: str) -> str:
     """Normalise a password before it is hashed or checked: one password, one byte string.
 
+    `new_password` uses it when a password is set, and `check_password` in `routes/accounts/common.py` when one is typed
+    to sign in, so both sides hash the same bytes. The app counts the length of a new password in the same form
+    (`precomposedStringWithCompatibilityMapping`).
+
     Args:
         password (str): What someone typed.
 
@@ -56,6 +71,10 @@ def nfkc(password: str) -> str:
 
 def new_password(raw: str, email: str | None) -> str | None:
     """Check a password someone wants to set.
+
+    `email_signup`, `email_reset` and `change_password` call this early among their checks, before a hash or a code is
+    spent, and raise `weak_password` on a None. What comes back is what gets hashed. `SignInRules.passwordProblem` in
+    the app checks the same three limits before it sends.
 
     Args:
         raw (str): What they typed.

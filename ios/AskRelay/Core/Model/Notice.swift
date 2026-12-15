@@ -39,6 +39,8 @@ enum Notice: Equatable, Sendable {
     case offline
     /// History and search live in the Python relay.
     case historyNeedsPython
+    /// An iPad relay and direct mode have no search.
+    case searchNeedsMac
     case capture(CaptureFlow.Problem)
     /// A change to the account was refused.
     case refused(SignInError)
@@ -46,6 +48,10 @@ enum Notice: Equatable, Sendable {
     case relay(String)
 
     /// The sentence of the banner.
+    ///
+    /// `NoticeBanner` shows it, and `RootView` has VoiceOver read it whenever the notice changes. When an ask was
+    /// refused with a 401, `AppModel.run` copies it onto the card of that question, so that the card and the banner say
+    /// the same. The History tab writes it into its lists.
     var text: String {
         switch self {
         case .unreachable(let relay, let reason): Self.unreachableText(relay, reason)
@@ -64,6 +70,7 @@ enum Notice: Equatable, Sendable {
         case .offline: "The relay doesn't answer. Check that it runs and that both devices share a network."
         case .historyNeedsPython:
             "History and search need the Mac's second program (the Python relay), which is not running. Answers still work."
+        case .searchNeedsMac: "Search needs the Mac relay."
         case .capture(let problem):
             switch problem {
             case .noFrame: "The camera has no picture yet. Try again."
@@ -76,6 +83,9 @@ enum Notice: Equatable, Sendable {
     }
 
     /// A second paragraph under `text`: how to tell a permission problem from a network problem.
+    ///
+    /// `NoticeBanner` writes it in small letters under `text`. It needs `testURL` as well as `offersSettings`, so it
+    /// only appears for a relay on the local network that could not be reached.
     var help: String? {
         guard let url = testURL, offersSettings else { return nil }
         return
@@ -84,6 +94,9 @@ enum Notice: Equatable, Sendable {
     }
 
     /// The relay's `/healthz`, for "Test in Safari" (Safari needs no local-network permission).
+    ///
+    /// `NoticeBanner` offers it as Test in Safari, and `help` writes the address out. The relay then answers in the
+    /// browser with the same `healthz` that `RelayClient.health` asks for.
     var testURL: URL? {
         guard case .unreachable(let relay, let reason) = self, reason != .thisPhone, reason != .needsHTTPS else {
             return nil
@@ -92,12 +105,20 @@ enum Notice: Equatable, Sendable {
     }
 
     /// Whether "Open Settings" helps: only iOS's local-network switch can be behind this failure.
+    ///
+    /// `NoticeBanner` goes by it to show the way to iOS's Settings, and `help` to explain the switch there.
+    /// `RelayAddress.isLocal` knows which addresses that switch guards.
     var offersSettings: Bool {
         guard case .unreachable(let relay, let reason) = self else { return false }
         return RelayAddress.isLocal(relay) && reason != .thisPhone && reason != .needsHTTPS
     }
 
     /// Turns a failed call to a relay the phone is signed in to into what to say about it.
+    ///
+    /// `AppModel.failed` uses it for the calls about the account, and `AppModel.historyNotice` for history and search.
+    /// Both have already dealt with a Python relay that is not running. A refusal with a code is handed on to
+    /// `SignInError`, which has a sentence for each. The first request to a new relay takes another way: `unreachable`
+    /// can say much more about why it failed.
     ///
     /// - Parameter error: `any Error`, what the call threw. A cancel is not for here: the caller has asked
     ///   `isCancellation` first.
@@ -116,6 +137,10 @@ enum Notice: Equatable, Sendable {
     }
 
     /// Says why the first request to a relay failed, from the system's error code.
+    ///
+    /// When `reach` could not get through, `AppModel.attemptContact` puts this on the banner before it tries again. The
+    /// reason found here helps to decide what `NoticeBanner` offers: the way to Settings, the test in Safari, or the
+    /// sentence alone. `unreachableText` turns it into words later, when the banner is drawn.
     ///
     /// - Parameters:
     ///   - relay: `URL`, the address that was tried.
@@ -143,6 +168,11 @@ enum Notice: Equatable, Sendable {
     }
 
     /// Writes the sentences about a relay that was not reached: what happened, then what to try.
+    ///
+    /// `text` leaves this one notice to it, because the sentence depends on the address as well as on the reason.
+    /// `unreachable` has put the two together before. `RelayAddress.host` gives the name the user reads, and
+    /// `RelayAddress.isLocal` decides whether a hint about iOS's question belongs to it, the one that asks for
+    /// permission to use the local network.
     ///
     /// - Parameters:
     ///   - relay: `URL`, the address that was tried.

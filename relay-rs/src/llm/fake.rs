@@ -19,6 +19,10 @@ use crate::config::Config;
  *
  * It is how a black-box test gets a slow model. Same rule as fake_delays() in the Python relay.
  *
+ * `stream` calls it at the start of each ask. The tests and `burst` cannot reach into a relay that runs as another
+ * process, so they write the delay into the note: that one ask becomes slow, and the others beside it do not. The app
+ * never does this by accident, because the note it sends does not begin with words of the user.
+ *
  * Args:
  * - `note` (`Option<&str>`): the note of the ask. One that does not start with `fake:` changes nothing.
  * - `ttfa` (`f64`): the configured seconds until the answers.
@@ -43,6 +47,11 @@ fn fake_delays(note: Option<&str>, mut ttfa: f64, mut review: f64) -> (f64, f64)
 
 /**
  * The canned questions: two to choose from and two to fill in, in French and in English.
+ *
+ * For every photo of an ask `stream` takes one question out of it. The list is built when the first ask comes and is
+ * then shared by all of them: if two come first together, one builds it and the other waits for a moment. The Python
+ * relay has the same questions in `_FAKE_BANK`, so a test can expect the same kind of reply from both. For the rest of
+ * the relay they are ordinary questions, which are stored and later offered for practice like any other.
  *
  * Returns:
  * `&'static Vec<Value>`: each with its `answer` and its `review`, built once.
@@ -79,6 +88,12 @@ fn fake_bank() -> &'static Vec<Value> {
 
 /**
  * One canned question per photo, in turn, at the pace the note or the configuration asks for.
+ *
+ * `stream_answer` calls it for the provider `fake`, that is in load runs and in most tests. `run_ask` sees no
+ * difference to `stream` in `claude.rs`: the answers come through the channel, a small queue between two tasks, and the
+ * `Final` comes later. The waiting happens in the task of one ask, so thirty slow asks wait side by side. All asks
+ * share one counter, which gives every photo the next question of `fake_bank`. It is an atomic number, which several
+ * asks can raise at the same moment without a lock.
  *
  * Args:
  * - `cfg` (`&Config`): the delays when the note gives none.
@@ -118,7 +133,13 @@ pub(super) async fn stream(cfg: &Config, request: &Request, tx: &mpsc::Sender<Ev
 mod tests {
     use super::*;
 
-    /** Only a note that starts with `fake:` counts, and only the numbers in it: a real note never slows an ask. */
+    /**
+     * Only a note that starts with `fake:` counts, and only the numbers in it: a real note never slows an ask.
+     *
+     * Nothing is prepared and nothing waits: `fake_delays` only reads the note. The cases are those of
+     * `test_fake_model_delays_can_come_from_the_note` in the Python tests, so a note that slows one relay slows the
+     * other by as much. The last case protects real users, because a note that only mentions the word changes nothing.
+     */
     #[test]
     fn fake_delays_follow_the_note_like_the_python_relay() {
         assert_eq!(fake_delays(None, 0.06, 0.06), (0.06, 0.06));

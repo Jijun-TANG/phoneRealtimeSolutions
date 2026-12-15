@@ -10,6 +10,11 @@ struct RoundButtonStyle: ButtonStyle {
 
     /// Draws the button.
     ///
+    /// SwiftUI calls it for every button in `AnswerControls.buttonRow`, and again when a finger touches one or when it
+    /// turns grey. It keeps the symbol and hides the title, which VoiceOver, the screen reader of iOS, still reads. The
+    /// colours come from `buttonFace`, as they do for the buttons with words in `SheetButtonStyle`, so that both kinds
+    /// look like one family.
+    ///
     /// - Parameter configuration: `Configuration`, the title and whether a finger is on it.
     /// - Returns: `some View`.
     func makeBody(configuration: Configuration) -> some View {

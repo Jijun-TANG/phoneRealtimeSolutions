@@ -36,6 +36,11 @@ struct TroubleConnecting: View {
     ]
 
     /// `<address>/healthz`, when what was typed reads as an address.
+    ///
+    /// `body` makes the link "Test in Safari" of it, and leaves the link out when it is nil. On the welcome screen and
+    /// in the list of relays it follows the typing, letter by letter; on the sign-in screen it is the address of the
+    /// relay in question. The app sends nothing here: Safari makes the request, and it needs no permission for the
+    /// local network, so it shows whether that permission is what is missing.
     private var healthURL: URL? {
         RelayAddress.typed(address).flatMap { RelayAddress.page("/healthz", of: $0) }
     }

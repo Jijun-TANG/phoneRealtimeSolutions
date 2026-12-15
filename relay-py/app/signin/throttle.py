@@ -19,6 +19,11 @@ def throttled(key: str) -> int:
     Counted before the secret is checked, cleared by `unthrottle` when it was right: guesses sent in parallel
     cannot outrun the limit.
 
+    In the relay only `gate` calls this, for `email_login` with the email and for `check_current_password` with the
+    user's id. `_attempts` lives in the memory of this process: the Rust relay in front passes these routes on and
+    counts nothing, and a restart forgets every count. The wait it returns goes out as `Retry-After`, from which the
+    page and the app tell the person how many minutes are left.
+
     Args:
         key (str): A normalised email, or a user id.
 
@@ -42,6 +47,10 @@ def throttled(key: str) -> int:
 
 def unthrottle(key: str) -> None:
     """Start a key from zero again: the secret was right.
+
+    `email_login` calls this after a right password, `check_current_password` after a right current password, and
+    `email_reset` after a good reset, which is the way out of a locked email. Only the key that was right is cleared;
+    the other addresses and users keep their counts.
 
     Args:
         key (str): The key given to throttled().

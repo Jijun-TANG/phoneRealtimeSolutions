@@ -18,12 +18,20 @@ struct AppModelTests {
     // MARK: Route
 
     /// Nothing is stored: no relay, so nothing to sign in to either.
+    ///
+    /// A new bench is an empty phone, and `AppModel.init` finds neither a relay nor a token on it. `AppModel.route` is
+    /// what `RootView` reads to choose the screen, and without a relay that is `WelcomeView`. Nobody is asked for this:
+    /// the start of the model makes no request.
     @Test func aFirstLaunchShowsTheWelcomeScreen() {
         let model = bench.model()
         #expect(model.route == .welcome && model.signIn == nil && model.tokens.isEmpty)
     }
 
     /// Exactly what the first version of the app stored, under its keys.
+    ///
+    /// The values are written by hand and not with `Bench.save`, which uses the functions of today: a key or a form
+    /// that has changed would otherwise pass unnoticed. `AppModel.init` then reads them through `StoredState`. The
+    /// relay, its token and the tabs must be there without the user doing anything.
     @Test func aPhonePairedBeforeTheUpdateIsStillPaired() {
         let relay = RelayProfile(name: "Studio", kind: "mac", baseURL: Bench.mac)
         bench.defaults.set("scanner", forKey: "role")
@@ -36,6 +44,10 @@ struct AppModelTests {
     }
 
     /// The second model is the next launch: an iPad on a table comes back as a relay.
+    ///
+    /// Setting `AppModel.role` is all that the button "Use this device as a relay" does. The property stores itself in
+    /// the defaults whenever it changes, and `AppModel.route` looks at it before it looks at relays and sign-ins.
+    /// `watchRoute` proves that the screen would follow at once.
     @Test func theRelayRoleShowsRelayModeAndIsRemembered() {
         let model = bench.model()
         let fired = watchRoute(model)
@@ -45,6 +57,11 @@ struct AppModelTests {
     }
 
     /// The relay is already named on that screen: no address to type again.
+    ///
+    /// `Bench.save` stores the relay and leaves the token out, as it is after a sign-out. The last thing
+    /// `AppModel.init` does is to call `showSignInIfSignedOut`, which fills `AppModel.signIn` with the name and the
+    /// address of that relay. What the relay offers is not asked yet: `signInAppeared` does that when the screen comes
+    /// up.
     @Test func aSavedRelayWithoutATokenShowsItsSignInScreen() {
         let relay = bench.save(RelayProfile(name: "Studio", kind: "mac", baseURL: Bench.mac), token: nil)
         let model = bench.model()
@@ -52,6 +69,11 @@ struct AppModelTests {
     }
 
     /// The only writer of a token: the Keychain and the screen can never say two different things.
+    ///
+    /// The sign-in is taken away first, so that the route depends on the token alone. Then the test calls
+    /// `AppModel.setToken` as `finishSignIn` and `endSignIn` do, once with a token and once with none. Each time it
+    /// compares the secret store, the route and the box of `watchRoute`, which has to be made anew because it reports
+    /// one change only.
     @Test func setTokenIsWhatMovesTheRouteAndTheSecretStoreTogether() {
         let relay = bench.save(RelayProfile(name: "Studio", kind: "mac", baseURL: Bench.mac), token: nil)
         let model = bench.model()
@@ -71,6 +93,10 @@ struct AppModelTests {
     // MARK: Relays
 
     /// Its token goes with it, and so does its row in UserDefaults.
+    ///
+    /// `AppModel.remove` belongs to the button Remove in the list of relays, and `deleteAccount` calls it once the
+    /// relay has deleted the account. With no relay left there is none to sign in to, so the welcome screen follows and
+    /// not the sign-in screen. The stored list is read back through `StoredState`, as the next start would read it.
     @Test func removingTheLastRelayGoesBackToTheWelcomeScreen() {
         let (model, relay) = bench.signedIn()
         let fired = watchRoute(model)
@@ -80,6 +106,10 @@ struct AppModelTests {
     }
 
     /// Asks, session and token belong to one relay: the next one gets none of them.
+    ///
+    /// An ask is made on the first relay, only to have a session and a card that can be lost. `AppModel.select` clears
+    /// them and calls `prepare`, whose requests must now go to the address of the iPad with the token of the iPad. Then
+    /// the first relay loses its token, and selecting it again leads to its sign-in screen instead of the tabs.
     @Test func selectingAnotherRelayStartsOverThere() async {
         let (model, first) = bench.signedIn()
         let second = RelayProfile(name: "iPad", kind: "ipad", baseURL: URL(string: "http://192.168.1.20:8000")!)
@@ -104,6 +134,11 @@ struct AppModelTests {
     }
 
     /// The token travels in the fragment, which no server sees. No page on a device in Relay mode, no link without a token.
+    ///
+    /// `SettingsView` and `AccountView` show the link to the page only when `AppModel.practicePageURL` gives an
+    /// address. The test changes the kind of the relay in place and then removes the token, and each time there must be
+    /// none. On the Mac the page is served by the Python relay, and its script takes the token out of the address as
+    /// soon as it has read it.
     @Test func thePracticePageOpensWithTheTokenAndOnlyOnAMac() {
         let (model, relay) = bench.signedIn()
         #expect(model.practicePageURL?.absoluteString == "http://mac.local:8000/#t=tok-1")
@@ -117,6 +152,10 @@ struct AppModelTests {
     }
 
     /// Read back by a second model, as at the next launch.
+    ///
+    /// The first model changes its settings as the screens do, two of them directly and the instruction through
+    /// `AppModel.setInstruction`. `AppModel.settings` stores itself at every change, so there is nothing to save at the
+    /// end. The second model gets the same defaults from the bench and must start with the same values.
     @Test func settingsAreKept() {
         let model = bench.model()
         #expect(model.settings.confirmBeforeSending)
@@ -131,6 +170,11 @@ struct AppModelTests {
     // MARK: A refused token
 
     /// A call was refused, and `/v1/me` refuses the same token or does not exist: the phone signs out.
+    ///
+    /// It runs once for each answer in the list. `AppModel.reloadHistory` stands here for any call with a token:
+    /// `authorized` makes it, gets the 401, and has `confirmToken` ask `/v1/me` with the same token. When that route
+    /// says no as well, `endSignIn` removes the token and brings up the sign-in screen of that relay, and the banner
+    /// gives the reason. The refused call is not made again.
     ///
     /// - Parameter status: `Int`, what `/v1/me` answers; 404 and 405 come from a relay without accounts.
     @Test(arguments: [401, 404, 405])
@@ -152,6 +196,10 @@ struct AppModelTests {
     }
 
     /// `/v1/me` takes the token, so the refusal was out of date: the second try works and the user sees nothing.
+    ///
+    /// The list of sessions is scripted to be refused once and then to arrive. In between `AppModel.confirmToken` asks
+    /// `/v1/me` and waits a moment, a second on a phone, so that the relay can catch up. `AppModel.authorized` then
+    /// makes the same call again, and `reloadHistory` gets the list as if nothing had happened.
     @Test func a401FromARelayThatIsCatchingUpIsSentOnceMore() async {
         let (model, _) = bench.signedIn()
         bench.transport.on(
@@ -164,6 +212,10 @@ struct AppModelTests {
     }
 
     /// One check and one more try, not a loop.
+    ///
+    /// The route refuses every time, and `/v1/me` says that the token is good. After its second call
+    /// `AppModel.authorized` gives up and throws `AlreadyNoticed`, by which `reloadHistory` knows that the banner has
+    /// the words already. The counts at the end are the proof against a loop: two calls and one check.
     @Test func a401TwiceWithAGoodTokenKeepsTheTokenAndSaysSo() async {
         let (model, _) = bench.signedIn()
         bench.transport.on("GET", "/v1/sessions", .status(401, detail: "missing or invalid token"))
@@ -179,6 +231,10 @@ struct AppModelTests {
     ///
     /// Only a 401, 404 or 405 answer to `GET /v1/me` removes a token: the front door's 502 while the Python relay
     /// is down, a 5xx, a 429, a body that is not JSON and no answer at all do not.
+    ///
+    /// It runs once for each reply in the list. `AppModel.reloadHistory` is refused with a 401, and the question to
+    /// `/v1/me` that follows gets an answer that says nothing about the token. So `AppModel.verdict` is "unknown",
+    /// `confirmToken` only puts a notice on the banner, and the refused call is not made again.
     ///
     /// - Parameter reply: `FakeTransport.Reply`, what `/v1/me` answers.
     @Test(arguments: [
@@ -200,6 +256,11 @@ struct AppModelTests {
     }
 
     /// Both forms of a cancel, in history, search, account and ask: none of them is a failure.
+    ///
+    /// `AppModel.prepare` first brings the relay online, so that a wrong change of the status would show. Then four
+    /// different calls run one after the other, and the fake transport answers each of them with a cancel. Each call
+    /// asks `isCancellation` before it treats anything as an error, and so it ends without a word. The ask also makes
+    /// room for the next question, and its card stays as it was.
     @Test func aCancelledRequestChangesNoNoticeAndNoStatus() async {
         let (model, _) = bench.signedIn()
         await model.prepare()

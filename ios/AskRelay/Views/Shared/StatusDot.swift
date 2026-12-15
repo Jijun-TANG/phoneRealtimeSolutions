@@ -15,6 +15,10 @@ struct StatusDot: View {
     }
 
     /// Grey until the relay has been asked once.
+    ///
+    /// `body` fills the dot with it, beside the relay's name in `RelayStatusBar`. `AppModel.status` drives it:
+    /// `AppModel.prepare` checks the relay when the answer screen opens, and a question that does not reach the relay
+    /// turns the dot red. The next question that is answered turns it green again.
     private var color: Color {
         if model.status.isOnline { return Theme.right }
         if model.status == .offline { return Theme.margin }

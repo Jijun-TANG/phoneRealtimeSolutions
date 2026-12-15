@@ -29,8 +29,11 @@ done: a run against a real model, and a run on a physical iPhone or iPad. See BU
   page at `http://localhost:8000` opens on a sign-in card. It no longer asks for a token first:
   a token still works, under "Use a token instead". A token is the long line that `app.pair`
   prints. It is not a password and it is not a line of `.env`.
-* **The first account needs a code printed on the Mac** (`app.account invite`, section 2 below).
-  The relay sends no email. A forgotten password is reset the same way (`app.account reset`).
+* **Anyone who reaches the relay can make an account** (since 14 December 2026). `SIGN_UP=invite` in
+  `.env` asks for a code printed on the Mac instead (`app.account invite`, section 2 below). The relay
+  sends no email: a forgotten password is reset with a code too (`app.account reset`).
+* **Google, Apple and email with a confirmation mail** come with a Supabase project: two lines in
+  `.env`. `docs/2026-12-13/sign_in_and_supabase.html` has the steps.
 * **Passkeys work at two addresses only:** `http://localhost:8000` on the Mac itself, and one
   https address that you set in `PUBLIC_URL`. Browsers refuse them anywhere else, and that
   includes `http://<your-mac>.local:8000`.
@@ -84,15 +87,20 @@ and put the same key in `LLM_API_KEY`. All settings are explained in `.env.examp
 
 ## 2. Create an account and connect a phone
 
+Open `http://localhost:8000` on the Mac and choose **Create account**. Then, on the same page:
+**Account** to add a passkey, and **Connect an iPhone** for a QR code that signs the phone in
+without typing a password.
+
+Anyone who reaches the relay can do the same, and every question they ask is a model call that you
+pay. To let in only people you choose, set `SIGN_UP=invite` in `.env`, restart the Python relay,
+and give each of them a code (it works once, for 24 hours):
+
 ```bash
 cd relay-py && uv run python -m app.account invite
 ```
 
-It prints a code that works once, for 24 hours, and a link. Open the link on the Mac, or open
-`http://localhost:8000`, choose **Create account** and type the code. Then, on the same page:
-**Account** to add a passkey, and **Connect an iPhone** for a QR code that signs the phone in
-without typing a password. The other commands: `app.account reset <email>` (a new password),
-`list`, `disable <email or name>`, `enable <email or name>`.
+The other commands: `app.account reset <email>` (a new password), `list`,
+`disable <email or name>`, `enable <email or name>`.
 
 A user without an account still works:
 
@@ -116,6 +124,12 @@ To use an **iPad as the relay**, install the same app on it and choose "Use this
 relay". Enter the model provider and key there, then scan the QR code it shows with the phone.
 The iPad relay answers questions and keeps a local history. Search and the practice page need the
 Mac relay.
+
+To use the app **without any relay**, switch on Settings › Direct mode › "Ask the model without a relay" (on
+a phone that has no relay yet, the same button is on the first screen). Choose the provider and type
+your own API key there: it stays in the Keychain of the device. Questions then go straight from the
+phone to the model. Nothing is kept afterwards: no history of earlier sessions, no search, no practice page.
+Do not share one key with several people this way. Give them a relay.
 
 ## 4. Deadlines
 

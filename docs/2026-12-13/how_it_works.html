@@ -178,7 +178,7 @@ footer p { max-width: 84ch; }
       <tr><td><b>Ask</b></td><td>One tap sends up to 4 photos. The answer comes first, in large type; the question's text, the choices and a short explanation follow.</td><td><code>relay-rs</code>, <code>ask/</code></td></tr>
       <tr><td><b>Deadlines</b></td><td>5, 10, 30 or 60 s. The deadline picks the model and its effort. Past it, the phone is told, and a late answer still arrives, marked late.</td><td><code>config.rs</code> profiles, the watcher in <code>run_ask()</code></td></tr>
       <tr><td><b>Safe retry</b></td><td>Bad Wi-Fi never buys a second model call. The same key joins the running ask, or replays the stored answer. Only an ask that failed is asked again, under the same id, with the words typed on Try again.</td><td><code>decide()</code> and <code>Flight</code> in <code>ask/</code></td></tr>
-      <tr><td><b>Accounts</b></td><td>Email and password with an invite code, passkeys, and Apple or Google when configured.</td><td>Python, <code>routes/accounts/</code> and <code>signin/</code></td></tr>
+      <tr><td><b>Accounts</b></td><td>Anyone can make one: with an email and a password, or with Google, Apple or a confirmed email through a Supabase project. Passkeys. One setting asks for invite codes instead.</td><td>Python, <code>routes/accounts/</code> and <code>signin/</code></td></tr>
       <tr><td><b>Connect a phone</b></td><td>Scan a QR code. The link carries a token or a one-time code.</td><td>Python, <code>routes/accounts/</code> and <code>pair.py</code></td></tr>
       <tr><td><b>History and search</b></td><td>Past sessions with photos, and search by meaning across French and English.</td><td>Python, <code>store/questions.py</code> with pgvector</td></tr>
       <tr><td><b>Practice</b></td><td>Past questions as a quiz, multiple choice or fill in the blank, never-seen questions first.</td><td>Python, <code>routes/practice.py</code> and <code>web/index.html</code></td></tr>
@@ -227,42 +227,42 @@ footer p { max-width: 84ch; }
   <h2>The repository</h2>
   <p>One directory per program, one job per file, and the same words for the same parts in both relays: <code>ask</code>, <code>llm</code>, <code>store</code>, <code>auth</code>. Three rules hold it together, and they are the same in every language: all SQL lives in one storage module, request builders are pure functions, and the prompt and answer schema exist once, in <code>shared/</code>, read by all three relays.</p>
   <div class="group">
-  <details open><summary><b>relay-rs/src</b><span>The front door. Anything here may sit on the 10 ms path.</span><span class="small">4,753 lines, comments and tests included</span></summary>
+  <details open><summary><b>relay-rs/src</b><span>The front door. Anything here may sit on the 10 ms path.</span><span class="small">5,534 lines, comments and tests included</span></summary>
     <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th><th class="n">Lines</th></tr></thead><tbody>
-      <tr><td><code>main.rs</code></td><td>Start in the right order: lock, load, route, listen</td><td><code>main</code>, <code>become_only_writer</code>, <code>load_memory</code>, <code>router</code></td><td class="n">243</td></tr>
-      <tr><td><code>app.rs</code></td><td>The state every route shares</td><td><code>App</code>, <code>KeyState</code>, <code>stamp</code></td><td class="n">82</td></tr>
-      <tr><td><code>routes.rs</code></td><td>Health, warm-up, sessions</td><td><code>warm</code>, <code>create_session</code>, <code>end_session</code></td><td class="n">161</td></tr>
-      <tr><td><code>proxy.rs</code></td><td>Everything else goes to Python, unchanged</td><td><code>proxy</code></td><td class="n">81</td></tr>
-      <tr><td><code>ask/</code></td><td>The ask: check, decide, run, stream</td><td><code>create_ask</code>, <code>decide</code>, <code>run_ask</code>, <code>Flight::stream</code></td><td class="n">1,023</td></tr>
-      <tr><td><code>llm/</code></td><td>One model call, answers out first</td><td><code>stream_answer</code>, <code>claude_body</code>, <code>Reply::feed</code>, <code>scan_answers</code></td><td class="n">986</td></tr>
-      <tr><td><code>store.rs</code></td><td>Every SQL statement, and the writer lock</td><td><code>take_writer_lock</code>, <code>load_keys</code>, <code>insert_ask</code>, <code>finish_ask</code></td><td class="n">477</td></tr>
-      <tr><td><code>auth.rs</code></td><td>Who is calling, from a 30 s cache</td><td><code>current_user</code>, <code>Users::recheck</code></td><td class="n">200</td></tr>
-      <tr><td><code>s3.rs</code></td><td>One signed PUT per photo, no AWS SDK</td><td><code>put_images</code>, <code>authorization</code></td><td class="n">203</td></tr>
-      <tr><td><code>config.rs</code></td><td>Environment to constants, deadline profiles</td><td><code>Config::check</code>, <code>resolve_profile</code></td><td class="n">361</td></tr>
-      <tr><td><code>timing.rs</code></td><td>The stopwatch: where an ask's time went</td><td><code>Stopwatch::lap</code></td><td class="n">107</td></tr>
-      <tr><td><code>bin/burst/</code></td><td>The load generator</td><td><code>burst</code>, <code>retry</code>, <code>dbhop</code></td><td class="n">829</td></tr>
+      <tr><td><code>main.rs</code></td><td>Start in the right order: lock, load, route, listen</td><td><code>main</code>, <code>become_only_writer</code>, <code>load_memory</code>, <code>router</code></td><td class="n">294</td></tr>
+      <tr><td><code>app.rs</code></td><td>The state every route shares</td><td><code>App</code>, <code>KeyState</code>, <code>stamp</code></td><td class="n">92</td></tr>
+      <tr><td><code>routes.rs</code></td><td>Health, warm-up, sessions</td><td><code>warm</code>, <code>create_session</code>, <code>end_session</code></td><td class="n">191</td></tr>
+      <tr><td><code>proxy.rs</code></td><td>Everything else goes to Python, unchanged</td><td><code>proxy</code></td><td class="n">93</td></tr>
+      <tr><td><code>ask/</code></td><td>The ask: check, decide, run, stream</td><td><code>create_ask</code>, <code>decide</code>, <code>run_ask</code>, <code>Flight::stream</code></td><td class="n">1,172</td></tr>
+      <tr><td><code>llm/</code></td><td>One model call, answers out first</td><td><code>stream_answer</code>, <code>claude_body</code>, <code>Reply::feed</code>, <code>scan_answers</code></td><td class="n">1,151</td></tr>
+      <tr><td><code>store.rs</code></td><td>Every SQL statement, and the writer lock</td><td><code>take_writer_lock</code>, <code>load_keys</code>, <code>insert_ask</code>, <code>finish_ask</code></td><td class="n">554</td></tr>
+      <tr><td><code>auth.rs</code></td><td>Who is calling, from a 30 s cache</td><td><code>current_user</code>, <code>Users::recheck</code></td><td class="n">243</td></tr>
+      <tr><td><code>s3.rs</code></td><td>One signed PUT per photo, no AWS SDK</td><td><code>put_images</code>, <code>authorization</code></td><td class="n">240</td></tr>
+      <tr><td><code>config.rs</code></td><td>Environment to constants, deadline profiles</td><td><code>Config::check</code>, <code>resolve_profile</code></td><td class="n">424</td></tr>
+      <tr><td><code>timing.rs</code></td><td>The stopwatch: where an ask's time went</td><td><code>Stopwatch::lap</code></td><td class="n">136</td></tr>
+      <tr><td><code>bin/burst/</code></td><td>The load generator</td><td><code>burst</code>, <code>retry</code>, <code>dbhop</code></td><td class="n">944</td></tr>
     </tbody></table></div>
   </details>
-  <details><summary><b>relay-py/app</b><span>Everything without a millisecond deadline, plus a full ask path as the way back.</span><span class="small">7,544 lines, the page included</span></summary>
+  <details><summary><b>relay-py/app</b><span>Everything without a millisecond deadline, plus a full ask path as the way back.</span><span class="small">9,887 lines, the page included</span></summary>
     <div class="tbl"><table><thead><tr><th>File</th><th>One job</th><th>Functions to read first</th><th class="n">Lines</th></tr></thead><tbody>
-      <tr><td><code>main.py</code></td><td>The application: logging, startup, the arrival stamp, routers, the page</td><td><code>lifespan</code>, <code>embed_missing</code></td><td class="n">143</td></tr>
-      <tr><td><code>routes/</code></td><td>HTTP only, one router per subject; the 19 account routes are here</td><td><code>create_ask</code>, <code>email_login</code>, <code>exchange</code>, <code>practice_next</code></td><td class="n">1,614</td></tr>
-      <tr><td><code>asks/</code></td><td>The ask itself, as the way back</td><td><code>run_ask</code>, <code>replay</code>, <code>Flight.stream</code></td><td class="n">466</td></tr>
-      <tr><td><code>signin/</code></td><td>Passwords, codes, PKCE, ID tokens, passkeys. Pure: no SQL, no FastAPI</td><td>read it with <code>tests/accounts/test_rules.py</code></td><td class="n">1,113</td></tr>
-      <tr><td><code>users.py</code></td><td>The only token check</td><td><code>current_user</code>, <code>forget</code></td><td class="n">145</td></tr>
-      <tr><td><code>llm/</code></td><td>Anthropic SDK, OpenAI-compatible providers, the fake</td><td><code>stream_answer</code>, <code>anthropic_request</code></td><td class="n">674</td></tr>
-      <tr><td><code>store/</code></td><td>Every SQL statement, one module per subject</td><td><code>migrate</code>, <code>precheck</code>, <code>next_question</code>, <code>search</code></td><td class="n">1,169</td></tr>
-      <tr><td><code>photos.py</code>, <code>embeddings.py</code></td><td>The photo store, the embedding model</td><td><code>put_images</code>, <code>embed</code></td><td class="n">266</td></tr>
-      <tr><td><code>grading.py</code>, <code>background.py</code>, <code>config.py</code></td><td>Is an answer right; tasks that keep a reference; settings</td><td><code>grade</code>, <code>spawn</code>, <code>profile_for</code></td><td class="n">330</td></tr>
-      <tr><td><code>account.py</code>, <code>pair.py</code>, <code>purge.py</code></td><td>The command line: invites and resets, pairing, retention</td><td><code>python -m app.account invite</code></td><td class="n">321</td></tr>
+      <tr><td><code>main.py</code></td><td>The application: logging, startup, the arrival stamp, routers, the page</td><td><code>lifespan</code>, <code>embed_missing</code></td><td class="n">177</td></tr>
+      <tr><td><code>routes/</code></td><td>HTTP only, one router per subject; the 20 account routes are here</td><td><code>create_ask</code>, <code>email_login</code>, <code>exchange</code>, <code>practice_next</code></td><td class="n">2,048</td></tr>
+      <tr><td><code>asks/</code></td><td>The ask itself, as the way back</td><td><code>run_ask</code>, <code>replay</code>, <code>Flight.stream</code></td><td class="n">550</td></tr>
+      <tr><td><code>signin/</code></td><td>Passwords, codes, PKCE, ID tokens, passkeys, and the question to the Supabase project. No SQL, no FastAPI</td><td>read it with <code>tests/accounts/test_rules.py</code></td><td class="n">1,485</td></tr>
+      <tr><td><code>users.py</code></td><td>The only token check</td><td><code>current_user</code>, <code>forget</code></td><td class="n">178</td></tr>
+      <tr><td><code>llm/</code></td><td>Anthropic SDK, OpenAI-compatible providers, the fake</td><td><code>stream_answer</code>, <code>anthropic_request</code></td><td class="n">764</td></tr>
+      <tr><td><code>store/</code></td><td>Every SQL statement, one module per subject</td><td><code>migrate</code>, <code>precheck</code>, <code>next_question</code>, <code>search</code></td><td class="n">1,432</td></tr>
+      <tr><td><code>photos.py</code>, <code>embeddings.py</code></td><td>The photo store, the embedding model</td><td><code>put_images</code>, <code>embed</code></td><td class="n">339</td></tr>
+      <tr><td><code>grading.py</code>, <code>background.py</code>, <code>config.py</code></td><td>Is an answer right; tasks that keep a reference; settings</td><td><code>grade</code>, <code>spawn</code>, <code>profile_for</code></td><td class="n">404</td></tr>
+      <tr><td><code>account.py</code>, <code>pair.py</code>, <code>purge.py</code></td><td>The command line: invites and resets, pairing, retention</td><td><code>python -m app.account invite</code></td><td class="n">393</td></tr>
     </tbody></table></div>
   </details>
-  <details><summary><b>ios/AskRelay</b><span>The app. Core knows no Apple framework beyond Foundation, so it is tested without a simulator.</span><span class="small">9,553 lines</span></summary>
+  <details><summary><b>ios/AskRelay</b><span>The app. Core knows no Apple framework beyond Foundation, so it is tested without a simulator.</span><span class="small">12,280 lines</span></summary>
     <div class="tbl"><table><thead><tr><th>Folder</th><th>May import</th><th>Holds</th></tr></thead><tbody>
       <tr><td><code>Core/</code></td><td>Foundation</td><td><code>Model/</code>: one <code>AppModel</code>, <code>CaptureFlow</code> as a pure state machine, every sentence shown on failure. <code>Network/</code>: every request (<code>RelayClient</code>) and the wire types. <code>SignIn/</code>: codes, PKCE</td></tr>
       <tr><td><code>Platform/</code></td><td>Apple frameworks</td><td>What stands behind Core's protocols on a device: URLSession, Keychain, camera, speech</td></tr>
       <tr><td><code>Views/</code></td><td>SwiftUI, UIKit</td><td>One folder per tab: <code>Answer/</code>, <code>History/</code>, <code>Settings/</code>, <code>SignIn/</code>, and <code>Shared/</code> with <code>Theme.swift</code>. They read the model and call it. No request, no rule</td></tr>
-      <tr><td><code>Relay/</code></td><td>Network</td><td>The iPad relay: <code>RelayHost</code>, <code>HTTPServer</code>, <code>RelayCore</code>, <code>TimeLimit</code>, <code>LLMClient</code>, <code>LLMReply</code></td></tr>
+      <tr><td><code>Relay/</code></td><td>Network</td><td>The relay inside the app: <code>RelayCore</code>, <code>TimeLimit</code>, <code>LLMClient</code>, <code>LLMReply</code>, <code>ModelSettings</code>. For other phones: <code>RelayHost</code>, <code>HTTPServer</code>. For this app: <code>DirectTransport</code></td></tr>
     </tbody></table></div>
   </details>
   <details><summary><b>shared, tests, docs</b><span>What keeps three implementations honest.</span><span class="small"></span></summary>
@@ -380,12 +380,18 @@ footer p { max-width: 84ch; }
     <dt>Signing in</dt>
     <dd class="path">SignInView → AppModel+SignIn → proxy → accounts.email_login → store.accounts → signin.passwords → config.make_token</dd>
     <dd>The token is <code>user_id.HMAC(secret, user_id:version)</code>. Nothing is stored per token, so any relay with the secret can check it without I/O. Raising the version ends them all.</dd>
+    <dt>Signing in with Google, Apple or a confirmed email</dt>
+    <dd class="path">leaveFor → the Supabase project → cameBack → enter → proxy → accounts.supabase → signin.supabase → config.make_token</dd>
+    <dd>On the relay's page, which the app opens in its sign-in sheet. The project says who it is, the relay asks it once, and hands out its own token: from then on the project is not needed. The page goes back to the app with a one-time code.</dd>
     <dt>Practice</dt>
     <dd class="path">web/index.html → proxy → practice_next → store.questions.next_question → practice_attempt → grading.grade</dd>
     <dd>The question is sent without its answer. Grading ignores case, accents and punctuation, but a minus sign and the operators count, and an answer made only of symbols is compared by its symbols. An answer whose reply was lost is sent again under the same <code>attempt_id</code> and counts once.</dd>
     <dt>Relay mode on an iPad</dt>
     <dd class="path">HTTPServer → RelayCore.handle → LLMClient.stream → HTTPResponder.event</dd>
     <dd>An actor replaces the locks, a JSON file replaces Postgres. The phone cannot tell the difference on the ask path.</dd>
+    <dt>Direct mode, no relay (15 December 2026)</dt>
+    <dd class="path">AppModel.answerDirectly → RelayClient.ask → DirectTransport → RelayCore.handle → LLMClient.stream → DirectResponder.event</dd>
+    <dd>The same engine inside the iPhone app, without a server. Only the address differs, <code>direct://this-device</code>: the transport answers it in the app and sends every other address to the network.</dd>
   </dl>
 </section>
 

@@ -41,16 +41,30 @@ struct AskItem: Identifiable, Equatable, Sendable {
     static let photosMissingText = "Photo store failed to respond."
 
     /// Whether the answer is here and the relay could not store the photos: they can be sent again, or dropped.
+    ///
+    /// It becomes true when `apply` takes in a `done` which says that the photo store did not take every photo.
+    /// `AskCard` then offers two ways out, `AppModel.resendPhotos` and `AppModel.dropPhotos`, and `AnswerView` has
+    /// VoiceOver say what happened.
     var photosMissing: Bool {
         phase == .done && !jpegs.isEmpty
     }
 
     /// What goes out in the ask's `note` field: the note, then the words typed on Try again, on a line of their own.
+    ///
+    /// `AppModel.run` puts it into the request, and `AppModel.resendPhotos` does the same when the ask goes out once
+    /// more. The relay gives it to the model in place of its own sentence. That is why the sentence is put in front
+    /// when there are only words.
     var sentNote: String? {
         words.isEmpty ? note : (note ?? AskNote.task) + "\n" + words
     }
 
     /// Takes in one event of the ask stream.
+    ///
+    /// `AppModel.apply` calls it for each event, and then does what the returned `Effect` asks for. Only the value
+    /// changes here: no clock is read and nothing is sent, so `AskItemTests` can play a whole stream through it. The
+    /// events were written by `run_ask` on the Mac or by `RelayCore` on an iPad. After a broken connection
+    /// `RelayClient.ask` brings them again from the first one, and a second `answer` must then change neither the time
+    /// nor what is spoken. `AnswerView` follows the list of asks, so the card shows each change at once.
     ///
     /// - Parameters:
     ///   - event: `AskEvent`
@@ -100,6 +114,10 @@ enum AskNote {
     static let task = "Answer the question(s) in the photo."
 
     /// Writes the note of an ask.
+    ///
+    /// The settings of the moment come from `AppSettings.note`, and `AppModel.ask` keeps the result in the new
+    /// question. From there the text travels as the field `note` of the request, by way of `AskItem.sentNote` and
+    /// `multipartBody`. The relay hands it to the model together with the photos.
     ///
     /// - Parameters:
     ///   - language: `ExplanationLanguage`, adds a sentence unless it is the question's own.

@@ -3,8 +3,9 @@
 AskRelay: point an iPhone at a quiz question (paper or another screen), tap once, and get the
 answer inside a deadline of 5, 10, 30 or 60 seconds. A relay calls the vision LLM: the Mac relay
 (a Rust front door for the ask path, a FastAPI relay behind it for everything else, PostgreSQL +
-pgvector, local S3) or an iPad running the same app in Relay mode. Past questions feed a practice
-web page (QCM or fill-in-the-blank, French or English).
+pgvector, local S3) or an iPad running the same app in Relay mode. With direct mode on (an option in
+Settings) the app calls it itself, with the user's own key. Past questions feed a practice web page
+(QCM or fill-in-the-blank, French or English).
 
 **The source of truth is [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md):** architecture, API contract
 (§6), data (§5), status of what is verified (§11). If code and plan disagree, fix one of them in
@@ -21,12 +22,12 @@ relay-py/            Python 3.12+ FastAPI relay (Mac), behind the Rust relay on 
   app/config.py      environment → constants, deadline profiles, token signing
   app/users.py       the token check: one user read, cached, shared by every route
   app/routes/        HTTP only, one router per subject: asks, sessions, questions, practice, system,
-                     accounts/ (the 19 account and sign-in routes, BUILD_PLAN §6.5: auth, me, and the common part)
+                     accounts/ (the 20 account and sign-in routes, BUILD_PLAN §6.5: auth, me, and the common part)
   app/asks/          the ask itself: flights (what a retry joins), questions (the API's shape), run (run_ask, replay)
   app/grading.py     pure: is a practice answer right
   app/llm/           prompt, reply (answers-first scanner), pricing, and the backends: claude | openai_compatible | fake
-  app/signin/        no SQL, no FastAPI: passwords (scrypt), codes (invite, reset, app, PKCE), challenges, id_tokens
-                     (Apple, Google), passkeys, throttle, validation
+  app/signin/        no SQL, no FastAPI: supabase (asks the project who signs in), passwords (scrypt), codes (invite, reset,
+                     app, PKCE), challenges, id_tokens (Apple, Google), passkeys, throttle, validation
   app/store/         every SQL statement, one module per subject. db.py: the pool, the migrations
   app/photos.py      the S3 photo store      app/embeddings.py  the embedding model
   app/background.py  spawn(): background tasks that keep a reference
@@ -38,7 +39,8 @@ relay-py/            Python 3.12+ FastAPI relay (Mac), behind the Rust relay on 
   tests/test_api.py      in-process tests (fake model)
   tests/test_grading.py  the table of right and wrong practice answers (pure)
   tests/accounts/        every account route, the token rules, the command line, the logs: one file per subject
-  tests/test_web.py      the page in Chromium (web_flow.js). Skipped without Node and Playwright.
+  tests/test_web.py      the page in Chromium: web_flow.js, and web_signin.js with a Supabase project (accounts/supabase_project.py).
+                         What both share is in web_page.js. Skipped without Node and Playwright.
   tests/test_contract.py black-box contract tests: the SAME tests against Python, Rust, and Rust as a proxy
   tests/test_relay_rs.py process-level tests of the Rust relay (lock, kill -9, startup load, the two relays as one)
   tests/test_claude.py   both relays against a stand-in for the Messages API (no real call)
@@ -61,16 +63,18 @@ ios/AskRelay/        SwiftUI app, iOS 18+, Swift 6: Scanner role
   Platform/          behind Core's seams: LiveEnvironment (URLSession), Keychain, Camera, Speaker
   Views/             SwiftUI, one screen or one reusable piece per file: Answer/, History/, Settings/, SignIn/,
                      MainTabs. Shared/: Theme (colours, radii, spacing) and what several screens use
-  Relay/             Relay mode: HTTPServer, RelayCore, TimeLimit, LLMClient, LLMReply, RelayHost, RelayModeView
+  Relay/             the relay inside the app: RelayCore, TimeLimit, LLMClient, LLMReply, ModelSettings. Relay mode serves it
+                     to other phones (HTTPServer, RelayHost, RelayModeView), direct mode to this app (DirectTransport)
 ios/AskRelayTests/   Swift Testing. Core/ runs with `swift test`, on Linux too. CameraTests, RelayModeTests, RelayServerTests,
-                     ThemeTests: Xcode only.
+                     DirectModeTests, ThemeTests: Xcode only.
 ios/Package.swift    builds Core and its tests without Xcode
 ios/Tools/uicheck/   type-checks every app file on Linux against stand-ins for Apple's frameworks
 ios/Tools/live-test.sh  the app's Core against both relays, running (database askrelay_live)
 .github/workflows/ios.yml  Xcode build and tests on GitHub's Macs. Started by hand only. Never run.
 docs/2026-12-10/connect_and_sign_in.html  the user's guide: accounts, passkeys, https, Xcode, the app
-docs/2026-12-13/sign_in_and_supabase.html  prepared, not switched on: sign-in through an OAuth2 server, PostgreSQL on Supabase,
-                   the map of every function, what latency costs. Its patches and scripts: docs/2026-12-13/supabase/
+docs/2026-12-13/sign_in_and_supabase.html  how to let everyone sign in with Google, Apple or email (a Supabase project), the map of
+                   every function, what latency costs; and prepared, not done: PostgreSQL on Supabase. Its patch and scripts:
+                   docs/2026-12-13/supabase/
 docs/2026-12-13/how_it_works.html  for developers: modules, flows, why it is fast, and a reader for the relay's log
 docker-compose.yml   Postgres 17 + pgvector (5432), RustFS S3 (9000), both on 127.0.0.1
 iphone-screen-llm-kit/  OLD prototype: reference only, do not edit
@@ -155,9 +159,19 @@ to `Documents/pairing-link.txt` in simulator builds.
   reply only when it could not be parsed.
 - **Migrations:** never edit an applied `migrations/*.sql`. Add `00N_description.sql`. The Python
   relay applies them at startup; the Rust relay only checks, and refuses to start without them.
+- **Who may come in is one setting.** `SIGN_UP=open` (the default) lets anyone who reaches the relay make an account, `invite` asks
+  for a code. The relay's own email form confirms nothing: beside a Supabase project it takes nobody without a code. Accounts are
+  never joined by email.
+- **Supabase is asked once per sign-in, by the Python relay** (`GET /user`), and its token is traded for the relay's own. Nothing
+  else depends on it: not the ask path, not the Rust relay, not who is signed in already. An email account starts with the link of a
+  mail: the page sends no password before the address is proved. A session that began with such a link (`amr`: `otp`, `recovery`)
+  ends every earlier sign-in of that person. The relay refuses a user with a second factor, and an email nobody confirmed.
 - **Auth fails closed.** Signed per-user tokens (`config.make_token`). The relay refuses to start
   without `RELAY_SECRET` (32+ characters). LLM keys live only in `.env` (Mac) or the Keychain
-  (iPad relay). A phone holds only relay tokens, in the Keychain.
+  (iPad relay, and a phone in direct mode, where the user typed their own). Otherwise a phone holds only
+  relay tokens, in the Keychain. Never ship a key in the app.
+- **Direct mode is a relay like any other to Core** (`RelayProfile.direct`, behind `HTTPTransport`). No second ask path:
+  no `if isDirect` around a request, and no call to `LLMClient` outside `RelayCore`. It stores nothing on the device.
 - **One uvicorn worker.** In-flight asks live in memory (see the `ponytail:` note in `app/asks/flights.py`).
 - **Every model attempt writes an `llm_calls` row**, including errors, timeouts and refusals.
 - **Never log** images, question text, answers or tokens. Log ids, model, status, timings.
@@ -196,9 +210,11 @@ to `Documents/pairing-link.txt` in simulator builds.
 • Dependency Inversion Principle: High-level logic and low-level details should both depend on abstractions (like interfaces), rather than high-level code depending directly on concrete implementations.
 ```
 
-**Comments:** every function, public or private, test or not, says in Google style what it does in one short phrase,
-then the type of each parameter and of what it returns, with a few words on them where the name is not enough. A
-reason (a race, a limit, an order that matters) stays as a short paragraph. One form per language:
+**Comments:** every function, public or private, test or not, says in Google style what it does in one short phrase.
+Then 2 to 8 phrases in plain words say where it stands in the whole: who calls it and after what, what it hands over to, what
+runs at the same time (a task, a thread, a lock), and the reason for an order or a limit. Then the type of each parameter and
+of what it returns, with a few words on them where the name is not enough. Change the callers, and their phrases change with
+them. One form per language:
 - Python: docstring with `Args:`, `Returns:` / `Yields:`, `Raises:`, as `name (type): …`. `ruff` refuses a function without one.
 - Rust: `/** … */`, never `///`, with the same `Args:` (``- `name` (`type`): …``) and ``Returns:`` sections. One sentence stays on
   one line; a longer comment has each line behind ` * `. The `//!` at the top of a file stays.
@@ -248,6 +264,7 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
 - Rust relay changes: `cargo test --release`, clippy, and the whole pytest suite.
 - Shared test helpers live in `harness.py`, `in_process.py` or `accounts/helpers.py`: a test module never imports another.
   In `tests/accounts` every password, code or token goes through `secret()`: `test_log.py` searches the log for them, last.
+- The tests run with `SIGN_UP=invite`, whatever the default is: `test_open_sign_up.py` and `web_signin.js` open the door.
 - `fake:fail` in the note of an ask makes the fake model fail (`fake:ttfa=0.4` makes it slow). `harness.Gate` stands
   between a relay and the photo store: a test closes it to make the store hang.
 - After patching a name in a test, check once that the test fails without the patch.
@@ -256,7 +273,8 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
   `sh ios/Tools/uicheck/check.sh` for a change to a screen. On a Mac, `xcodebuild test …` too:
   uicheck does not prove that Xcode builds the app. A contract change needs a test in
   `ContractTests`. A Relay mode change needs one in `RelayModeTests` (pure parts) or `RelayServerTests`
-  (routes, through the real server), both Xcode only.
+  (routes, through the real server), both Xcode only. Direct mode: `AppModelDirectTests` (Core) for the switch,
+  `DirectModeTests` (Xcode only) for the engine behind it.
 - Anything that calls a real model costs money: run it only when asked (curl in BUILD_PLAN §6.4).
 - Say plainly what was not verified. As of 2026-12-10: no real model has ever been called (Python,
   Swift or Rust), and nothing has run on a physical device (camera, speech, Wi-Fi, a real iPad
@@ -275,6 +293,10 @@ Mark deliberate shortcuts with a `ponytail:` comment naming the limit and the up
   set `PUBLIC_URL` to the HTTPS URL, pair again.
 - Turning an iPhone from one landscape straight to the other changes no size: no layout pass follows.
   What must follow the screen watches the scene's `effectiveGeometry` (`CameraPreview`).
+- The app's sign-in sheet and Safari do not share `localStorage` (seen in the simulator, iOS 27.2), so the link of a mail that was
+  asked for in the app opens in "another browser". Confirming an address survives that. A reset link must not need anything that
+  the first browser kept: that is why it is asked for without PKCE.
+- `crypto.subtle` exists on https and localhost only: at `http://<mac>.local:8000` the page's PKCE method is `plain`.
 - The iPad relay only runs while its app is on screen: iPadOS suspends it in the background.
 - The Mac sleeping kills a session: run the relay under `caffeinate -i`. It also ruins a
   measurement without any error: a `burst` run that slept showed a 65 ms p95 and took 17 minutes.

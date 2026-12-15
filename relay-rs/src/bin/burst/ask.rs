@@ -12,6 +12,11 @@ const BOUNDARY: &str = "askrelay-burst-7f3a9c";
 /**
  * Makes a photo no one will open: the first bytes of a JPEG, which the relays check, then noise. Always the same.
  *
+ * `burst` and `retry` make one photo at the beginning, and every ask of the program carries it. So the work is the same
+ * for every phone, and none of it falls into a measured moment. The relay under test looks only at the first bytes, in
+ * `Form.check` or in `_read_photos`, and stores the rest as it is. The fake model never opens a photo, it only counts
+ * them.
+ *
  * Args:
  * - `size` (`usize`): in bytes, reached or passed by a few.
  *
@@ -32,6 +37,10 @@ pub(crate) fn photo(size: usize) -> Vec<u8> {
 
 /**
  * Builds a whole ask ahead of time, head and form in one piece, so that sending it is a single write.
+ *
+ * `fire_rounds` prepares the request of each phone before that phone connects, so that at the common instant only bytes
+ * have to be sent. `retry` prepares one for each tap and sends the same bytes twice, the key included. `ask` writes
+ * them to the open connection. The form and the headers are those of the app, which builds them in `RelayClient.ask`.
  *
  * Args:
  * - `base` (`&str`): host and port of the relay.
@@ -79,6 +88,10 @@ pub(crate) fn ask_request(
 /**
  * Finds a string field of the last `done` event, whatever the JSON spacing: the two relays differ there.
  *
+ * When the stream is over, `ask` calls it for the id and for the status. It searches the bytes as they came from the
+ * network, so the measured replies need neither an HTTP library nor a JSON reader. `fire_rounds` then counts every
+ * status but `answered` as a failure, and `retry` compares the ids that the two streams of a tap have named.
+ *
  * Args:
  * - `buf` (`&[u8]`): the reply so far, HTTP head and chunk sizes included.
  * - `name` (`&str`): the field.
@@ -103,6 +116,11 @@ pub(crate) struct Reply {
 
 /**
  * Sends one ask on an open connection and reads the stream to its `done` event.
+ *
+ * In `fire_rounds` every phone calls it at the moment the barrier opens. `retry` calls it twice for a tap, the second
+ * time while the first one is still reading. Each call has a connection of its own and runs in its own task, so no
+ * phone waits for another. The relay sends `done` only after it has stored the result, so the rows are complete when
+ * this program reads them. The times do not come from here: the relay measures them itself.
  *
  * Args:
  * - `stream` (`TcpStream`): the connection, not used for anything else.

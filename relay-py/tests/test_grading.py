@@ -138,6 +138,10 @@ WRONG = [
 def blank(answer: str) -> dict:
     """A blank with one right answer.
 
+    The tests with a blank to fill in make their question here and hand it straight to `grade`, so no relay and no
+    database are needed. In service the same four fields come from the `questions` table, where `finish_ask` has put
+    what the model wrote.
+
     Args:
         answer (str): As the model wrote it.
 
@@ -151,6 +155,10 @@ def blank(answer: str) -> dict:
 def test_right(answer, given):
     """Another way to write the same answer is right, whichever of the two was stored.
 
+    Each pair of `RIGHT` is a run of its own, so a failure names the pair. `grade` brings both sides into one form with
+    `normalize` and compares them. Both directions are tried because the model may have written either spelling. A pair
+    that failed would mean that the practice page marks a right answer as wrong.
+
     Args:
         answer (str): The stored answer.
         given (str): What was typed.
@@ -162,6 +170,10 @@ def test_right(answer, given):
 def test_wrong(answer, given):
     """Another answer is wrong, whichever of the two was stored.
 
+    The pairs of `WRONG` differ in something that changes the meaning, often in a single sign. They are the other side
+    of `RIGHT`: whoever makes `normalize` more forgiving for one case sees here what else would slip through. On the
+    practice page such an answer would then count as right, and `practice_attempt` would store it so.
+
     Args:
         answer (str): The stored answer.
         given (str): What was typed.
@@ -170,13 +182,23 @@ def test_wrong(answer, given):
 
 
 def test_the_answer_itself_is_right():
-    """Every stored answer of the table is right when it is typed as it is."""
+    """Every stored answer of the table is right when it is typed as it is.
+
+    One test goes through both tables, the stored answer and the typed one of each pair. It finds what `test_wrong`
+    alone would miss: an answer that `normalize` reduces to nothing is wrong against everything, itself included. The
+    page would then mark an answer wrong and show the very same one as the right one.
+    """
     for answer, given in RIGHT + WRONG:
         assert grade(blank(answer), answer) and (not given.strip() or grade(blank(given), given)), (answer, given)
 
 
 def test_a_choice_is_compared_by_its_label():
-    """Case and punctuation of a label do not count. Another letter, the choice's text or nothing is wrong."""
+    """Case and punctuation of a label do not count. Another letter, the choice's text or nothing is wrong.
+
+    On the practice page a choice is a button that sends its label, and an empty text goes out when the time is up.
+    `practice_attempt` hands either to `grade`, which looks only at `answer` for this kind of question, so `answer_text`
+    stands here without effect. That is why the text of the right choice is still a wrong answer.
+    """
     mcq = {"kind": "mcq", "answer": "B", "answer_text": "Canberra", "accepted": []}
     assert grade(mcq, " b.") and grade(mcq, "B") and grade({**mcq, "answer": "A"}, "a")
     assert grade(mcq, "B-") and grade({**mcq, "answer": "B-"}, "B")  # as some papers print it: no minus there
@@ -184,7 +206,12 @@ def test_a_choice_is_compared_by_its_label():
 
 
 def test_an_accepted_spelling_is_right():
-    """Any entry of `accepted` counts, and an empty one accepts nothing."""
+    """Any entry of `accepted` counts, and an empty one accepts nothing.
+
+    The question is one of `blank` with a list of `accepted` forms, which the model writes into its review of an ask.
+    `grade` brings each entry into the common form and looks whether the typed one is among them. Two entries are empty
+    on purpose: if they counted, an answer left empty would be right.
+    """
     question = {**blank("≤"), "accepted": ["inférieur ou égal", "", " "]}
     assert grade(question, "INFERIEUR OU EGAL") and grade(question, "<=")
     assert not grade(question, "") and not grade(question, " ") and not grade(question, "inférieur")

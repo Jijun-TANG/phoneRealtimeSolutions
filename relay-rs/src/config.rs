@@ -26,6 +26,10 @@ impl fmt::Display for Profile {
     /**
      * Writes the profile as `.env` spells it, `model@effort+fast`, without the parts that are not set.
      *
+     * Rust calls it wherever a profile is written as text. That happens at startup in `announce`, for the log, and in
+     * the route `create_session`, for the phone. The app shows the texts on its screen for the model settings.
+     * `parse_profile` reads the same spelling back, so a profile copied from the log into `.env` means the same again.
+     *
      * Args:
      * - `f` (`&mut fmt::Formatter<'_>`): where to write.
      *
@@ -46,6 +50,11 @@ impl fmt::Display for Profile {
 
 /**
  * Reads a profile written `model@effort+fast`. The effort is optional, and so is `+fast`, read only after an `@`.
+ *
+ * At startup `resolve_profile` reads a `PROFILE_*` line of `.env` with it, or one of the defaults that are built in. A
+ * mistake is not reported here: `Config.check` looks at the result a moment later and stops the relay if no model was
+ * named. The tests in `claude.rs` name their profiles with it too. The Python relay has the same function, and both
+ * must read a line alike, because the two relays share one `.env`.
  *
  * Args:
  * - `text` (`&str`): the value of a `PROFILE_*` variable, or one of the defaults.
@@ -98,6 +107,10 @@ pub(crate) struct Config {
 /**
  * The folder that holds `.env` and `shared/`, where this binary was built.
  *
+ * `Config.load` begins with it, because `.env`, the prompt and the answer schema lie below this folder. The tests use
+ * it to read the files in `shared/` for themselves. The path is fixed when the relay is compiled: it can be started
+ * from any folder, but a copy on another computer would find neither its settings nor the prompt.
+ *
  * Returns:
  * `PathBuf`: the repository root.
  */
@@ -107,6 +120,11 @@ pub(crate) fn root() -> PathBuf {
 
 /**
  * Reads a variable. One that is missing or empty counts as not set, as in the Python relay.
+ *
+ * Nearly every setting of `Config.load` comes through here, the numbers by way of `number`, and `main` reads `HOST`
+ * with it. `Config.load` has added the lines of `.env` to the environment before, so it makes no difference where a
+ * value was written. That an empty value counts as none is useful for the tests and for `burst`: they set a variable to
+ * nothing, and the line in a developer's `.env` has no effect any more.
  *
  * Args:
  * - `name` (`&str`): the variable.
@@ -120,6 +138,10 @@ pub(crate) fn env(name: &str) -> Option<String> {
 
 /**
  * Reads a number from the environment. A value that is not one counts as not set.
+ *
+ * The time limits, the sizes, the port and the delays of the fake model come through it when `Config.load` runs. A line
+ * with a typing mistake is passed over in silence, and the relay starts with the default. The Python relay is stricter
+ * with the same line: its `_env` fails, and that relay does not start.
  *
  * Args:
  * - `name` (`&str`): the variable.
@@ -135,6 +157,10 @@ fn number<T: std::str::FromStr>(name: &str, default: T) -> T {
 /**
  * Asks macOS for a name of this computer.
  *
+ * `Config.load` needs it only when `RELAY_NAME` is not set. It starts a small program of macOS and waits for its
+ * output, which blocks the thread, but at startup nobody is being served yet. The app learns the name through
+ * `healthz`, and `announce` writes it on the log. When nothing is found, the relay is called AskRelay.
+ *
  * Args:
  * - `key` (`&str`): a name `scutil --get` knows, such as `ComputerName`.
  *
@@ -148,6 +174,11 @@ fn mac_name(key: &str) -> Option<String> {
 
 /**
  * Chooses what answers a tier: its own `PROFILE_*`, else the one model of `LLM_MODEL`, else the provider's default.
+ *
+ * Once for each deadline that a phone may choose, `Config.load` asks it what will answer, so all profiles are ready
+ * before the first request. From then on `run_ask` only picks one of them, with `Config.profile_for`. For a provider
+ * without a Rust client the result is still checked and written on the log. The model call is then made by the Python
+ * relay, which reads the same lines for itself with `_resolve`.
  *
  * Args:
  * - `tier` (`u32`): the deadline in seconds. With `LLM_MODEL` and Claude, it still decides the effort.
@@ -187,6 +218,11 @@ impl Config {
     /**
      * Reads `.env`, the environment and `shared/`. Nothing is refused here, `check` does that: a file of `shared/`
      * that cannot be read comes out empty.
+     *
+     * It is the first step of `main`, and `check` follows at once. Afterwards the settings are part of the shared state
+     * and nobody changes them, so all requests can read them at the same time without a lock. A change in `.env`
+     * therefore takes effect only after a restart. Several tests load the settings too, and replace the fields that
+     * matter to them. The Python relay reads the same `.env` for itself, when it starts.
      *
      * Returns:
      * `Config`: every setting, its default where nothing is set.
@@ -251,6 +287,11 @@ impl Config {
      * False: it is a pure proxy and every request, asks included, goes to the Python relay. That is the way
      * back (ASKS_VIA=python), and the way for the providers that only have a Python client.
      *
+     * Everything that depends on it is settled during the startup. If the answer is yes, `check` wants the key when
+     * Claude is the provider, and `main` opens the connection to it ahead of time. `router` then registers the relay's
+     * own routes, and `announce` writes on the log who answers the asks. Nobody asks again later, so one and the same
+     * relay answers all asks of a run, and the two never compete for a key.
+     *
      * Returns:
      * `bool`: the same for the whole run.
      */
@@ -260,6 +301,11 @@ impl Config {
 
     /**
      * Fails closed at startup on a configuration that can't work.
+     *
+     * `main` calls it between `Config.load` and `open_database`, and `stop` prints the sentence that comes back. A
+     * relay whose settings cannot work therefore never opens its port.
+     * `test_the_relay_refuses_a_configuration_that_cannot_work` starts the relay with such settings and reads the
+     * sentence. The Python relay has a `check` of its own, which also looks at the settings for signing in.
      *
      * Returns:
      * `Result<(), String>`: the sentence to print before the relay stops.
@@ -296,6 +342,10 @@ impl Config {
     /**
      * Picks the profile of the smallest tier that covers a deadline.
      *
+     * `run_ask` begins with it, for the deadline that `Form.check` has let through. The model it finds is named to the
+     * phone in `accepted`, stands in the pending row, and is the one that `stream_answer` asks. Only the deadlines on
+     * offer get this far, so in practice there is always a tier of exactly that length.
+     *
      * Args:
      * - `deadline_s` (`f64`): in seconds. Above the last tier, the last one answers.
      *
@@ -313,6 +363,11 @@ impl Config {
 
     /**
      * Computes the second half of a user token: `<user id hex>.<HMAC-SHA256(RELAY_SECRET, 'user_id:version')>`.
+     *
+     * For every token that a request brings, `accepted` computes here what the signature should be. The tokens
+     * themselves are made elsewhere: `make_token` in the Python relay signs them after a sign-in and for `app.pair`.
+     * Both must sign the same text with the same secret, or no phone would get in, so whoever changes one has to change
+     * the other. An HMAC is a checksum that nobody can compute without the secret.
      *
      * Args:
      * - `user_id` (`Uuid`): signed in its form with dashes.
@@ -333,7 +388,15 @@ impl Config {
 mod tests {
     use super::*;
 
-    /** The same vectors as relay-py/tests/test_api.py and the Swift test `deadlineProfilesMatchTheMacRelay`. */
+    /**
+     * The same vectors as relay-py/tests/test_api.py and the Swift test `deadlineProfilesMatchTheMacRelay`.
+     *
+     * Nothing has to be prepared: `parse_profile` and `resolve_profile` work on the texts they are given, and no `.env`
+     * is read. Profiles are read first, and one of them is written back unchanged. Then the order of choice is played
+     * through: the defaults for Claude, one model for every deadline, and a profile for one deadline, which beats both.
+     * The last check is a provider for which nobody names a model, the case that `Config.check` turns into a refusal to
+     * start.
+     */
     #[test]
     fn profiles_parse_and_resolve_like_the_python_relay() {
         assert_eq!(

@@ -46,6 +46,13 @@ pub(super) struct Ask {
  * Photos that are missing in the photo store are stored now, from this request, which carries them again: once the
  * answer and the review are out, and before `done`. A `timeout` is not stored, so not sent again.
  *
+ * When `decide` has found the key settled, `create_ask` starts it as a task, a piece of work that runs beside the
+ * request, and `sse` reads its flight at the same time. It serves a phone that lost the connection before it read
+ * `done`, and one that sends its photos again because they could not be stored (`AppModel.resendPhotos`). The stored
+ * ask comes from `ask_result`, then the events go out in the usual order. If the ask has been deleted meanwhile, the
+ * session and the key are forgotten, each under its own lock, and the phone's next try starts afresh. Whatever happens,
+ * `Guard` closes the stream at the end.
+ *
  * Args:
  * - `app` (`Shared`): the state of the relay.
  * - `flight` (`Arc<Flight>`): the stream of this one request. It names the ask.
@@ -86,6 +93,11 @@ pub(super) async fn replay(app: Shared, flight: Arc<Flight>, key: Uuid, session:
 /**
  * Stores the photos of a finished ask that its row does not have, under the names they would have had.
  *
+ * `replay` waits for it between `review` and `done`: what it returns is what `done` says in `photos_stored`. If
+ * `ask_photos` shows that nothing is missing, the photo store is left alone. Otherwise `put_images` sends the missing
+ * pages and `add_photos` writes them into the row. Two replays of one ask may do this at the same moment without harm,
+ * because both use the same names for the photos and the row never loses a page.
+ *
  * Args:
  * - `app` (`&Shared`): the database and the photo store.
  * - `ask_id` (`Uuid`): the ask.
@@ -105,6 +117,11 @@ async fn store_missing_photos(app: &Shared, ask_id: Uuid, images: &[Bytes]) -> b
 
 /**
  * Writes the pending row, in a task of its own: beside the model call, never before it.
+ *
+ * `run_ask` calls it right after `accepted`, as the first of the tasks that run beside the model call. A handle comes
+ * back at once, and `run_ask` looks at it again only when the review is out, so no answer waits for the database. The
+ * row is what survives a crash: the next relay finds it at startup with `load_keys`, and when the phone tries again the
+ * ask runs under the same id. If all goes well, `finish_ask` completes it.
  *
  * Args:
  * - `app` (`&Shared`): the database.
@@ -145,6 +162,12 @@ fn spawn_pending_row(
 /**
  * Sends `timeout` on the stream when the deadline passes without an answer. The ask goes on.
  *
+ * It is started by `run_ask` just before the model call. The task sleeps until the deadline and costs the call nothing,
+ * and `run_ask` ends it as soon as the call is over. The two share a single flag, `answered`: `run_ask` raises it just
+ * before it sends the answer, and a watcher that wakes up after that stays silent. On the phone `timeout` only marks
+ * the question as too late, and an answer that comes afterwards is still shown. In the Python relay this is
+ * `watch_deadline`.
+ *
  * Args:
  * - `flight` (`&Arc<Flight>`): the stream of the ask.
  * - `answered` (`&Arc<AtomicBool>`): set once the answer is out.
@@ -170,6 +193,11 @@ fn spawn_deadline_watcher(flight: &Arc<Flight>, answered: &Arc<AtomicBool>, ask:
  * The photo waits for the answer. Uploaded beside the call, it competes with the asks that
  * arrive in the same burst: "beside" for this ask is "in front" for the next one.
  *
+ * `run_ask` calls it directly after the `answer` event, or after the end of the model call if there was no early
+ * answer. The upload then runs in `put_images`, beside the rest of the model's reply. `run_ask` waits for it before it
+ * stores the ask, so a slow photo store can delay `done`, but never the answer. Should the task break down, the ask is
+ * stored without its photos, and `done` says `photos_stored: false`.
+ *
  * Args:
  * - `app` (`&Shared`): the photo store.
  * - `ask` (`&Ask`): the photos and the ids that name them.
@@ -187,6 +215,11 @@ fn spawn_upload(app: &Shared, ask: &Ask) -> JoinHandle<Vec<Value>> {
  *
  * The end of the call decides: after a timeout or an error in the reviews the ask is `failed`, even when its
  * answer went out in time.
+ *
+ * When the model call is over and `build_questions` has read the reply, `run_ask` asks here how the ask has ended. The
+ * status then goes three ways: into the row through `finish_ask`, to the phone in `done`, and into the decision about
+ * the key. After `failed` the next request with the key asks the model again, while a stored ask with any other status
+ * is replayed. It is a pure calculation that touches nothing else, like `_outcome` in the Python relay.
  *
  * Args:
  * - `fin` (`&llm::Final`): the model's last word.
@@ -215,6 +248,14 @@ fn outcome(fin: &llm::Final, questions: &[Value], issues: Vec<String>, late: boo
  *
  * It is a task of its own: a phone that disconnects doesn't cancel it. The model has until the deadline
  * plus `REVIEW_GRACE_SECONDS`: an answer that comes late is still an answer, a reply not finished by then is cut.
+ *
+ * `create_ask` starts it when `decide` has put the flight under the key, and the phone reads along through `sse`. After
+ * `accepted` the pending row, the watch on the deadline and the model call run side by side, as they do in the
+ * `run_ask` of the Python relay. The model call reports back through a channel, a small queue between tasks: its
+ * answers go out at once, and only then do the photos leave for the store. When the call is over `review` follows if
+ * there are questions, and `finish_ask` stores everything once the upload and the pending row are finished. Then the
+ * lock on the keys is taken for one entry, and `done` goes out last. Should the task die on the way, `Guard` ends the
+ * stream and frees the key for another run.
  *
  * Args:
  * - `app` (`Shared`): the state of the relay.
@@ -358,7 +399,15 @@ pub(super) async fn run_ask(app: Shared, flight: Arc<Flight>, mut ask: Ask) {
 mod tests {
     use super::*;
 
-    /** Every way an ask ends, with the sentence its user reads. */
+    /**
+     * Every way an ask ends, with the sentence its user reads.
+     *
+     * No model, flight or database takes part: `Final.failed` makes the model's last word for each case, and `outcome`
+     * judges it. First come an answer in time, a late one, and a photo without a question, with and without a reason
+     * from the model. Then the test goes through a call that was refused, one that broke and one that ran out of time.
+     * It proves that the model's own words reach the user unchanged, and that of these three only a refusal keeps a
+     * status of its own.
+     */
     #[test]
     fn the_outcome_says_why_there_is_no_answer() {
         let ok = llm::Final { error: None, ..llm::Final::failed("ok", "fake", String::new()) };

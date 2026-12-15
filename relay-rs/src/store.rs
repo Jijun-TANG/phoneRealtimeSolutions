@@ -15,6 +15,11 @@ const WRITER_LOCK: i64 = 0x4153_4b52_454c_4159; // "ASKRELAY"
 /**
  * Takes the lock of the only writer, on a connection of its own.
  *
+ * `become_only_writer` calls it once, before the keys are loaded. Postgres says at once whether the lock is free, and
+ * nobody waits in line for it. The connection is not one of the pool, the stock that all queries share, because the
+ * pool may close a connection or lend it to others, and the lock would go with it. `watch_writer_lock` holds on to it
+ * from then on. When the process ends, however it ends, the connection closes and the next relay can have the lock.
+ *
  * Args:
  * - `url` (`&str`): the database address.
  *
@@ -34,6 +39,10 @@ pub(crate) async fn take_writer_lock(url: &str) -> sqlx::Result<Option<PgConnect
 /**
  * Checks that the connection behind the writer lock still answers. Without it, Postgres has released the lock.
  *
+ * `watch_writer_lock` calls it every two seconds, for as long as the relay runs. The question reads no table: what
+ * counts is that a reply comes at all. No request waits for it, because this connection is used for nothing else. If
+ * the answer is no the relay ends itself, since another one could have taken the lock already.
+ *
  * Args:
  * - `conn` (`&mut PgConnection`): the one `take_writer_lock` gave.
  *
@@ -46,6 +55,11 @@ pub(crate) async fn lock_is_alive(conn: &mut PgConnection) -> bool {
 
 /**
  * Reads the key of every stored ask, and what it stands for. Once, at startup.
+ *
+ * `load_memory` calls it when the writer lock is held, so no other relay adds a key meanwhile. Each row becomes a
+ * `KeyState::Stored`, and from then on `decide` recognises a retry without a query. The owner comes from the session,
+ * because an ask does not name its user. The Python relay loads nothing at startup: it asks the database each time,
+ * with `precheck`.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -67,6 +81,11 @@ pub(crate) async fn load_keys(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid, bo
 /**
  * Reads every session. Once, at startup.
  *
+ * It follows `load_keys` in `load_memory`, before the relay serves anybody. `decide` reads from the result whose
+ * session it is, what it is about and whether it has ended. Sessions that are opened later are added by the route
+ * `create_session`. One that was made elsewhere, for instance by the Python relay, is looked up with `session_info`
+ * when its first ask comes.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  *
@@ -82,6 +101,11 @@ pub(crate) async fn load_sessions(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, Uuid
 /**
  * Opens the pool every query goes through, but for the writer lock: 1 to 10 connections, 5 seconds at most per
  * statement.
+ *
+ * `open_database` calls it once at startup, and the pool then serves all routes and all asks until the relay ends. Each
+ * query borrows a connection and gives it back, and when all of them are out the next query waits. If its user and its
+ * session are in memory, an ask borrows its first connection for the pending row, beside the model call and not before
+ * it. `burst` does not use this pool, it opens its own.
  *
  * Args:
  * - `url` (`&str`): the database address.
@@ -103,6 +127,10 @@ pub(crate) async fn connect(url: &str) -> sqlx::Result<PgPool> {
 
 /**
  * Checks that a migration is there. The Python relay applies them at its startup; this relay only looks.
+ *
+ * Directly after `connect`, `open_database` asks it about the migration that added the column `pre_model_us`, which
+ * `insert_ask` fills. The table it reads is kept by the Python relay, in `migrate`. If the answer is no, `stop` ends
+ * the start with a sentence that says what to do.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -126,6 +154,11 @@ pub(crate) async fn migration_applied(pool: &PgPool, filename: &str) -> bool {
 /**
  * What a token is checked against.
  *
+ * `Users.refresh` calls it and keeps the row in memory, so one query serves the requests of that user for the next 30
+ * seconds. The rows are written by the Python relay, where people sign up, change their password or sign out
+ * everywhere. Raising `token_version` there is enough to end the old tokens: `accepted` refuses them as soon as the row
+ * has been read again.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  * - `id` (`Uuid`): the user the token names.
@@ -145,6 +178,10 @@ pub(crate) async fn user(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<(String
 
 /**
  * Stores a new session.
+ *
+ * The route `create_session` calls it after its checks, and puts the new session into memory when the id has come back.
+ * The app opens a session before the first photo, so no answer waits for this insert. After a restart `load_sessions`
+ * finds the row again. The history lists the session once something has been asked in it.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -181,6 +218,10 @@ pub(crate) async fn create_session(
 /**
  * One session as the API shows it.
  *
+ * `get_session` calls it first, and it answers the question of ownership on the way. The user is part of the condition,
+ * so a session of somebody else looks like one that does not exist. `ask_results` then reads the asks without checking
+ * again. The JSON is made by Postgres and goes to the phone as it is.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  * - `id` (`Uuid`): the session.
@@ -204,6 +245,10 @@ pub(crate) async fn session(pool: &PgPool, id: Uuid, user: Uuid) -> sqlx::Result
 /**
  * What an ask needs to know about its session, whoever asks: the caller compares the owner.
  *
+ * `decide` calls it when a session is not in memory. That is rare, because `load_sessions` has read all of them at
+ * startup and the route `create_session` adds each new one. The ask has to wait for this query, and its log line says
+ * so in `db_before_model`. What comes back is kept, so the next ask in the session finds it in memory.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  * - `id` (`Uuid`): the session.
@@ -221,6 +266,10 @@ pub(crate) async fn session_info(pool: &PgPool, id: Uuid) -> sqlx::Result<Option
 
 /**
  * Ends a session and reads its summary. A second call keeps the first end time.
+ *
+ * The route `end_session` calls it and changes the copy in memory afterwards. If the session belongs to somebody else,
+ * the first statement changes nothing and the second one finds nothing, which the phone sees as a 404. The numbers come
+ * from the view `session_summary`, a stored query that the Python relay uses for the history as well.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -267,6 +316,11 @@ pub(crate) struct Pending<'a> {
  *
  * The row keeps its id, its `llm_calls` and nothing else: the rest is the new request's, or empty again. `excluded`
  * is the row that would have been inserted, the defaults of the columns not named here included.
+ *
+ * The task that `spawn_pending_row` starts runs it while the model is already at work, so no answer waits for it. Until
+ * `finish_ask` comes, this row is all that the database knows of the ask. After a crash it is what `load_keys` finds at
+ * the next start. Two runs of one key never write here at the same time, because `decide` lets only one flight stand
+ * under a key.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -331,6 +385,11 @@ pub(crate) struct Finished<'a> {
 /**
  * Stores how an ask ended, in one transaction: the llm_calls row (always), its questions, where its photos are,
  * and its final state.
+ *
+ * `run_ask` calls it when the review is out and the photos are stored or given up, and `done` waits for it. A phone
+ * that reads `done` may therefore ask for the history at once and finds the result there. Thanks to the transaction
+ * nobody ever sees half of an ask: first it is pending, then it is complete with all its questions. They have no vector
+ * for the search yet. The Python relay looks for such rows at regular intervals and adds it, in `backfill_embeddings`.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -411,6 +470,11 @@ const ASK_RESULTS: &str = "select coalesce(json_agg(t order by t.created_at), '[
 /**
  * The stored asks of a session with their questions, oldest first.
  *
+ * `get_session` calls it after `session`, which has looked at the owner. An ask that is still running is in the list as
+ * pending, without questions. The text of the query is shared with `ask_result`, so an ask looks the same in the
+ * history and in a replay. Postgres puts the asks and their questions together in one round trip, while the Python
+ * relay asks twice and joins them itself.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  * - `session` (`Uuid`): the session. Its owner is not checked here.
@@ -425,6 +489,10 @@ pub(crate) async fn ask_results(pool: &PgPool, session: Uuid) -> sqlx::Result<Va
 
 /**
  * One stored ask with its questions, for a replay.
+ *
+ * `replay` begins with it, where `run_ask` would call the model. `decide` has already seen in memory that the key is
+ * settled and belongs to this user, so neither is checked again. If nothing comes back, somebody has deleted the ask
+ * behind this relay, for instance with `app.purge`, and `replay` forgets the key.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.
@@ -442,6 +510,10 @@ pub(crate) async fn ask_result(pool: &PgPool, ask_id: Uuid) -> sqlx::Result<Opti
 /**
  * Which photos of an ask are stored, for a replay that may bring the missing ones.
  *
+ * `store_missing_photos` calls it when the answer and the review of a replay are out. The number of photos is compared
+ * with what the phone has sent this time. The session matters as well: the missing pages are stored under the session
+ * that the ask belongs to, even if the phone has opened a new one since. There `app.purge` finds them later.
+ *
  * Args:
  * - `pool` (`&PgPool`): the database.
  * - `ask_id` (`Uuid`): the ask, known from its key.
@@ -458,6 +530,11 @@ pub(crate) async fn ask_photos(pool: &PgPool, ask_id: Uuid) -> sqlx::Result<Opti
 
 /**
  * Records the photos that a replay stored. Two replays at once: the row never ends with fewer than it had.
+ *
+ * `store_missing_photos` calls it after `put_images`, also when only some of the pages got through, because what is
+ * stored is worth keeping. The comparison is part of the statement, so Postgres settles the matter when two replays
+ * arrive together, and this relay needs no lock for it. Afterwards `question_image` in the Python relay can show the
+ * photo beside its question.
  *
  * Args:
  * - `pool` (`&PgPool`): the database.

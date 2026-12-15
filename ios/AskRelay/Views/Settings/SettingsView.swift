@@ -1,5 +1,5 @@
-//  SettingsView.swift — the Settings tab: account, relay, capture (confirm before sending),
-//  answers, LLM settings, Relay mode, about.
+//  SettingsView.swift — the Settings tab: account, relay, direct mode, capture (confirm before
+//  sending), answers, LLM settings, Relay mode, about.
 
 import SwiftUI
 
@@ -13,8 +13,9 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            accountSection
+            if !model.isDirect { accountSection }  // an account is a relay's
             relaySection
+            DirectModeSection(model: model)
             captureSection
             answersSection
             llmSection
@@ -30,6 +31,10 @@ struct SettingsView: View {
 
     /// Opens the screen of a row.
     ///
+    /// `body` gives it to SwiftUI, which calls it when one of the links in `accountSection`, `relaySection` or
+    /// `llmSection` is tapped. A link carries only a `Page`, and this is the one place that knows the screen behind it.
+    /// All of these screens share the same `AppModel`.
+    ///
     /// - Parameter page: `Page`.
     /// - Returns: `some View`.
     @ViewBuilder private func destination(_ page: Page) -> some View {
@@ -43,6 +48,10 @@ struct SettingsView: View {
     // MARK: Account and relay
 
     /// Who is signed in. The row opens the account.
+    ///
+    /// `body` puts it at the top. Each time the tab appears, `AppModel.refreshAccount` asks the relay who is signed in,
+    /// and the name and the email follow when the answer is there. With a relay that has no accounts the row keeps the
+    /// words "Account and sign out", and `AccountView` then offers nothing else.
     private var accountSection: some View {
         Section("Account") {
             NavigationLink(value: Page.account) {
@@ -55,10 +64,20 @@ struct SettingsView: View {
         }
     }
 
-    /// The active relay and how it answers, the way to the others, a new session, the practice page.
+    /// The active relay and how it answers, the way to the others, a new session, the practice page. In direct mode no
+    /// relay is in use: choosing one from the list ends the mode.
+    ///
+    /// It comes after `accountSection`, which direct mode leaves out, and before `DirectModeSection`. The status is
+    /// what `AppModel` saw last: looking at this screen sends no request to `/healthz`. "Start a new session" calls
+    /// `AppModel.newSession`, which ends the old session on the relay, takes the cards off the Answer tab and opens
+    /// another session. The line that says so appears right away, before the relay has answered. The practice page
+    /// opens in Safari with the phone's token in its address, and only a Mac has one, so there is no link when the
+    /// relay is a device in Relay mode, nor in direct mode.
     private var relaySection: some View {
         Section {
-            if let relay = model.activeRelay {
+            if model.isDirect {
+                Text("Not in use: direct mode is on.").foregroundStyle(Theme.soft)
+            } else if let relay = model.activeRelay {
                 TwoLineRow(title: relay.name, detail: relay.baseURL.absoluteString)
                 LabeledContent("Status", value: model.status.text.isEmpty ? "not checked yet" : model.status.text)
                     .accessibilityLabel(model.status.label)
@@ -86,6 +105,10 @@ struct SettingsView: View {
     // MARK: Capture and answers
 
     /// How a photo is taken and sent.
+    ///
+    /// Each control writes straight into `AppModel.settings`, which stores the change on the phone at once. The answer
+    /// screen looks there when it needs to know: `AppModel.shutter` at the tap on the photo button, `PhotoTaker` when
+    /// it makes the photo, and `AnswerView` before it lets the phone vibrate.
     private var captureSection: some View {
         Section {
             Toggle("Confirm before sending", isOn: $model.settings.confirmBeforeSending)
@@ -105,6 +128,11 @@ struct SettingsView: View {
     }
 
     /// The time limit, and whether answers are spoken.
+    ///
+    /// It stands between `captureSection` and `llmSection`. The limits to choose from are the relay's own:
+    /// `AppModel.ensureSession` takes them over when it opens a session. `AppModel.ask` copies the chosen one into each
+    /// new question, so one that is on its way, or tried again, keeps the limit it started with. "Speak answers" is
+    /// looked at when an answer arrives, in `AppModel.apply`.
     private var answersSection: some View {
         Section {
             Picker("Time limit", selection: $model.settings.deadline) {
@@ -121,6 +149,9 @@ struct SettingsView: View {
     }
 
     /// The way to the LLM settings.
+    ///
+    /// The link leads through `destination` to `LLMSettingsView`. An LLM, a large language model, is the program that
+    /// reads the photo and answers; the relay is what talks to it.
     private var llmSection: some View {
         Section {
             NavigationLink("LLM settings", value: Page.llm)
@@ -134,10 +165,14 @@ struct SettingsView: View {
     // MARK: About
 
     /// The version of the app, and the active relay with its address.
+    ///
+    /// `body` puts it last, after `RelayModeSection`. The first row comes from `version`, the others from
+    /// `AppModel.activeRelay`, the same relay that `relaySection` shows. In direct mode there is no relay to show, and
+    /// only the version is left. Nothing in it can be tapped.
     private var aboutSection: some View {
         Section {
             LabeledContent("Version", value: Self.version)
-            if let relay = model.activeRelay {
+            if let relay = model.activeRelay, !model.isDirect {
                 LabeledContent("Relay", value: relay.name)
                 LabeledContent("Address", value: relay.baseURL.absoluteString)
             }
@@ -151,6 +186,9 @@ struct SettingsView: View {
     }
 
     /// "1.0 (1)": version and build, as the project sets them.
+    ///
+    /// `aboutSection` shows it in its first row. Both numbers are set in the Xcode project, and Xcode writes them into
+    /// the app when it builds it. A question mark stands for one that is missing.
     private static var version: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"

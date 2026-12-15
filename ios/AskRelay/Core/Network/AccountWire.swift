@@ -7,9 +7,11 @@ import Foundation
 
 /// `GET /v1/auth/config`: what this relay lets a user sign in with.
 struct AuthConfig: Codable, Equatable, Sendable {
-    let providers: [String]  // "email" and "passkey" always; "apple", "google" when the relay is set up for them
+    /// "email" and "passkey" always; "apple", "google" when the relay is set up for them; "supabase" when its page
+    /// signs people in with Google, Apple or an email that a mail confirms.
+    let providers: [String]
     let googleClientId: String?
-    let signup: String  // "invite": creating an account needs an invite code
+    let signup: String  // "open": anyone may create an account. "invite": only with an invite code
 }
 
 /// `POST /v1/auth/challenge`: the nonce an Apple or Google sign-in is bound to.
@@ -31,14 +33,48 @@ struct Account: Codable, Hashable, Identifiable, Sendable {
     let id: UUID
     let name: String
     let email: String?  // nil for a user made by `app.pair`
-    let methods: [String]  // subset of "password", "passkey", "apple", "google", in this order
+    let methods: [String]  // subset of "password", "passkey", "apple", "google", "supabase", in this order
     let passkeys: [Passkey]
     let createdAt: WireDate
 
     /// Whether the account has a password. Then changing it, adding a passkey and deleting the account ask for the
     /// current one.
+    ///
+    /// `AccountView` reads it to show the form for a new password, and to ask for the current one before the account is
+    /// deleted.
     var hasPassword: Bool {
         methods.contains("password")
+    }
+
+    /// Whether the account signs in on the relay's page only, with Google, Apple or a confirmed email: it has no
+    /// password and no passkey on the relay itself.
+    ///
+    /// `AccountView` goes by it twice: it leaves out the list of passkeys, and its question before signing out names
+    /// Google, Apple and the email as the way back. `noPasswordNote` chooses its sentence by it.
+    var signsInOnline: Bool {
+        methods == ["supabase"]
+    }
+
+    /// The ways to sign in, for the account screen: "Password, Google".
+    ///
+    /// `AccountView.profileSection` shows it beside the words "Sign-in methods". The list itself comes from the relay,
+    /// where `account_json` puts it together from what is stored for the user.
+    var methodsText: String {
+        if methods.isEmpty { return "Pairing QR code" }
+        return methods.map { $0 == "supabase" ? "Google, Apple or email" : $0.capitalized }.joined(separator: ", ")
+    }
+
+    /// In place of the form for a new password, on an account that has none on the relay. nil without an email: it was
+    /// paired with a QR code.
+    ///
+    /// `AccountView.passwordSection` shows it where other accounts have their form. For an account that signs in
+    /// another way it borrows the sentence of the relay's refusal `no_password`, so the app says the same in both
+    /// places.
+    var noPasswordNote: String? {
+        if hasPassword || email == nil { return nil }
+        return signsInOnline
+            ? "You sign in with Google, Apple or your email. To change the password of your email, choose “Forgot password?” on the relay's page."
+            : SignInError.noPassword.text
     }
 }
 
@@ -89,6 +125,9 @@ struct PastAsk: Codable, Hashable, Identifiable, Sendable {
     let createdAt: WireDate?  // the Mac relays send it, Relay mode does not
 
     /// The ask's own id, for the lists of SwiftUI.
+    ///
+    /// `SessionDetailView` draws one section for each ask of a session, and SwiftUI tells them apart by this. The relay
+    /// has given the id, not the phone.
     var id: UUID { askId }
 }
 

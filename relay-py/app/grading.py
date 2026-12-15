@@ -38,6 +38,10 @@ def normalize(text: str) -> str:
     With a number or a letter of any language in it, an answer is its words, the operators between them and the minus
     signs: case, accents, punctuation and extra spaces do not count. Made only of symbols, it is those symbols.
 
+    `grade` sends both sides through this: what the person gave, and every answer that counts as right. After a wrong
+    choice `practice_attempt` uses it once more, to find the chosen label among the choices and tell its key error. The
+    result lives only for the comparison: the table `attempts` keeps the answer as it was given.
+
     Args:
         text (str): An answer, typed by someone or written by the model.
 
@@ -67,6 +71,12 @@ def grade(question: dict, given: str) -> bool:
     """Decide whether a practice answer is right.
 
     A choice is compared by its label. A blank accepts the answer, its full text and every variant the model listed.
+
+    `practice_attempt` calls this between two round trips to the database: `get_question` has read the question, and
+    `insert_attempt` then stores the answer with the verdict. From there the verdict counts in `practice_stats`, and
+    `next_question` brings a question back sooner when its last answer was wrong. There is nothing to wait for in here,
+    so it runs right on the event loop, the one thread on which all requests take turns. `tests/test_grading.py` holds
+    the table of answers that must pass and of those that must not.
 
     Args:
         question (dict): The stored question: `kind`, `answer`, `answer_text`, `accepted`.

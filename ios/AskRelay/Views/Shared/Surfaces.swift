@@ -8,6 +8,9 @@ extension View {
     /// Draws the view on a sheet as wide as the screen allows. What is inside keeps its own distance to the edge:
     /// the margin line of a question runs to the very end of the sheet.
     ///
+    /// `AskCard` lies on such a sheet, and so do the field of `TryAgainSheet` and the words about camera access that is
+    /// off, in `AnswerView`. Forms and lists do not use it: there iOS draws the rows itself.
+    ///
     /// - Returns: `some View`.
     func card() -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.sheet)
@@ -20,6 +23,9 @@ extension View {
     /// Lays the view on a panel that runs to the edges of the screen, beside the notch too, with a hairline where the
     /// rest of the screen begins.
     ///
+    /// `AnswerControls` stands on one at the bottom of the screen, with the line on its upper side. `NoticeBanner`
+    /// stands on one at the top, with the line on its lower side. The line itself is a `Hairline`.
+    ///
     /// - Parameter side: `Alignment`, the side of the hairline.
     /// - Returns: `some View`.
     func panel(line side: Alignment) -> some View {
@@ -29,6 +35,9 @@ extension View {
     }
 
     /// Puts words over the picture of answer mode on a plate of their own: readable whatever the camera sees.
+    ///
+    /// `RelayStatusBar` lies on one at the top of the picture, and the page number of `CameraArea` on another at the
+    /// bottom. A plate has the colours of a `card` and smaller corners.
     ///
     /// - Returns: `some View`.
     func plate() -> some View {

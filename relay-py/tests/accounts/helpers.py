@@ -41,6 +41,11 @@ LOG: list[str] = []
 def secret(value: str) -> str:
     """Remember a value that the log must never hold.
 
+    The confidential values of these tests come through here when they are made or handed out: `new_email`,
+    `new_password`, `stored_code`, `signed_in`, `fresh_nonce` and many tests call it. Nothing is checked at that moment.
+    At the very end `test_the_log_of_the_whole_run_holds_none_of_the_secrets` takes every value of `SECRETS` and looks
+    for it in `LOG`. A value that was never passed in here could stand in the log, and nobody would notice.
+
     Args:
         value (str): An email, a password, a code, a nonce, a token.
 
@@ -54,6 +59,10 @@ def secret(value: str) -> str:
 def new_email() -> str:
     """Make an address nobody has used.
 
+    `signup`, `signup_body` and `make_claims` take one for each new user, and a test takes one itself when it needs an
+    address without an account. All the tests of a run share one database, in which an email belongs to one account
+    only. A fixed address would therefore work for the first test and fail in the next.
+
     Returns:
         str: At example.org, the domain test_log.py looks for in the log.
     """
@@ -63,6 +72,10 @@ def new_email() -> str:
 def new_password() -> str:
     """Make a password nobody has used.
 
+    It has two uses. It is the password of a new account, in `signup` and `signup_body`, and it is a wrong guess,
+    because it cannot match anything that was set before. The relay gets both in clear, so both go to `secret` before
+    they are sent.
+
     Returns:
         str: 35 characters, inside the limits of the rules.
     """
@@ -71,6 +84,11 @@ def new_password() -> str:
 
 def b64url(data: bytes) -> str:
     """Write bytes the way the routes spell them: base64url without padding.
+
+    The two stand-ins use it for what they send: `Authenticator` for the parts of a passkey, `jwk` and `id_token` for
+    the keys and tokens of Apple and Google. The relay reads such a text back with `unb64url` of
+    `app/signin/encoding.py`. The same module holds the relay's own `b64url`, which these tests do not borrow, so a
+    mistake in one of the two shows as a sign-in that fails.
 
     Args:
         data (bytes): A hash, an id, a key, a piece of JSON.
@@ -87,6 +105,11 @@ def b64url(data: bytes) -> str:
 def one(client, sql: str, params: tuple = ()) -> dict | None:
     """Run one statement on the relay's own database pool.
 
+    With this a test looks behind a reply: what the row holds now, or whether there is one at all. The statement goes
+    through `run` to the relay's event loop (the thread that serves all the requests in turn), because the pool, its
+    open connections to the database, lives there. The test waits for the row. Every statement is committed at once, so
+    what a test changes here is there for the next request.
+
     Args:
         client (TestClient): The relay, in process.
         sql (str): A select, or an update that returns something.
@@ -100,6 +123,12 @@ def one(client, sql: str, params: tuple = ()) -> dict | None:
 
 def stored_code(client, kind: str, *, email=None, ttl=3600, code=None) -> str:
     """Put a code in the database the way the command line does.
+
+    `invite` makes its codes with this, and the tests call it directly for reset codes and for codes that are too old.
+    The steps are those of `_new_code` in `app/account.py`, without a second process: the code is brought to its normal
+    spelling, hashed, and stored by `store.codes.insert_code`. For a reset the command line first looks whether the
+    email has an account; here nobody asks. The test then sends the code to the relay, which finds the row by the same
+    hash.
 
     Args:
         client (TestClient): The relay, in process.
@@ -125,6 +154,11 @@ def stored_code(client, kind: str, *, email=None, ttl=3600, code=None) -> str:
 def invite(client, **options) -> str:
     """Make an invite without running the command line.
 
+    `signup` and `signup_body` call it for every account they are about to make, and tests call it themselves for a code
+    that is too old or bound to one address. The code waits in the table `auth_codes` until an account is made with it,
+    and is marked as used in the same transaction that writes the account: both happen, or neither. The tests of the
+    command line fetch a code with `cli` instead, to see that a printed one works as well.
+
     Args:
         client (TestClient): The relay, in process.
         **options (str | int): `email`, `ttl` or `code`, as `stored_code` takes them.
@@ -137,6 +171,11 @@ def invite(client, **options) -> str:
 
 def code_row(client, code: str) -> dict | None:
     """Look up an invite or reset code by its hash, as the relay does.
+
+    Tests ask for the row right after a request. `used_at` tells them whether the code was used up, and after a refusal
+    it has to be empty still. `test_command_line.py` also reads here for whom a code was made and how long it lives. App
+    codes are not found this way, because nobody types them and they are hashed as they are: `app_code_row` in
+    `test_app_codes.py` looks for those.
 
     Args:
         client (TestClient): The relay, in process.
@@ -156,6 +195,11 @@ def code_row(client, code: str) -> dict | None:
 def auth_headers(client, name: str) -> dict:
     """Make a user the way app.pair makes one: a name and a token, no email, no password.
 
+    It calls the same function as `app.pair`, `store.accounts.upsert_user`, and signs the token itself: no request is
+    sent and no process started. The tests of app codes and of passkeys need such a user to see what a token alone can
+    do, and what it cannot. `auth` in `in_process.py` does the same for the tests outside this folder, which keep no
+    list of secrets.
+
     Args:
         client (TestClient): The relay, in process.
         name (str): The name app.pair finds the user by.
@@ -171,6 +215,11 @@ def auth_headers(client, name: str) -> dict:
 
 def cli(*args: str, module: str = "app.account") -> subprocess.CompletedProcess:
     """Run the command line as the Mac's owner does: its own process, the test database.
+
+    The command shares the database with the relay under test, and nothing of its memory. Some tests are after exactly
+    that: when the command returns, the relay may still remember the user as it was before. The settings come from the
+    environment that `harness.py` has filled, so the command can only reach the test database. The test waits until the
+    process has ended; in `test_command_line.py` the result then goes to `ran` or to `failed`.
 
     Args:
         *args (str): The command and its options.
@@ -193,6 +242,11 @@ def cli(*args: str, module: str = "app.account") -> subprocess.CompletedProcess:
 def refused(response, status: int, code: str):
     """Check a refusal of an account route: {"detail": one sentence, "code": machine code}, nothing else.
 
+    Nearly every request that has to fail ends up here, straight after it was sent. The form matters as much as the
+    status: the app and the page choose their words by `code`, and show `detail` when they do not know the code. A bad
+    token is the exception, because the token check keeps its older body: for that one the tests look at the status, or
+    compare with `DENIED`.
+
     Args:
         response (httpx.Response): The reply.
         status (int): The status it must have.
@@ -210,6 +264,12 @@ def refused(response, status: int, code: str):
 
 def signed_in(response, status: int = 200, created: bool = False, passkeys: int = 0) -> SimpleNamespace:
     """Check an AuthResult, field for field.
+
+    Whichever way a user came in (password, Apple, Google, passkey, one-time code), the reply goes through here at once.
+    What comes back is the user that the rest of the test works with: `headers` for the next requests, `id` for a look
+    into the database. The token goes to `secret` on the way, so the log is searched for every token that the relay
+    handed out. The function of the same name in `app/routes/accounts/common.py` is the counterpart: that one writes the
+    reply, this one checks it.
 
     Args:
         response (httpx.Response): The reply of any route that signs in.
@@ -239,6 +299,11 @@ def signed_in(response, status: int = 200, created: bool = False, passkeys: int 
 def wait_until(condition, seconds: float = 5.0) -> None:
     """Wait for something the relay does in its own time, and fail when it does not come.
 
+    The relay works on another thread than the test, so the test can only look again and again until the state it wants
+    is there. `test_email.py` waits this way until enough password hashes are under way, `test_account_routes.py` until
+    the last task of a deletion has ended. A fixed pause would be too short on one machine and a waste of time on
+    another.
+
     Args:
         condition (Callable[[], bool]): Asked every 10 ms.
         seconds (float): How long to wait.
@@ -255,6 +320,10 @@ def wait_until(condition, seconds: float = 5.0) -> None:
 def bearer(token: str) -> dict:
     """Write the Authorization header of a token.
 
+    `signed_in` and `auth_headers` give their users ready headers with it, and `me`, `change_password` and
+    `delete_account` build theirs from the token alone. In the relay `current_user` takes the header apart again. Nobody
+    looks at the token here, so a forged one goes out just the same.
+
     Args:
         token (str): A user token, real or forged.
 
@@ -266,6 +335,11 @@ def bearer(token: str) -> dict:
 
 def signup_body(client, **changes) -> dict:
     """Write a sign-up that would succeed, with an invite of its own.
+
+    It is for tests that send the sign-up themselves, because one field has to be wrong or the reply has to be a
+    refusal. Where a test only needs an account, `signup` does it all. No request is sent here, but a new code is in the
+    database when this returns, even if the caller puts another one in its place. The same body can go out twice, first
+    with a mistake in it and then as it was.
 
     Args:
         client (TestClient): The relay, in process.
@@ -285,6 +359,10 @@ def signup_body(client, **changes) -> dict:
 
 def signup(client, *, email=None, password=None, name="Ada Lovelace") -> SimpleNamespace:
     """Create an account with an email and a password.
+
+    Most account tests begin with this call. It is a real sign-up: the route checks the form, hashes the password on one
+    of its hash threads and writes the row, and `signed_in` looks the reply over. The user comes back signed in, so the
+    test goes on at once with `user.headers`, and with `user.password` where the relay asks for the password again.
 
     Args:
         client (TestClient): The relay, in process.
@@ -308,6 +386,10 @@ def signup(client, *, email=None, password=None, name="Ada Lovelace") -> SimpleN
 def login(client, email: str, password: str, **kwargs):
     """Log in with an email and a password, right or wrong.
 
+    Tests use it to find out which password opens the account now, and whether a change has ended the earlier tokens:
+    every login gives out the same token until the version that is signed into it moves. In the relay `email_login`
+    counts the try for this email before it checks the password, so guesses sent side by side cannot outrun the limit.
+
     Args:
         client (TestClient): The relay, in process.
         email (str): The address, spelled in any way.
@@ -322,6 +404,10 @@ def login(client, email: str, password: str, **kwargs):
 
 def reset(client, email: str, code: str, password: str):
     """Set a new password with a reset code.
+
+    The code was made before, by `stored_code` or by the command line. In the relay `email_reset` looks for it, hashes
+    the new password, and hands both to `store.accounts.reset_password`, which does the rest in one transaction. The
+    test checks the reply with `signed_in` or `refused`, and often tries the old token and the old password next.
 
     Args:
         client (TestClient): The relay, in process.
@@ -338,6 +424,10 @@ def reset(client, email: str, code: str, password: str):
 def me(client, token: str):
     """Ask the relay whose token this is.
 
+    Tests call it after nearly every change, since the reply answers two questions at once: does the relay still take
+    this token, and what does the account look like now? The token check remembers a user's row for up to 30 seconds. A
+    call before the change fills that memory, and a call after it shows whether the memory was dropped in time.
+
     Args:
         client (TestClient): The relay, in process.
         token (str): A user token, live or dead.
@@ -350,6 +440,10 @@ def me(client, token: str):
 
 def change_password(client, token: str, current: str, new: str):
     """Replace a password from inside the account.
+
+    The route in `me.py` asks for the current password even though the token is good, and a wrong one counts as a guess
+    against this user. The routes that delete the account and that add a passkey share that count. After a success only
+    the token in the reply still works, so the test goes on with that one.
 
     Args:
         client (TestClient): The relay, in process.
@@ -366,6 +460,10 @@ def change_password(client, token: str, current: str, new: str):
 def delete_account(client, token: str, password: str | None):
     """Delete the account a token belongs to.
 
+    The relay deletes the rows first and the photos next, then answers with an empty 204. A second sweep of the photos
+    follows behind the reply, as a task of its own: `waiting_sweeps` tells a test whether it is still to come. Other
+    tests only need what a deletion leaves behind: a token without a user, or an address that is free again.
+
     Args:
         client (TestClient): The relay, in process.
         token (str): The user's token.
@@ -379,6 +477,11 @@ def delete_account(client, token: str, password: str | None):
 
 def app_code(client, headers: dict, challenge=DROP) -> dict:
     """Get a one-time code that signs the app in as this user.
+
+    This is the first half of a sign-in on the phone, and `exchange` is the second. Without a challenge it plays the
+    page that shows the QR code, with one the sign-in sheet of the app. The relay stores only the hash of the code, so
+    this reply is the one place where the code itself can be read. It goes to `secret`, because as long as it lives it
+    stands for a sign-in.
 
     Args:
         client (TestClient): The relay, in process.
@@ -397,6 +500,10 @@ def app_code(client, headers: dict, challenge=DROP) -> dict:
 def exchange(client, code: str, verifier=DROP):
     """Trade a one-time code for a token, as the app does.
 
+    `app_code` has made the code before. The route uses the code up first and only then checks the verifier, the secret
+    that the app kept for itself, so even a try with the wrong one ends the code. One test has two threads call this at
+    the same moment, and only one of them may get in.
+
     Args:
         client (TestClient): The relay, in process.
         code (str): The code from the QR code or from the sign-in sheet.
@@ -413,6 +520,11 @@ def exchange(client, code: str, verifier=DROP):
 
 def life(client, headers: dict) -> SimpleNamespace:
     """Use the relay as a user does: a session, an answered ask with its photo, a question, an attempt.
+
+    Tests call this first when there has to be something to lose or to find: before a deletion, or before another user
+    tries to look. It takes the routes in the order of a user: open a session, ask, read the history, practise. The fake
+    model answers, but the photo really goes to the test bucket, and is read back once before the test goes on.
+    `rows_left` and `photo_exists` then tell what is still there.
 
     Args:
         client (TestClient): The relay, in process.
@@ -439,6 +551,10 @@ def life(client, headers: dict) -> SimpleNamespace:
 def rows_left(client, user_id: str, left: SimpleNamespace) -> dict:
     """Count what is still there of a user and of what `life` made for it.
 
+    Called before a deletion it proves that `life` has left one row in each table, and after it that none is left. Each
+    row is looked up by its own id and not through the user, so a row that lost its owner would still be counted. The
+    photo is not in the database: `photo_exists` looks for that.
+
     Args:
         client (TestClient): The relay, in process.
         user_id (str): The user's id.
@@ -462,6 +578,11 @@ def rows_left(client, user_id: str, left: SimpleNamespace) -> dict:
 
 def photo_exists(client, key: str) -> bool:
     """Look for a photo in the photo store.
+
+    It goes together with `rows_left`: that one counts the rows, this one asks for the photo that `life` has uploaded.
+    Photos lie in a store outside the database, so no deleted row takes them along, and the relay has to delete them
+    itself with `photos.delete_photos`. The question runs on the relay's event loop, which gives the download to a
+    thread.
 
     Args:
         client (TestClient): The relay, in process.

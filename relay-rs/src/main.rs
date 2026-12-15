@@ -40,6 +40,11 @@ const NO_POSTGRES: &str = "Postgres cannot be reached at DATABASE_URL (docker co
 /**
  * Says in one sentence why the relay cannot run, and exits with status 1.
  *
+ * Whatever goes wrong in the startup ends here: `main` calls it, and so do `open_database`, `become_only_writer`,
+ * `load_memory` and `http_client`. The port is opened last, so no phone has been let in when this happens. The sentence
+ * goes to the error output, which is the log of the relay, and `test_relay_rs.py` reads it there after starting relays
+ * that must fail. A relay that is serving already ends elsewhere, in `watch_writer_lock`.
+ *
  * Args:
  * - `problem` (`&str`): the sentence, with what to do about it when that is known.
  *
@@ -51,7 +56,17 @@ fn stop(problem: &str) -> ! {
     std::process::exit(1)
 }
 
-/** Starts the relay: configuration, database, writer lock, memory, routes. Any step that fails ends the process. */
+/**
+ * Starts the relay: configuration, database, writer lock, memory, routes. Any step that fails ends the process.
+ *
+ * The Python relay must have run before it at least once, because that one applies the migrations. The order of the
+ * steps is what makes the memory trustworthy: `open_database`, `become_only_writer`, `load_memory`, so that no second
+ * Rust relay can add an ask behind its back. The Python relay takes no part in the lock, which is why asks must come in
+ * through this relay's port. From then on `watch_writer_lock` runs beside all requests, as a task, a piece of work of
+ * its own. When this relay answers the asks itself, `warm` is started here a first time; the routes `warm` and
+ * `create_session` start it again later. `router` gets the complete state, and the port is opened last. The requests
+ * are then served side by side on every core, and all of them share that one state.
+ */
 #[tokio::main]
 async fn main() {
     let cfg = Config::load();
@@ -88,6 +103,11 @@ async fn main() {
 /**
  * Connects to Postgres and checks that the Python relay has applied the last migration the ask path needs.
  *
+ * `main` calls it as soon as the settings are good. Nearly everything later goes through the pool it returns, a small
+ * stock of open connections: `load_memory` at startup, then the queries of the routes and of the asks. `connect` opens
+ * the pool, then `migration_applied` looks whether the tables are ready. If one of them fails, `stop` ends the start,
+ * as on a new database on which the Python relay has never run.
+ *
  * Args:
  * - `cfg` (`&Config`): the database address.
  *
@@ -104,6 +124,11 @@ async fn open_database(cfg: &Config) -> PgPool {
 
 /**
  * Makes this relay the only writer of asks in its database.
+ *
+ * It comes between `open_database` and `load_memory`. The lock is asked for, not waited for: of two relays the second
+ * one ends at once, and the first one does not notice. `main` hands the connection to `watch_writer_lock`, which keeps
+ * the lock alive with it. Postgres keeps such an advisory lock without knowing what it protects, and the Python relay
+ * never asks for it. That is why an ask must not be sent to the Python relay directly while this relay runs.
  *
  * Args:
  * - `cfg` (`&Config`): the database address.
@@ -123,6 +148,12 @@ async fn become_only_writer(cfg: &Config) -> PgConnection {
 
 /**
  * Loads every stored Idempotency-Key and session, so that an ask waits for no query.
+ *
+ * `main` calls it when the writer lock is held and before anybody is served. `load_keys` and `load_sessions` run one
+ * after the other, and the two maps become part of the shared state, in which `decide` looks up every ask. The maps
+ * grow with each new session and each new ask. Nothing leaves them until the next start, unless `replay` finds that an
+ * ask has been deleted. An ask that was still pending when the last relay died comes back as not settled, so the
+ * phone's next try runs it to its end.
  *
  * Args:
  * - `pool` (`&PgPool`): the database, its writer lock already held.
@@ -152,6 +183,11 @@ async fn load_memory(pool: &PgPool) -> (HashMap<Uuid, KeyState>, HashMap<Uuid, S
 /**
  * Stops the relay when the connection that holds the writer lock is gone. Looks every 2 s, for the relay's whole life.
  *
+ * `main` starts it as a task as soon as the memory is loaded, and it runs beside all the requests. The connection
+ * belongs to it, so the lock lasts as long as this task does. In every round `lock_is_alive` asks Postgres one small
+ * question. If there is no reply the process ends at once, even in the middle of an ask. The pending row of that ask
+ * stays, and the next relay runs it again when the phone tries once more.
+ *
  * Args:
  * - `lock` (`PgConnection`): the connection that holds the lock.
  */
@@ -173,6 +209,11 @@ async fn watch_writer_lock(mut lock: PgConnection) {
  *
  * Only the connection has a time limit (5 s): a reply has none, unless the caller sets one.
  *
+ * `main` calls it once, and the client becomes part of the shared state. `api_call` uses it for Claude, `put` for the
+ * photos and `proxy` for the Python relay. Requests that run at the same time each take a connection of their own from
+ * it and give it back afterwards. As a reply has no limit here, the callers watch the time themselves: `run_ask` for
+ * the model, `put_images` for the photos. `proxy` sets none, because an ask that is passed on is a long reply as well.
+ *
  * Returns:
  * `reqwest::Client`: the client, shared by every request.
  */
@@ -189,6 +230,11 @@ fn http_client() -> reqwest::Client {
  *
  * With ASKS_VIA=python, or a provider that only has a Python client, nothing is answered here:
  * this relay still holds the writer lock, and is only a proxy.
+ *
+ * `main` calls it once, when the state is complete, and gives the result to axum, the library that serves HTTP. Every
+ * request meets `stamp` first. Then the asks go to `create_ask`, the small routes to `routes.rs`, and whatever has no
+ * route here to `proxy`. The limit on a body leaves room for one photo more than allowed, so that `Form.check` can turn
+ * that mistake down with a sentence of its own.
  *
  * Args:
  * - `app` (`Shared`): the state every route reads.
@@ -221,6 +267,11 @@ fn router(app: Shared) -> Router {
 
 /**
  * Says on the log that the relay is ready, with what decides its answers.
+ *
+ * When the port is open, `main` calls it directly before it begins to serve. Whoever has started the relay sees in this
+ * line which model answers each deadline, and whether asks are answered here or by the Python relay.
+ * `test_asks_go_to_the_python_relay_for_a_provider_without_a_rust_client` waits for it in the log. Neither the secret
+ * nor a key is ever part of it.
  *
  * Args:
  * - `cfg` (`&Config`): the provider, the profiles and the routing.

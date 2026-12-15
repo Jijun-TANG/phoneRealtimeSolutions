@@ -18,6 +18,10 @@ const STORE_LIMIT: Duration = Duration::from_millis(3000);
 /**
  * One HMAC-SHA256, the step the signature is made of.
  *
+ * `authorization` calls it in a chain: each result is the key of the next call, through the date, the region and the
+ * service, until the last one signs the request. The secret key of the photo store enters only the first link, and it
+ * never leaves this relay. An HMAC is a checksum that only somebody with the key can compute.
+ *
  * Args:
  * - `key` (`&[u8]`): any length.
  * - `msg` (`&[u8]`): what is signed.
@@ -33,6 +37,10 @@ fn hmac256(key: &[u8], msg: &[u8]) -> Vec<u8> {
 
 /**
  * Writes a Unix time the two ways the signature needs it, without a date crate (days to civil, H. Hinnant).
+ *
+ * `put` calls it at the start of each upload, with the clock of the computer. That clock can be set and can jump, so it
+ * serves for these dates only: how long something takes is measured with `Instant`. Both forms go into the signature
+ * that `authorization` makes, and the long one is sent as a header too, so that the store can repeat the calculation.
  *
  * Args:
  * - `secs` (`i64`): seconds since 1970, UTC.
@@ -57,6 +65,11 @@ fn utc_stamp(secs: i64) -> (String, String) {
 /**
  * Signs the upload of one object, for the region us-east-1, as the Python relay does. Pure, so that a test can
  * check it without a server.
+ *
+ * When the date and the checksum of the photo are known, `put` calls it just before it sends the request. It writes
+ * that request down a second time as a fixed text, and `hmac256` signs it. The photo store does the same on its side
+ * and compares, so each value passed in must be exactly the one that is sent. The Python relay has no such function,
+ * because there boto3 signs.
  *
  * Args:
  * - `access` (`&str`): the access key.
@@ -97,6 +110,11 @@ fn authorization(
 /**
  * Uploads one photo. One attempt, without a time limit: `put_images` sets it, and drops this when it passes.
  *
+ * `put_images` calls it for one page at a time. The date comes from `utc_stamp` and the signature from `authorization`,
+ * and then the photo leaves in one request, through the HTTP client that the whole relay shares. Its checksum ends in
+ * `asks.images`, beside the name of the photo. None of this stands in front of an answer: it happens in the task of
+ * `spawn_upload` or of `replay`.
+ *
  * Args:
  * - `http` (`&reqwest::Client`): the client of the relay.
  * - `cfg` (`&Config`): the address, the bucket and the keys of the photo store.
@@ -135,6 +153,12 @@ async fn put(http: &reqwest::Client, cfg: &Config, key: &str, body: Bytes) -> Re
  * A photo that cannot be stored is logged (ask, page and reason) and left out: the answer is still delivered. An
  * upload that is dropped at the limit closes its connection. If the store kept that photo after all, the next try
  * writes it again under the same name.
+ *
+ * `spawn_upload` calls it in a task of its own when the answer is out or the model call is over, and
+ * `store_missing_photos` when a phone sends the photos of a finished ask again. One clock runs for all the pages: when
+ * its time is over, the page under way is given up and the ones after it are not tried. The uploads of different asks
+ * run side by side, each with its own limit. Only when the result holds every page does `done` say that the photos are
+ * stored, and the app keeps its copies until then.
  *
  * Args:
  * - `http` (`&reqwest::Client`): the client of the relay.
@@ -178,7 +202,13 @@ pub(crate) async fn put_images(
 mod tests {
     use super::*;
 
-    /** The first second, a 29 February of a century year, and a time with every part below ten. */
+    /**
+     * The first second, a 29 February of a century year, and a time with every part below ten.
+     *
+     * `utc_stamp` gets fixed numbers, so neither the clock of the computer nor a photo store plays a part. The dates
+     * are compared letter by letter, because `authorization` signs exactly this text. A mistake here would spoil no
+     * answer, only uploads: the phone would hear in `done` that its photos are missing.
+     */
     #[test]
     fn dates_are_formatted_without_a_date_crate() {
         assert_eq!(utc_stamp(0), ("19700101T000000Z".to_string(), "19700101".to_string()));
@@ -186,7 +216,14 @@ mod tests {
         assert_eq!(utc_stamp(1_796_601_600 + 3_723).0, "20261207T010203Z");
     }
 
-    /** The same request signs the same twice; another secret, path or photo does not. */
+    /**
+     * The same request signs the same twice; another secret, path or photo does not.
+     *
+     * A small helper in the test signs with a fixed address and a fixed date, and changes one of the three other values
+     * at a time. `authorization` is called directly, so no request is sent. The test shows that the same request always
+     * gets the same signature, and that every change is seen. That a photo store accepts it is shown elsewhere:
+     * `test_ask_streams_answer_first_and_stores_everything` reads a photo back that this relay has uploaded.
+     */
     #[test]
     fn the_signature_is_stable_and_depends_on_every_signed_part() {
         let sign = |secret: &str, path: &str, hash: &str| {

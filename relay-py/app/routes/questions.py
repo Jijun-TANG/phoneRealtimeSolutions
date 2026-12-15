@@ -21,6 +21,12 @@ async def search(
 
     A question without an embedding is not found yet: main.embed_missing() gives it one.
 
+    The History tab of the app and the search field of the page end up here. The Rust relay passes the request on,
+    because only this relay has the embedding model. First `embed` turns the words into a vector, the numbers that stand
+    for their meaning, and it does so on a thread. Then the `search` of `app/store/questions.py` has Postgres compare it
+    with the stored ones. The first search after a start can take longer, because the model is loaded when it is first
+    needed.
+
     Args:
         q (str): What to look for, in the user's words.
         k (int): How many results at most.
@@ -37,6 +43,10 @@ async def search(
 async def questions(user: User = Depends(current_user)) -> list[dict]:
     """List the user's latest questions with their answers, newest first.
 
+    The page calls this when its History tab is opened, and when the search is sent with an empty field (`loadHistory`).
+    The app does not use it: its history goes by sessions, with `list_sessions` and `get_session`. The request arrives
+    by way of the Rust relay, and `recent_questions` does the rest.
+
     Args:
         user (User): The caller.
 
@@ -51,6 +61,11 @@ async def question_image(question_id: UUID, user: User = Depends(current_user)) 
     """Send the photo a question was read from: the first page of its ask.
 
     Who may see it is decided by PRACTICE_SCOPE, as in practice: with `all`, every user of this relay.
+
+    Both the app and the page ask for a photo only when somebody taps its button in the history. `get_question` comes
+    first: it decides whether this user may see the question, and brings the name of the photo from `asks.images`.
+    `get_image` then downloads it on a thread. The photo store knows no users and, as the compose file starts it,
+    listens on this Mac only, so every photo goes through the relay.
 
     Args:
         question_id (UUID): The question.

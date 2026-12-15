@@ -30,6 +30,13 @@ def stream_answer(
     An error the backend knows comes as the Final, perhaps without any answers before it. Any other is raised, and
     run_ask ends the ask on it.
 
+    `run_ask` has started the pending row and the deadline watch before it calls this. Nothing has been sent yet when it
+    returns: the generator of the backend (a function that delivers its results one by one) begins to work when
+    `run_ask` asks for the first one. `run_ask` holds the time limit around the whole of it and cuts a call that takes
+    too long, whichever backend it is in. The choice follows `LLM_PROVIDER`, which is read once, at the start of the
+    relay. The Rust relay has a `stream_answer` of its own for `fake` and `anthropic`; an ask for any other provider
+    always ends up here.
+
     Args:
         images (list[bytes]): The JPEGs, in page order.
         profile (Profile): The model and the effort for this deadline.
@@ -50,6 +57,12 @@ async def warm(startup: bool = False) -> None:
     """Keep the provider connection open. At most one real attempt every 20 s. Never raises.
 
     Does nothing with LLM_WARM=off or the fake model.
+
+    `lifespan` starts this once when the relay starts. The routes `create_session` and `warm` start it again when the
+    app opens a session, and then every 25 seconds while its answer screen is open. It always runs through `spawn`, so
+    no reply waits for the provider. The time of an attempt is noted before the first `await`: of several calls that
+    come together, one goes on and the others return at once. While the Rust relay answers the asks, the app's calls end
+    there, at its own `warm`, and only the one at the start happens here.
 
     Args:
         startup (bool): The relay is starting: the 20 s do not count, and with LLM_WARM=schema Claude gets its one

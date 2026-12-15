@@ -19,6 +19,11 @@ enum SHA256 {
 
     /// Hashes a message.
     ///
+    /// `SignInSupport.pkceChallenge` writes the result in base64url, `SignInSupport.nonceHash` in hex. Both are called
+    /// on the main actor, where the screens live, and the texts of a sign-in are so short that no screen waits for it.
+    /// The Python relay hashes the same texts with Python's own library, in `pkce_ok` and `nonce_hash`. One wrong bit
+    /// here, and every sign-in with Apple, Google or the relay's page would be refused.
+    ///
     /// - Parameter message: `some Sequence<UInt8>`, held in memory as a whole.
     /// - Returns: `[UInt8]`, the 32 bytes of the digest.
     static func digest(_ message: some Sequence<UInt8>) -> [UInt8] {
@@ -34,6 +39,10 @@ enum SHA256 {
         ]
         var w = [UInt32](repeating: 0, count: 64)
         /// Rotates a word to the right.
+        ///
+        /// Two of the loops in `digest` call it: one spreads the 16 words of a block over 64, the other mixes them into
+        /// the result. A plain shift would lose the bits that fall out on the right; here they come back in on the
+        /// left. Nothing else in the app needs it, which is why it stands inside `digest`.
         ///
         /// - Parameters:
         ///   - x: `UInt32`
@@ -68,12 +77,19 @@ enum SHA256 {
 
 extension Sequence where Element == UInt8 {
     /// Lowercase hexadecimal, two characters per byte.
+    ///
+    /// `SignInSupport.nonceHash` ends with it. Apple and Google write this text into their token, and the relay
+    /// compares it with its own hash letter by letter, so capital letters would not do.
     var hex: String {
         let digits = Array("0123456789abcdef")
         return String(flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] })
     }
 
     /// Base64 with the URL alphabet and no padding (RFC 4648 §5): what PKCE and the relay's codes use.
+    ///
+    /// `SignInSupport.randomToken` writes its random bytes with it, and `SignInSupport.pkceChallenge` the hash of a
+    /// verifier. A `state` and a challenge travel in the address of a web page, where some characters of plain base64
+    /// have a meaning of their own.
     var base64URL: String {
         Data(self).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")

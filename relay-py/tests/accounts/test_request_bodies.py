@@ -12,17 +12,20 @@ from .helpers import APP_CODE, DELETE, DROP, EXCHANGE, PASSWORD, RESET, ROTATE, 
 
 GOOD_BODY = {  # every field a string, as each route asks; what the values are does not matter here
     ("POST", "/v1/auth/email/login"): ("email", "password"),
-    ("POST", SIGNUP): ("email", "password", "name", "invite_code"),
+    ("POST", SIGNUP): ("email", "password", "name"),
     ("POST", RESET): ("email", "code", "password"),
     ("POST", "/v1/auth/apple"): ("identity_token", "nonce"),
     ("POST", "/v1/auth/google"): ("id_token", "nonce"),
+    ("POST", "/v1/auth/supabase"): ("access_token",),
     ("PATCH", "/v1/me"): ("name",),
     ("POST", PASSWORD): ("current_password", "new_password"),
     ("POST", DELETE): (),
 }
 OPTIONAL = {
+    ("POST", SIGNUP): ("invite_code",),
     ("POST", "/v1/auth/apple"): ("name", "invite_code"),
     ("POST", "/v1/auth/google"): ("invite_code",),
+    ("POST", "/v1/auth/supabase"): ("invite_code",),
     ("POST", DELETE): ("current_password",),
 }
 PASSKEY_BODIES = {  # route -> (text fields, whole-number fields, optional text fields)
@@ -36,12 +39,19 @@ JSON = {"Content-Type": "application/json"}
 
 
 @pytest.mark.parametrize("method, path", list(GOOD_BODY))
-def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, providers, method, path):
+def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, providers, project, method, path):
     """Size, type and fields are refused with a code and a sentence, never with FastAPI's list, and change nothing.
+
+    pytest runs this once for each route of `GOOD_BODY`, with a new user from `signup`. `providers` is needed because
+    the Apple and Google routes look at their settings first: switched off, they answer 404 and never read a body. All
+    these routes read what comes with `read_body` and `read_fields` of `common.py`, which is why one test can hold them
+    all to the same refusals. The order counts too: the size comes before the type, and the type before the fields. At
+    the end the account is what it was, except for the name where the route sets one.
 
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
+        project (SupabaseProject): The same for Supabase.
         method (str): The HTTP method of the route.
         path (str): Its path.
     """
@@ -51,6 +61,10 @@ def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, pr
 
     def send(content, headers=JSON):
         """Send a raw body to the route, signed in.
+
+        The test hands over raw bytes, since most of these bodies are broken on purpose and no client would write them.
+        The token always goes along, although the sign-in routes do not ask for it. A body in pieces announces no
+        length, so `read_body` has to count while it reads.
 
         Args:
             content (bytes | Iterator[bytes]): The body, or its pieces: then no length is announced.
@@ -63,6 +77,10 @@ def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, pr
 
     def not_about_the_body(response):
         """Check that the route went on to look at what the fields say.
+
+        The values in these bodies mean nothing, so some other refusal is what one expects here: a wrong password, an
+        email that is none. The test only wants to know that `read_body` and `read_fields` had no objection. It asks
+        this for bodies that are unusual but allowed, such as one of exactly the largest size.
 
         Args:
             response (httpx.Response): The reply, whatever it thinks of the values.
@@ -126,6 +144,11 @@ def test_a_body_that_cannot_be_read_is_refused_in_the_one_error_shape(client, pr
 def test_the_routes_without_fields_take_no_body_or_any_small_one(client):
     """What they are sent is not looked at, only its size.
 
+    Two routes are meant: the one that gives out a nonce, a random text for one sign-in with Apple or Google, and the
+    one that signs out everywhere. They call `read_body` and look at nothing it returns, so only the size can be wrong.
+    Each nonce goes to `secret`, like all that the relay hands out. The user's token still works at the end, so the
+    sign-out that was refused for its size has signed nobody out.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -145,6 +168,11 @@ def test_the_routes_without_fields_take_no_body_or_any_small_one(client):
 def test_the_passkey_and_code_routes_refuse_a_body_they_cannot_read(client, path):
     """The same rules, and for the one whole number: no text, no fraction, no boolean.
 
+    This is the same test for the routes of `PASSKEY_BODIES`, one run for each, with a new user every time. The requests
+    come with a token and from an allowed page, so nothing but the body can be the reason for a refusal. `read_fields`
+    is at work here as well, this time with a whole number among the fields: the algorithm of a new passkey. The route
+    that gives the options of a sign-in reads no field, so at the end only its limit on the size is tried.
+
     Args:
         client (TestClient): The relay, in process.
         path (str): The route, a key of PASSKEY_BODIES.
@@ -155,6 +183,10 @@ def test_the_passkey_and_code_routes_refuse_a_body_they_cannot_read(client, path
 
     def send(content, headers=JSON):
         """Send a raw body to the route, signed in and from an allowed page.
+
+        Besides the token it sends the `Origin` header, the address of the page, because the routes that add a passkey
+        ask for it. The bytes go out as they are, so the test can send what no browser would. The test gives the reply
+        to `refused`, or to `not_about_the_body` when the body was allowed.
 
         Args:
             content (bytes | Iterator[bytes]): The body, or its pieces: then no length is announced.
@@ -167,6 +199,10 @@ def test_the_passkey_and_code_routes_refuse_a_body_they_cannot_read(client, path
 
     def not_about_the_body(response):
         """Check that the route went on to look at what the fields say.
+
+        It is for bodies that are allowed although their values mean nothing: an optional field that is null, or a field
+        nobody asked for. The route may then refuse the passkey or the code, and that is fine. What it may not do is
+        complain about the size, the type or the form.
 
         Args:
             response (httpx.Response): The reply, whatever it thinks of the values.

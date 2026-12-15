@@ -55,6 +55,11 @@ pub(crate) struct Arrival(pub(crate) Instant);
  *
  * The outermost layer: it runs on the headers alone, so the upload that follows is part of `pre_model_us`.
  *
+ * `router` puts it around every route, the way to the Python relay included, so it is the first code of this relay that
+ * sees a request. Only `create_ask` looks at the `Arrival` again: its `Stopwatch` counts from there. Many requests pass
+ * here at the same time, but each carries its own stamp, so nothing is shared and no lock is needed. In the Python
+ * relay a class called `Arrival` does the same work, in `main.py`.
+ *
  * Args:
  * - `request` (`Request`): gets its `Arrival` as an extension.
  * - `next` (`Next`): the other layers, then the route.
@@ -69,6 +74,11 @@ pub(crate) async fn stamp(mut request: Request, next: Next) -> Response {
 
 /**
  * An error in the shape every client of the API reads: `{"detail": "…"}`.
+ *
+ * Whoever turns a request away builds the reply here: the routes, `create_ask` and `decide`, the token check through
+ * `Denied`, and `proxy` when the Python relay does not answer. This only works before a reply has begun. Once the
+ * events of an ask are on their way the status 200 has gone out, and a failure travels in the `done` event instead. In
+ * the app `RelayClient.refusal` reads this shape, whichever of the two relays has written it.
  *
  * Args:
  * - `status` (`StatusCode`): 4xx or 5xx.

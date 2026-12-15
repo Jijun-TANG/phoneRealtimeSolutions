@@ -12,6 +12,11 @@ import Foundation
 enum SignInSupport {
     /// Makes a value nobody can guess: a PKCE verifier, an OAuth `state`.
     ///
+    /// `GoogleSignIn` and `PageSignIn` call it twice for each attempt. One value is the verifier, the secret of the
+    /// attempt, which stays on the phone until a code is exchanged. The other is the `state`: it goes out with the
+    /// address of the page and has to come back unchanged. The random numbers come from the system, and the other
+    /// `randomToken` makes the text of them.
+    ///
     /// - Returns: `String`, 32 random bytes as 43 base64url characters.
     static func randomToken() -> String {
         var generator = SystemRandomNumberGenerator()
@@ -20,6 +25,10 @@ enum SignInSupport {
 
     /// The same from a given generator, so that a test knows what comes out.
     ///
+    /// In the app only the plain `randomToken` calls it, with the generator of the system. `SignInSupportTests` hands
+    /// it `Fixed`, whose bits never change, and compares the whole text. Nobody can try out 32 random bytes, and
+    /// `base64URL` writes them in characters that need no escaping in an address.
+    ///
     /// - Parameter generator: `inout some RandomNumberGenerator`
     /// - Returns: `String`, 43 base64url characters.
     static func randomToken(using generator: inout some RandomNumberGenerator) -> String {
@@ -27,6 +36,11 @@ enum SignInSupport {
     }
 
     /// Makes the PKCE challenge of a verifier: S256, RFC 7636 §4.2.
+    ///
+    /// PKCE is a rule that makes a code useless to anybody but the one who asked for it. `GoogleSignIn` puts the
+    /// challenge into the address of Google's page and `PageSignIn` into that of the relay's page, before the sheet
+    /// opens. The verifier follows later together with the code, to Google or through `RelayClient.exchange` to the
+    /// relay. There `pkce_ok` hashes it in the same way and compares.
     ///
     /// - Parameter verifier: `String`, which stays on the phone until the code is exchanged.
     /// - Returns: `String`, base64url of the verifier's SHA-256.
@@ -38,6 +52,11 @@ enum SignInSupport {
     ///
     /// The relay gets the nonce itself back with the ID token, hashes it the same way and compares with the token's
     /// `nonce` claim.
+    ///
+    /// A nonce is a random text that is good for one sign-in. `refreshChallenge` hashes the one for Apple as soon as it
+    /// has arrived, and `GoogleSignIn` the other when it writes the address of Google's page. A token that was made for
+    /// another sign-in carries another hash, so the relay refuses it. `nonce_hash` in the Python relay does the same as
+    /// this, and a test on each side holds both to one example.
     ///
     /// - Parameter nonce: `String`, exactly as the relay sent it.
     /// - Returns: `String`, lowercase hex of SHA-256 over its UTF-8 bytes.
@@ -74,6 +93,12 @@ struct GoogleSignIn: Equatable, Sendable {
     /// nil unless `clientID` is an iOS client id, `<digits>-<lower-case letters and digits>.apps.googleusercontent.com`
     /// (the relay refuses to start with anything else).
     ///
+    /// `signInWithGoogle` makes one for each attempt, as soon as the relay has given its nonce. The verifier and the
+    /// `state` are new each time, unless a test passes its own. Only the challenge, the `state` and the hash of the
+    /// nonce go into the address; verifier and nonce stay in this value until the sheet is back. Nothing is sent here:
+    /// the web sheet opens `authorizationURL` next. When nil comes out, the attempt ends with the sentence that the
+    /// relay does not offer this way to sign in.
+    ///
     /// - Parameters:
     ///   - clientID: `String`, from the relay (`AuthConfig.googleClientId`).
     ///   - nonce: `String`, the relay's, as received: Google only gets its hash.
@@ -102,16 +127,26 @@ struct GoogleSignIn: Equatable, Sendable {
     }
 
     /// The reversed client id: the URL scheme Google redirects to, and the one the sheet waits for.
+    ///
+    /// `signInWithGoogle` hands it to the web sheet together with the address of the page. The sheet closes by itself
+    /// when Google leads to an address that begins with it, and `reply` reads that address.
     var callbackScheme: String {
         String(redirectURI.prefix { $0 != ":" })
     }
 
     /// Where Google sends the sheet when the user is done.
+    ///
+    /// `reply` compares the address that came back with it, and `tokenRequest` names it to Google a second time.
+    /// `callbackScheme` is its first part.
     var redirectURI: String {
         Self.redirectURI(for: clientID)
     }
 
     /// Writes the redirect address of an iOS client id: the id reversed, as a URL scheme.
+    ///
+    /// `init` needs the address before the value is complete, so this belongs to the type and is given the id.
+    /// Afterwards the property of the same name calls it for `reply` and `tokenRequest`. It is made of the client id
+    /// alone, which the relay has sent: the app needs no setting of its own for Google.
     ///
     /// - Parameter clientID: `String`, with its `clientIDSuffix`.
     /// - Returns: `String`
@@ -120,6 +155,11 @@ struct GoogleSignIn: Equatable, Sendable {
     }
 
     /// Reads what the sheet came back with. A code counts only with the `state` of this attempt.
+    ///
+    /// `signInWithGoogle` asks it the moment the sheet has closed, before anything in the address is used. A code goes
+    /// on to `tokenRequest`. A refusal means that the user said no on Google's page, and the attempt ends without a
+    /// message; everything else ends it with one. The `state` is looked at first, because any web page could lead to
+    /// such an address, but only the answer to this attempt knows that random text.
     ///
     /// - Parameter callback: `URL`, where the sheet ended.
     /// - Returns: `WebSignInReply`
@@ -134,6 +174,10 @@ struct GoogleSignIn: Equatable, Sendable {
     }
 
     /// Makes the request that exchanges the code for the ID token. It goes out through `HTTPTransport`.
+    ///
+    /// `signInWithGoogle` calls it once `reply` has accepted the code. The phone sends the request to Google itself, so
+    /// the relay never sees the code or the verifier. Here the verifier leaves the phone for the first time, and it
+    /// shows Google that the code is back with the app that asked for it. `idToken` then reads the answer.
     ///
     /// - Parameter code: `String`, the authorization code of `reply(from:)`.
     /// - Returns: `URLRequest`
@@ -151,6 +195,10 @@ struct GoogleSignIn: Equatable, Sendable {
 
     /// Reads the ID token out of Google's reply to `tokenRequest`: what the relay verifies.
     ///
+    /// `signInWithGoogle` calls it when Google has answered with a 200. The phone does not judge the token and only
+    /// passes it on, with `RelayClient.signInWithGoogle`. `verify_id_token` in the Python relay checks its signature,
+    /// for whom it was made and the nonce. Without a token the user reads that Google did not complete the sign-in.
+    ///
     /// - Parameter data: `Data`, JSON.
     /// - Returns: `String?`, nil when there is none.
     static func idToken(inTokenReply data: Data) -> String? {
@@ -159,12 +207,13 @@ struct GoogleSignIn: Equatable, Sendable {
     }
 }
 
-// MARK: - The relay's own page (passkeys)
+// MARK: - The relay's own page
 
-/// Signing in on the relay's web page, in the system web sign-in sheet: that is where a passkey
-/// works without an entitlement. The page is opened with a PKCE challenge and a `state`, comes back
-/// as `askrelay://auth?code=…&state=…`, and the code is exchanged with the verifier.
-struct PasskeySignIn: Equatable, Sendable {
+/// Signing in on the relay's web page, in the system web sign-in sheet: that is where a passkey works without an
+/// entitlement, and where a relay with a Supabase project offers Google, Apple and email to everyone. The page is
+/// opened with a PKCE challenge and a `state`, comes back as `askrelay://auth?code=…&state=…`, and the code is
+/// exchanged with the verifier.
+struct PageSignIn: Equatable, Sendable {
     static let callbackScheme = "askrelay"
 
     let verifier: String
@@ -173,6 +222,12 @@ struct PasskeySignIn: Equatable, Sendable {
     let url: URL
 
     /// Starts an attempt: makes the address the sheet opens, nil when `relay` gives none.
+    ///
+    /// `signInOnPage` makes one at the start of each attempt, and the web sheet opens its `url` next. The challenge and
+    /// the `state` stand behind the #, the part of an address that a browser keeps to itself, so no server and no log
+    /// sees them. On the page `boot` reads the two and takes them out of the address bar, and `openForApp` checks their
+    /// form before it shows a way in. The verifier stays in this value until `RelayClient.exchange` sends it along with
+    /// the code.
     ///
     /// - Parameters:
     ///   - relay: `URL`, the relay's base URL.
@@ -191,6 +246,10 @@ struct PasskeySignIn: Equatable, Sendable {
     /// Reads the one-time code the page hands back. It counts only with the `state` of this attempt.
     ///
     /// Exchange it with `RelayClient.exchange(code:verifier:)`.
+    ///
+    /// `backToApp` on the page has written this address, and the system hands it to the app when the sheet closes.
+    /// `RelayLink` reads it, as it reads every link of a relay. `signInOnPage` goes on to the exchange only with a
+    /// code; anything else ends the attempt with a message, and the relay is not asked.
     ///
     /// - Parameter callback: `URL`, where the sheet ended.
     /// - Returns: `WebSignInReply`, never `refused`: the page has no such answer.
@@ -212,6 +271,11 @@ enum SignInRules {
 
     /// Checks an email and puts it in the form the relay stores.
     ///
+    /// `signInWithEmail`, `signUp` and `resetPassword` pass what was typed through it, and `RelayLink` the email of a
+    /// reset link. Only what comes back is sent to the relay. `clean_email` in the Python relay applies the same rules
+    /// once more, since a request need not come from this app. An address has a single spelling after that, so it
+    /// cannot have two accounts.
+    ///
     /// - Parameter text: `String`, as typed.
     /// - Returns: `String?`, stripped and lower-cased. nil unless it has at most 254 characters, all printable, no
     ///   whitespace, exactly one "@" with text on both sides, a dot in the domain.
@@ -227,6 +291,10 @@ enum SignInRules {
 
     /// Checks a name.
     ///
+    /// `AppModel.signUp` and `AppModel.rename` check with it what was typed, and `RelayLink` the name of a relay in a
+    /// pairing link. It counts code points, the numbered characters of Unicode, as `clean_name` in the Python relay
+    /// does. Phone and relay therefore draw the line at the same place, also for a name with accents or emoji.
+    ///
     /// - Parameter text: `String`, as typed, or from a link.
     /// - Returns: `String?`, stripped. nil unless it has 1 to 80 printable characters.
     static func name(_ text: String) -> String? {
@@ -236,6 +304,11 @@ enum SignInRules {
     }
 
     /// Checks a new password: 8 to 128 characters once NFKC-normalised, and not the email.
+    ///
+    /// Only `AppModel.problem` calls it, for a new account, a reset and a new password in Settings. An ordinary sign-in
+    /// never comes here. NFKC brings a character that can be written in several ways, such as a full-width digit, into
+    /// one form, and `new_password` in the Python relay does that too before it counts. The password itself leaves the
+    /// phone as it was typed.
     ///
     /// - Parameters:
     ///   - password: `String`, as typed.
@@ -253,6 +326,10 @@ enum SignInRules {
 
     /// Says what Python's `str.isprintable()` says: no control, format, unassigned or private-use character, and no
     /// separator but the plain space.
+    ///
+    /// `email` and `name` ask it; a password may hold anything. It is written out here because both sides must agree:
+    /// `clean_email` and `clean_name` in the Python relay ask Python's own `isprintable`. Most of what it refuses
+    /// cannot be seen on a screen, and without it two names that look the same could still differ.
     ///
     /// - Parameter text: `String`
     /// - Returns: `Bool`

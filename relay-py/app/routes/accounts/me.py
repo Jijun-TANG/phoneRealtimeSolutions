@@ -9,7 +9,7 @@ from uuid import UUID
 
 import qrcode
 import qrcode.image.svg
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from ... import photos, signin, store, users
@@ -35,6 +35,11 @@ SWEEP_AFTER_S = 150.0
 async def me(user: User = Depends(common.caller)) -> dict:
     """Show the caller's account.
 
+    The page asks this in `loadAccount` whenever its Account tab opens, and in `openForApp` to offer one tap to the app;
+    the app asks it in `refreshAccount` when Settings appears, and in `verdict` to learn whether a token that some call
+    had refused is still good. `caller` checks the token against the remembered row, then `load_account` reads the
+    account itself, so a user deleted a moment ago gets 401 here. The reply is the Account that both of them draw.
+
     Args:
         user (User): The caller.
 
@@ -47,6 +52,10 @@ async def me(user: User = Depends(common.caller)) -> dict:
 @router.patch("/v1/me")
 async def rename(request: Request, user: User = Depends(common.caller)) -> dict:
     """Change the display name of the account.
+
+    Only the app renames, from its account screen (`rename(to:)`); the page has no such field. `rename_account` changes
+    `display_name` and leaves `users.name`, the name in the logs, alone. The token check remembers only `users.name`,
+    which stays, so nothing has to be forgotten, and the reply carries the account with its new name.
 
     Args:
         request (Request): The body holds `name`.
@@ -69,6 +78,13 @@ async def rename(request: Request, user: User = Depends(common.caller)) -> dict:
 @router.post("/v1/me/password")
 async def change_password(request: Request, user: User = Depends(common.caller)) -> Response:
     """Change the password, and sign every other device out.
+
+    Only the app changes a password, from its account screen (`changePassword`); the page has no such form. The checks
+    go from the cheapest up: the new password, whether there is an old one, then the current password with its counted
+    guess and its hash, then the hash of the new one, two scrypt runs one after the other. `set_password` writes only
+    over the hash that was checked and raises the version in the same statement, so a reset that landed in between wins.
+    `users.forget`, `expire_app_codes` and `signed_in` follow, and the app keeps the new token while every other device,
+    the page included, finds its token refused.
 
     Args:
         request (Request): The body holds `current_password` and `new_password`.
@@ -105,6 +121,13 @@ async def rotate(request: Request, user: User = Depends(common.caller)) -> Respo
 
     At once on this relay. The Rust relay keeps a user's row for 30 s, and may take an old token until then.
 
+    The page's Sign out everywhere and the app's `signOutEverywhere` send this, and both drop the new token of the reply
+    and sign out. `bump_token_version` raises the version only if it is still the one this token was signed with, so a
+    token that passed the token check just before a reset, or that the remembered row still accepts after a change made
+    by a command on the Mac, gets 401 and no new token. The database comes first, then `users.forget`: the other way
+    round, a request in between could put the old row back into memory. `expire_app_codes` ends the codes that were made
+    for a QR code or the app's sheet and not yet exchanged.
+
     Args:
         request (Request): No field of its body is read.
         user (User): The caller.
@@ -114,9 +137,12 @@ async def rotate(request: Request, user: User = Depends(common.caller)) -> Respo
 
     Raises:
         Refused: 403 `account_disabled` for an account disabled less than users.USER_CACHE_S ago.
+        HTTPException: The token check's 401: the token was replaced while this request waited.
     """
     await common.read_body(request)
-    await store.accounts.bump_token_version(user.id)
+    # Only for a token that is still current: an old one, taken before a reset, must not win the new token.
+    if not await store.accounts.bump_token_version(user.id, user.version):
+        raise HTTPException(status_code=401, detail="missing or invalid token")
     users.forget(user.id)
     await store.codes.expire_app_codes(user.id)  # a QR code still on some screen is a sign-in too
     return common.signed_in(request, await common.load_account(user.id))
@@ -124,6 +150,10 @@ async def rotate(request: Request, user: User = Depends(common.caller)) -> Respo
 
 async def _delete_photos(sessions: list[UUID]) -> None:
     """Delete the photos of sessions that are gone. Never raises.
+
+    `delete` waits for it right after the rows are gone, and `_sweep_later` calls it once more 150 seconds later.
+    `photos.delete_photos` empties one session after the other, each on a thread, while other requests go on. An error
+    is logged and nothing more: the account is gone either way, and the second sweep tries again.
 
     Args:
         sessions (list[UUID]): The ids delete_user() returned.
@@ -139,6 +169,10 @@ async def _sweep_later(sessions: list[UUID]) -> None:
 
     An ask already in flight on the Rust relay may upload its photo after the account is gone.
 
+    `delete` starts it through `spawn` as a task of its own, once the first sweep is done and only when the account had
+    sessions. It sleeps on the event loop without holding a thread, and the reply of the deletion has gone out long
+    before. A relay that stops in those 150 seconds forgets it, and photos uploaded late stay behind.
+
     Args:
         sessions (list[UUID]): The sessions of the deleted account.
     """
@@ -149,6 +183,12 @@ async def _sweep_later(sessions: list[UUID]) -> None:
 @router.post("/v1/me/delete")
 async def delete(request: Request, user: User = Depends(common.caller)) -> Response:
     """Delete the account with all it holds: sessions, questions, photos, passkeys.
+
+    Only the app deletes an account (`deleteAccount`), and then removes the relay and its token. An account with a
+    password must give it, through `check_current_password`; one without, made through a provider or by `app.pair`,
+    needs the token alone. `delete_user` removes the rows in one transaction, and `users.forget` makes the token fail at
+    once on this relay, while the Rust relay may accept it for up to 30 seconds more. That is why the photos are swept
+    twice: now, while the app waits, and once more after `SWEEP_AFTER_S`, for an ask that was still under way.
 
     Args:
         request (Request): The body holds `current_password` when the account has a password. Without one, the
@@ -186,6 +226,12 @@ async def new_passkey_options(request: Request, user: User = Depends(common.call
 
     The bearer token alone never adds a way to sign in: the challenge that lets a passkey in is only
     made for the current password.
+
+    This is the first of the two requests of the page's `addPasskey`; the browser then makes the passkey, and
+    `add_passkey` receives it. The checks go from the cheapest up: the address of the page, whether the account has a
+    password, the current password with its counted guess and its hash, then the number of passkeys. The challenge is
+    made for `register:` and this user's id, so it cannot sign anybody in, and it is good for ten minutes.
+    `exclude_credentials` lets the browser refuse a second passkey on a device that holds one for this account already.
 
     Args:
         request (Request): The body holds `current_password`. Its Origin is read too.
@@ -228,6 +274,10 @@ async def new_passkey_options(request: Request, user: User = Depends(common.call
 def _too_many_passkeys() -> common.Refused:
     """Make the refusal for an account that holds MAX_PASSKEYS already.
 
+    `new_passkey_options` raises it before the browser asks the person anything, and `add_passkey` twice: before it
+    spends the challenge, and when `insert_passkey` has counted again under the row lock and found the account full.
+    Only that last count is safe, since two additions at once can both pass the earlier ones.
+
     Returns:
         common.Refused: 409 `too_many_passkeys`, to raise.
     """
@@ -239,6 +289,13 @@ def _too_many_passkeys() -> common.Refused:
 @router.post("/v1/me/passkeys")
 async def add_passkey(request: Request, user: User = Depends(common.caller)) -> Response:
     """Store the passkey a browser has just made.
+
+    This is the second of the page's two requests in `addPasskey`, once the browser has made the passkey for the
+    challenge of `new_passkey_options`. The name and the address of the page are checked first, then `new_passkey`
+    checks what the browser returned without spending anything. The challenge is spent only after the count of passkeys
+    has passed, so a refusal for a full account burns nothing, and `insert_passkey` writes the row in a transaction that
+    counts again under a lock on the user's row. The reply is the account with the new list, which the page draws at
+    once.
 
     Args:
         request (Request): The body holds its `name`, and what navigator.credentials.create() returned.
@@ -299,6 +356,10 @@ async def add_passkey(request: Request, user: User = Depends(common.caller)) -> 
 async def remove_passkey(credential_id: str, user: User = Depends(common.caller)) -> dict:
     """Remove a passkey from the account. The token is enough, no password is asked.
 
+    The page's `removePasskey` sends this once the person has confirmed. `delete_passkey` removes the row only for this
+    user, in one statement. Nobody is signed out by it: a token handed out after a sign-in with that passkey works on,
+    because a token is tied to the version of the user, not to the way in.
+
     Args:
         credential_id (str): The passkey's id, as the Account lists it.
         user (User): The caller.
@@ -317,6 +378,9 @@ async def remove_passkey(credential_id: str, user: User = Depends(common.caller)
 def _qr_svg(link: str) -> str:
     """Draw a link as a QR code. Runs on a thread: it blocks.
 
+    Only `app_code` calls this, through `asyncio.to_thread`, and only for a code without a challenge. The page's
+    `showQr` shows the SVG as an image, and the phone's Camera app reads the link from it.
+
     Args:
         link (str): What the phone's camera will read.
 
@@ -333,6 +397,13 @@ async def app_code(request: Request, user: User = Depends(common.caller)) -> Res
     With a PKCE challenge: for the app's web sign-in sheet, which alone knows the verifier. Without: for
     the QR code the page shows.
 
+    The page asks for it in `showQr`, for Connect an iPhone, and in `backToApp` with the challenge that the app's
+    sign-in sheet put into the page's address. `insert_app_code` stores the hash only while the version of this token is
+    still current, and locks the user's row for it: a reset or a sign-out everywhere at the same moment either waits and
+    then ends this code too, or comes first and leaves nothing to store, and the reply is then the token check's 401.
+    The code itself leaves only in this reply, and `exchange` trades it for a token later. The link is built from
+    `public_origin`, the address a phone must use, never from the address of the request.
+
     Args:
         request (Request): The body may hold `challenge`.
         user (User): The caller.
@@ -342,6 +413,7 @@ async def app_code(request: Request, user: User = Depends(common.caller)) -> Res
 
     Raises:
         Refused: 422 `invalid_request` for something that is not a PKCE challenge.
+        HTTPException: The token check's 401: the token was replaced while this request waited.
     """
     fields = common.read_fields(request, await common.read_body(request), (), ("challenge",))
     challenge = fields["challenge"]
@@ -351,7 +423,8 @@ async def app_code(request: Request, user: User = Depends(common.caller)) -> Res
         )
     code = signin.codes.new_app_code()
     ttl = signin.codes.APP_CODE_PKCE_TTL_S if challenge else signin.codes.APP_CODE_TTL_S
-    await store.codes.insert_code(signin.codes.hash_code(code), "app", ttl, user_id=user.id, challenge=challenge)
+    if not await store.codes.insert_app_code(signin.codes.hash_code(code), ttl, user.id, user.version, challenge):
+        raise HTTPException(status_code=401, detail="missing or invalid token")
     reply = {"code": code, "expires_in": ttl}
     if challenge is None:
         # Built the way app.pair builds its link, from PUBLIC_URL: the address the phone must use.

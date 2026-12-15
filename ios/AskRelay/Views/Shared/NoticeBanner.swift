@@ -31,6 +31,11 @@ struct NoticeBanner: View {
 
     /// Draws the notice itself: the sentence with its cross, what to try, and the buttons when one can help.
     ///
+    /// `body` calls it whenever `AppModel.notice` holds something, and measures the result, to know how much room the
+    /// banner needs. The sentences arrive ready made: `Notice` has written them. `actions` is called twice, for a row
+    /// and for a column of buttons, and SwiftUI uses the first that fits. Because `RootView` places the banner at the
+    /// top of every screen, the same notice is seen wherever the user is.
+    ///
     /// - Parameter notice: `Notice`.
     /// - Returns: `some View`.
     private func content(_ notice: Notice) -> some View {
@@ -60,6 +65,11 @@ struct NoticeBanner: View {
     }
 
     /// The cross, at the right of the sentence.
+    ///
+    /// `content` puts it beside the sentence of every notice. The tap calls `AppModel.dismissNotice`, which empties
+    /// `AppModel.notice`, and the banner leaves the screen. It closes the message and nothing else: an address that
+    /// still waits for its relay is kept, and `AppModel.sceneBecameActive` may try it again when the app comes back to
+    /// the front.
     private var closeButton: some View {
         Button {
             model.dismissNotice()
@@ -73,6 +83,12 @@ struct NoticeBanner: View {
     }
 
     /// Draws the buttons that can help with this notice: try again, iOS's Settings, the test in Safari.
+    ///
+    /// `content` calls it, and only when at least one of the buttons applies. "Retry" calls `AppModel.retryContact`,
+    /// which takes the banner away and tries the kept address or code once more; without an answer the banner comes
+    /// back. The button is grey while the app is still trying by itself. The other buttons lead out of the app:
+    /// `OpenSettingsButton` opens AskRelay's page in iOS's Settings, and the link shows the relay's `/healthz` in
+    /// Safari.
     ///
     /// - Parameter notice: `Notice`.
     /// - Returns: `some View`.

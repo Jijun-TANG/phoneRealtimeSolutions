@@ -23,6 +23,10 @@ struct DeadlineBar: View {
     ///
     /// The caller says what is late (the relay's word, or this phone's clock): the bar is then full, whatever the
     /// number beside it.
+    ///
+    /// `body` stretches the coloured part of the bar to this share. `AskCard` hands over the time the phone measured,
+    /// `PastAskSection` the time the relay stored. It is not private like most values of a view, because `ThemeTests`
+    /// checks it by numbers, without drawing a screen.
     var share: Double {
         isLate || limitS <= 0 ? 1 : min(1, Double(usedMs) / (limitS * 1000))
     }

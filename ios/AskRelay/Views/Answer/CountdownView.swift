@@ -18,6 +18,11 @@ struct CountdownView: View {
 
     /// Draws the countdown as it stands at one moment.
     ///
+    /// `body` calls it up to 30 times a second with the time that is left. `AskCard.outcome` shows the countdown while
+    /// a question waits for its answer, and puts the answer or the failure in its place as soon as one is there. This
+    /// view only draws: when it reaches zero nothing is cancelled, the relay goes on, and a late answer can still
+    /// arrive. The time runs from `AskItem.startedAt`, which is the tap, or the moment the question left the line.
+    ///
     /// - Parameter left: `Double`, in seconds, 0 once the time is up.
     /// - Returns: `some View`.
     private func ring(left: Double) -> some View {

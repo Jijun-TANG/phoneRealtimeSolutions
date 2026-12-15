@@ -32,6 +32,11 @@ from .identity_providers import (
 def _flipped(token: str) -> str:
     """Change one bit of a token's signature.
 
+    A case of `BAD_TOKENS` uses it on a token that `id_token` has just signed, and the test sends the result. The relay
+    finds the right key for it, so only the check of the signature in `verify_id_token` can notice the change. The
+    spoilt token goes to `secret` like a good one, because its claims, what it says about the user, are still the real
+    ones.
+
     Args:
         token (str): A good token.
 
@@ -46,6 +51,10 @@ def _flipped(token: str) -> str:
 
 def _other_claims(token: str, claims: dict) -> str:
     """Put the signature of one token on the claims of another.
+
+    It serves the case of `BAD_TOKENS` in which somebody changes the user id after the provider has signed. The
+    signature belongs to the old text, so the relay has to refuse the new one before it believes a word of it. Both the
+    new claims and the whole token go to `secret`, as `id_token` does with every token it makes.
 
     Args:
         token (str): A good token.
@@ -63,6 +72,10 @@ def _hs256_keyed_with_the_public_key(claims: dict) -> str:
 
     The classic confusion: a verifier that takes the algorithm from the token checks an HMAC with
     the "key" it has, the public one, which everybody knows.
+
+    Two cases of `BAD_TOKENS` each take one of its tokens. It signs with the public half of `KEY`, the key that
+    `KeyServer` hands to the relay, so a careless check would hold. The relay accepts one algorithm only and refuses the
+    header in `verify_id_token`, before it looks for a key.
 
     Args:
         claims (dict): What the token says.
@@ -130,6 +143,12 @@ BAD_TOKENS = {
 def test_an_id_token_that_does_not_verify_is_refused(client, providers, provider, case):
     """One thing wrong is enough: no account is made, and the nonce stays good for an honest try.
 
+    pytest runs this for every case of `BAD_TOKENS` with each provider. The claims are written for a fresh nonce, a
+    random text of the relay that is good for one sign-in; the case then makes its bad token from them, and
+    `sign_in_with` sends it. `verify_id_token` spends the nonce only when all else has held, so after the refusal it has
+    to be good still, and no row in `identities` may exist. Where the token was spoilt and not the claims, the same
+    claims are signed properly at the end and make an account.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -154,6 +173,10 @@ def test_an_id_token_that_does_not_verify_is_refused(client, providers, provider
 def test_exp_has_a_minute_of_leeway(client, providers, provider):
     """The clocks of two machines differ: a token 30 seconds past its end still signs in.
 
+    `make_claims` writes a time that is already over, and `id_token` signs it as Apple or Google would. The relay
+    compares it with its own clock in `_not_expired` and gives it sixty seconds more. The expired token among
+    `BAD_TOKENS` shows the other side of the limit: it is two minutes late at least, and is refused.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -166,6 +189,11 @@ def test_exp_has_a_minute_of_leeway(client, providers, provider):
 
 def test_a_token_from_the_other_provider_is_refused(client, providers):
     """Both stand-ins publish the same key, so only `iss` and `aud` tell the two apart.
+
+    Each token is signed properly and goes to the wrong route, so its signature holds there. First it is sent as it is;
+    then the audience, the app it was made for, is corrected, and only the issuer, the one who signed it, is still
+    wrong. `verify_id_token` knows the issuers of each provider and refuses both. One nonce serves both tries, and it is
+    still good after them.
 
     Args:
         client (TestClient): The relay, in process.
@@ -184,6 +212,12 @@ def test_a_token_from_the_other_provider_is_refused(client, providers):
 def test_the_nonce_is_this_relays_single_use_and_bound_to_the_token(client, providers, provider):
     """Only a live nonce of this relay whose hash is in the token will do. A mismatch does not spend it.
 
+    No account is made here: `attempt` sends no code for a new one, and a reply that asks for it means that the token
+    has verified. The nonces come from `fresh_nonce`, or are made by hand so that one thing about them is wrong. Once
+    the rest of a token has held, `verify_id_token` compares the hash in it with the nonce that was sent, and calls
+    `spend_challenge` last of all. That is why both nonces are still good after the mismatches, while the one of the
+    first sign-in is used up.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -192,6 +226,10 @@ def test_the_nonce_is_this_relays_single_use_and_bound_to_the_token(client, prov
 
     def attempt(challenge, **changes):
         """Sign in with a token asked for with this challenge, and send the challenge along.
+
+        The test calls it with good and bad nonces alike, and replaces a claim where the token is not supposed to fit
+        the nonce. `make_claims` invents a new user every time, so no try can profit from the one before. From the code
+        in the reply the test reads how far the relay went.
 
         Args:
             challenge (str): The nonce, good or bad.
@@ -238,6 +276,11 @@ def test_the_nonce_is_this_relays_single_use_and_bound_to_the_token(client, prov
 def test_a_provider_that_is_not_configured_is_a_404(client, providers, monkeypatch):
     """Without its id in the settings a provider is not offered, and an empty audience lets no token in.
 
+    `providers` has switched both providers on, and the test takes away one setting after the other. The relay reads
+    them at every request, so `GET /v1/auth/config` stops naming the provider at once, and by that list the app decides
+    which buttons it shows. The route itself answers 404 before it reads the body. The direct call of `verify_id_token`,
+    without any route, shows that the check behind it would refuse the token as well.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -269,6 +312,11 @@ def test_a_provider_that_is_not_configured_is_a_404(client, providers, monkeypat
 def rewind(provider: str, seconds: float, *, only_the_try: bool = False) -> None:
     """Make the relay's copy of a key set older.
 
+    The tests of the key sets call it where they would have to wait for minutes or hours. `KeySet` keeps the times of
+    its last try and of its last success. When a sign-in needs a key it compares them with the clock, and decides
+    whether to fetch again, to go on with what it has, or to give up. The object changed here is the one the relay uses,
+    so the next sign-in already sees it.
+
     Args:
         provider (str): `apple` or `google`.
         seconds (float): By how much.
@@ -283,6 +331,12 @@ def rewind(provider: str, seconds: float, *, only_the_try: bool = False) -> None
 def test_a_key_set_is_fetched_once_and_refetched_only_within_limits(client, providers):
     """Keys come from memory for 6 hours, and an unknown kid is worth one fetch in 5 minutes at most.
 
+    A key set is the list of public keys with which others check a provider's signatures. `cheap_and_clean` has emptied
+    the relay's copy and `providers` has set the count of visits to zero, so the first `attempt` has to fetch and the
+    next ones must not. Then the test replaces the keys at `KeyServer`, makes the relay's copy older with `rewind`, and
+    reads in `hits` after each step whether the relay went out again. Anybody can send a token with an invented key
+    name, and without these limits each of them would cost the provider a visit.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -290,6 +344,10 @@ def test_a_key_set_is_fetched_once_and_refetched_only_within_limits(client, prov
 
     def attempt(key=KEY, kid="k1"):
         """Sign in with Apple, without an invite.
+
+        Each call fetches a nonce of its own, because a token that verifies spends it. By default the token is signed
+        with the key that `KeyServer` has served from the start. After the change of keys the test passes the other key
+        together with its name, and the reply shows whether the relay has it.
 
         Args:
             key (rsa.RSAPrivateKey): The key that signs the token.
@@ -325,6 +383,11 @@ def test_a_key_set_is_fetched_once_and_refetched_only_within_limits(client, prov
 def test_a_provider_that_cannot_be_reached_is_a_503_and_is_not_hammered(client, providers):
     """A provider that is down gets one try per 15 seconds, and its last keys are trusted for a day.
 
+    The test switches `KeyServer` off and on with `down`, and lets time pass with `rewind`. While the relay has no keys
+    every sign-in is answered 503, but `hits` shows that only some of them went out: `KeySet._fetch` keeps a pause after
+    a failure. Later the server goes away a second time, and the keys in memory still verify tokens until they are a day
+    old. The nonce of the first try stays good, because no token was checked with it.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -332,6 +395,10 @@ def test_a_provider_that_cannot_be_reached_is_a_503_and_is_not_hammered(client, 
 
     def attempt():
         """Sign in with Google, without an invite.
+
+        Every call is a whole sign-in, from `fresh_nonce` to `sign_in_with`, with a new user each time. The nonce comes
+        back beside the reply, because the test wants to know whether a sign-in that found no keys has spent it. Most of
+        the calls only need the reply.
 
         Returns:
             tuple[httpx.Response, str]: The reply, `invite_required` when the token verified, and its nonce.
@@ -371,6 +438,12 @@ def test_a_provider_that_cannot_be_reached_is_a_503_and_is_not_hammered(client, 
 )
 def test_a_key_set_that_cannot_be_used_is_a_503(client, providers, monkeypatch, what):
     """The log says the fetch failed, the nonce stays good, and one usable key among junk is enough.
+
+    pytest runs this once for each kind of trouble. `providers.body` replaces what `KeyServer` sends, or the address
+    leads to a port where nobody answers. The sign-in makes the relay fetch: `_fetch_keys` raises, `KeySet._fetch`
+    writes a warning and has no keys to offer, and the route answers 503. The test finds the warning in `LOG`. In the
+    second half the server sends one good key, `rewind` ends the pause after the failure, and a token with the same
+    nonce verifies.
 
     Args:
         client (TestClient): The relay, in process.
@@ -413,6 +486,11 @@ def test_a_key_set_that_cannot_be_used_is_a_503(client, providers, monkeypatch, 
 def test_two_sign_ins_at_once_share_one_fetch(client, providers, monkeypatch):
     """Four sign-ins that find no keys wait for one fetch and all verify with it.
 
+    `slow` takes the place of `_fetch_keys`, and four threads sign in together. In the relay they become tasks on one
+    event loop, the thread that serves all the requests in turn, and none of them finds a key. The first one takes the
+    lock of the `KeySet` and fetches; the others wait for the lock, and then see that the set was fetched a moment ago.
+    One entry in `started` and one visit at `KeyServer` prove it.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -422,6 +500,10 @@ def test_two_sign_ins_at_once_share_one_fetch(client, providers, monkeypatch):
 
     def slow(url):
         """Note the fetch, then do it late enough for the other sign-ins to arrive.
+
+        `KeySet._fetch` gives it to a thread in place of `_fetch_keys`, so the pause holds up that thread alone. During
+        the pause the other sign-ins come as far as the lock. The test counts the entries in `started` at the end: a
+        fetch for each sign-in would leave more than one.
 
         Args:
             url (str): Where the keys are.
@@ -437,6 +519,10 @@ def test_two_sign_ins_at_once_share_one_fetch(client, providers, monkeypatch):
 
     def attempt(_):
         """Sign in with Google, without an invite.
+
+        Four threads run it at the same moment, and each brings a nonce and a user of its own. Only the status comes
+        back, since the test wants to know one thing: was there a key to check the token with? The refusal is about the
+        missing code for a new account, and the relay asks for that only after the token has verified.
 
         Args:
             _ (int): Its number, which nothing needs.

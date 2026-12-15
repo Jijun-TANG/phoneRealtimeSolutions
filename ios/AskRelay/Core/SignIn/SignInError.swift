@@ -36,6 +36,10 @@ enum SignInError: Equatable, Sendable {
     case relay(String)
 
     /// The sentence for the user. When something has to be done on the Mac, it names the command to run there.
+    ///
+    /// `SignInView` shows it under the form, and in `relaySection` when the relay could not be asked what it offers.
+    /// `Notice.text` puts the same sentences on the banner when a change to the account was refused.
+    /// `Account.noPasswordNote` borrows one of them for the account screen.
     var text: String {
         switch self {
         case .invalidEmail: "This does not look like an email address."
@@ -81,10 +85,17 @@ enum SignInError: Equatable, Sendable {
 
     /// Turns the error of a failed call into the reason to show. A `SignInFailure` brings its own.
     ///
+    /// `attemptSignIn` turns whatever has ended a sign-in into one of these, `loadSignInConfig` a relay that could not
+    /// say what it offers, and `Notice.init` a refused change to the account. The relay's `code` decides and not its
+    /// sentence, because `RelayClient.refusal` has kept the two apart. The code `code_invalid` comes from two routes,
+    /// the reset of a password and the exchange after the web sheet, and only `inReset` tells which sentence fits. A
+    /// code that this version of the app does not know still gives the user something to read: the relay's own words.
+    ///
     /// - Parameters:
     ///   - error: `any Error`, what the call threw. A cancel is not for here: the caller has asked `isCancellation`
     ///     first.
-    ///   - provider: `String`, who the user was signing in with ("Apple", "Google"), named in `inviteRequired`.
+    ///   - provider: `String`, who the user was signing in with ("Apple", "Google"), named in `inviteRequired`. Empty
+    ///     for an email and a password.
     ///   - email: `String`, the account a reset was for.
     ///   - inReset: `Bool`, true when a refused code is a reset code, false when it came from the relay's page.
     init(_ error: any Error, provider: String = "Google", email: String = "", inReset: Bool = false) {
@@ -108,7 +119,7 @@ enum SignInError: Equatable, Sendable {
         case "too_many_attempts": self = .tooManyAttempts(minutes: retryAfter.map { max(1, ($0 - 1) / 60 + 1) })
         case "busy": self = .busy
         case "invite_invalid": self = .inviteInvalid
-        case "invite_required": self = .inviteRequired(provider: provider)
+        case "invite_required": self = provider.isEmpty ? .missingInviteCode : .inviteRequired(provider: provider)
         case "email_in_use": self = .emailInUse
         case "code_invalid": self = inReset ? .resetCodeInvalid(email: email) : .pageCodeInvalid
         case "account_disabled": self = .accountDisabled
@@ -130,6 +141,11 @@ struct SignInFailure: Error, Sendable {
     let reason: SignInError
 
     /// Wraps the reason, so that it can be thrown.
+    ///
+    /// `signInWithGoogle` and `signInOnPage` throw it when something went wrong that the relay knows nothing of, for
+    /// example a web sheet that came back with a foreign `state`. It goes up to `attemptSignIn` like every other error,
+    /// and `SignInError.init` takes the reason out again. An error without such a reason would only be told as
+    /// something that went wrong.
     ///
     /// - Parameter reason: `SignInError`
     init(_ reason: SignInError) {

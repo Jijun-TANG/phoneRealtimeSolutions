@@ -46,6 +46,11 @@ BEARER_ROUTES = [("GET", "/v1/me"), ("PATCH", "/v1/me"), ("POST", PASSWORD), ("P
 def test_me_and_rename(client):
     """A rename changes what people see, not the name in the log, and no token dies for it.
 
+    `signup` makes the user, and `me` has to show the very account that the sign-up has returned. The new name goes to
+    `PATCH /v1/me`: the route tidies it with `clean_name`, the rule that a sign-up uses too, and stores it with
+    `rename_account`. Names that cannot be shown are refused and leave the good one in place. The last login gives out
+    the same token as the sign-up, so nobody was signed out.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -66,6 +71,12 @@ def test_me_and_rename(client):
 
 def test_a_bad_token_gets_the_401_it_always_got(client):
     """Byte for byte the refusal of the routes older than accounts, before anything of the body is read.
+
+    The test first collects tokens that were good once or never: it signs users up, deletes one of them and signs
+    another out everywhere. `GET /v1/sessions`, a route from before accounts, shows what the refusal has to look like.
+    Each bad token then goes to each route of `BEARER_ROUTES`, with a body that would be right, so only the token can be
+    the reason. All these routes begin with `current_user`, the one place where a token is checked. At the end the
+    account is as it was, and its real token still works.
 
     Args:
         client (TestClient): The relay, in process.
@@ -117,6 +128,12 @@ def test_a_bad_token_gets_the_401_it_always_got(client):
 def test_a_new_password_needs_the_current_one_and_signs_out_every_other_device(client):
     """The token alone changes nothing, and the reply carries the one token that still works.
 
+    `signup` gives a user with a token, and the requests that have to fail come first: wrong current passwords, then new
+    ones that are too weak. The change that counts goes through `set_password`, which also raises the token version, a
+    number in the user's row that is signed into every token. Then the route calls `users.forget`, and that is why `me`
+    refuses the old token on the very next request. Later the test logs in with the new password written in other
+    characters, and changes it once more to see the same thing happen again.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -145,6 +162,12 @@ def test_a_new_password_needs_the_current_one_and_signs_out_every_other_device(c
 
 def test_five_wrong_current_passwords_lock_that_user_and_only_that_user(client):
     """Guesses made with a stolen token are counted per user, apart from those of the login.
+
+    Two users sign up, and the wrong guesses of the first go in turn to the route that deletes the account and to the
+    one that changes the password. `check_current_password` lets `gate` count each of them under the user's id before it
+    looks at the password. So the right password is refused now as well, while the login, which counts by email, still
+    works. Then the test empties the count by hand and shows what does not lock anybody: a request without a password is
+    no guess, and the right password wipes the count.
 
     Args:
         client (TestClient): The relay, in process.
@@ -176,6 +199,11 @@ def test_five_wrong_current_passwords_lock_that_user_and_only_that_user(client):
 def test_rotate_signs_out_everywhere(client):
     """The old token dies and the new one works on the very next request. The password stays.
 
+    Each round of the loop uses the token that the round before has given, and sends another kind of body, which the
+    route must not care about. In the relay `rotate` raises the token version in the database and then calls
+    `users.forget`, so the token check has to read the row again. The two calls of `me` show both sides of it. At the
+    end the version has moved once for every round, and not for the tries with a dead token in between.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -197,6 +225,12 @@ def test_a_row_read_before_a_version_bump_is_not_remembered_after_it(client, mon
     The race: a request's token check reads the user row, a rotate lands, the read comes back with
     the old row.
 
+    `held_once` takes the place of `get_user` once the user has signed up. A second thread sends `GET /v1/me`, and its
+    token check stops with the old row in its hands. Meanwhile the test signs out everywhere from its own thread, and
+    only then lets the first request go on. In the relay both are tasks on one event loop, the thread that serves all
+    the requests in turn. `_user_row` notices that `users.forget` was called while it was reading, and does not remember
+    what it read. The last two requests prove it: the old token is dead, the new one works.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Holds the first read back.
@@ -206,6 +240,11 @@ def test_a_row_read_before_a_version_bump_is_not_remembered_after_it(client, mon
 
     async def held_once(user_id):
         """Read the row, and keep the first one back until the rotate is over.
+
+        The token check reaches it through `_user_row`, where `get_user` would be called. The first call tells the test
+        through `read` that it has its row, then sleeps in short steps, which leaves the event loop free for the request
+        that signs out everywhere. Every later call goes straight through. The test ends the wait from its own thread,
+        with `release`.
 
         Args:
             user_id (uuid.UUID): The user looked up.
@@ -234,6 +273,10 @@ def test_a_row_read_before_a_version_bump_is_not_remembered_after_it(client, mon
 def waiting_sweeps() -> int:
     """Count the second sweeps of deleted accounts that have not ended.
 
+    The tests of the deletion ask this after the reply has come, because the relay does not let the user wait for the
+    second sweep of the photos. `spawn` has started that task and keeps it in `_tasks` until it ends. The set belongs to
+    the relay's event loop, which may change it from its own thread at any moment, so the tasks are counted in a copy.
+
     Returns:
         int: The tasks of app.background that run `_sweep_later`, still waiting or at work.
     """
@@ -242,6 +285,13 @@ def waiting_sweeps() -> int:
 
 def test_deleting_the_account_removes_its_rows_and_its_photos(client, monkeypatch):
     """Everything of this user goes, a photo uploaded late included, and nothing of anyone else's.
+
+    Two users sign up, and `life` gives each of them a session, an answered ask and a photo. Every try without the right
+    password comes first and has to leave all of it in place. Then `sweep` takes the place of `photos.delete_photos`,
+    and the account is deleted: the relay removes the rows, empties the photo store, answers, and sweeps a second time
+    in a task of its own. Once `wait_until` has seen that task end, neither rows nor photos are left. A new account
+    under the same address shows that the old token, the old reset code and the old history open nothing in it. The
+    bystander has lost nothing.
 
     Args:
         client (TestClient): The relay, in process.
@@ -271,6 +321,11 @@ def test_deleting_the_account_removes_its_rows_and_its_photos(client, monkeypatc
 
     async def sweep(sessions):
         """Delete the photos and note when. After the first time, upload one more.
+
+        The relay calls it in place of `photos.delete_photos`: once before it answers the deletion, and once from the
+        task `_sweep_later`. The extra upload stands for an ask that was still running on the Rust relay when the
+        account went: its photo arrives too late for the first sweep. Only the second call can remove it, and the test
+        looks for it in the photo store at the end. The upload runs on a thread, so the relay's event loop stays free.
 
         Args:
             sessions (list[uuid.UUID]): The sessions of the deleted account.
@@ -312,6 +367,12 @@ def test_deleting_the_account_removes_its_rows_and_its_photos(client, monkeypatc
 def test_an_account_is_deleted_even_when_the_photo_store_is_down(client, monkeypatch):
     """The rows go either way: the user gets the 204, the log gets the two failed sweeps.
 
+    `signup` and `life` make a user with a photo, then `down` takes the place of `photos.delete_photos`. The deletion
+    reaches it twice: before the reply, and again in the task behind it, which starts without a pause here.
+    `_delete_photos` in `me.py` catches the error both times and writes it to the log, and the test looks for both lines
+    in `LOG`. The photo itself is still in the store, so at the end the test takes its changes back and deletes it for
+    real.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Takes the photo store down, and puts it back for the cleanup.
@@ -321,6 +382,10 @@ def test_an_account_is_deleted_even_when_the_photo_store_is_down(client, monkeyp
 
     async def down(sessions):
         """Fail the way an unreachable photo store does.
+
+        For this one test it stands where `photos.delete_photos` was. `_delete_photos` in `me.py` calls it from the
+        route and again from the later sweep, and catches what it raises. Without that catch the user would see an error
+        for an account that is already gone.
 
         Args:
             sessions (list[uuid.UUID]): The sessions to empty.
@@ -342,6 +407,12 @@ def test_an_account_is_deleted_even_when_the_photo_store_is_down(client, monkeyp
 
 def test_users_cannot_read_or_change_each_other(client):
     """What belongs to someone else answers as if it did not exist, and one user's changes spare the other.
+
+    Two users sign up, and `life` gives Bob a session, a question and a photo. With her own token Ada then tries Bob's
+    password, Bob's id in front of her signature, and the addresses of his session, his photo and his question. The
+    older routes look a session or a question up together with the caller's id, so Bob's are simply not found for her.
+    In the end Ada signs out everywhere and deletes her account, and after each of these steps Bob's token still shows
+    the same account.
 
     Args:
         client (TestClient): The relay, in process.
@@ -378,6 +449,12 @@ def test_users_cannot_read_or_change_each_other(client):
 def test_a_user_made_by_app_pair_still_works(client):
     """A name and a token are all such a user has: the old routes, a rename, pairing again, the deletion.
 
+    `pair_token` makes the user with the real command, as on the owner's Mac. The test then does what such a user can
+    do, from asking a question to deleting the account, and pairs again in between to see that the command and the relay
+    agree on the token. A rename changes only the name that is shown: `app.pair` goes by `users.name` and finds the same
+    user. Signing out everywhere raises the token version, so the next pairing prints another token. The deletion needs
+    the token and nothing else.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -385,6 +462,11 @@ def test_a_user_made_by_app_pair_still_works(client):
 
     def pair_token() -> str:
         """Pair by name on the command line, as for a new phone.
+
+        The test calls it when the user does not exist yet, after the rename, and after the sign-out everywhere. Each
+        time `app.pair` runs as a process of its own, finds the user by its name or makes it, and signs a token for the
+        version in the row. The test waits for the process to end. The command prints the token in clear, so it goes to
+        `secret` like every other.
 
         Returns:
             str: The token it prints.
@@ -427,6 +509,10 @@ def test_a_user_made_by_app_pair_still_works(client):
 def test_a_session_nobody_asked_in_is_not_history(client):
     """The app opens a session at every launch: the list would fill up with empty ones.
 
+    `life` uses one session, then the test opens more empty ones than the list has room for. `list_sessions` in `store`
+    leaves the empty ones out before it cuts the list at 50. Done the other way round the used session would be missing
+    here, because it is the oldest. An ask in one of the empty sessions then puts that one at the top.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -444,6 +530,10 @@ def test_a_session_nobody_asked_in_is_not_history(client):
 
 def test_the_page_is_never_shown_in_a_frame(client):
     """Inside another site's frame a click can be steered (sign out everywhere, remove a passkey).
+
+    No user is needed, because everybody may open the page: the sign-in happens on it. `index` in `app/main.py` sends
+    the file and adds `PAGE_HEADERS` to the reply. A browser reads these two headers before it shows the page, and then
+    refuses to put it inside another one.
 
     Args:
         client (TestClient): The relay, in process.

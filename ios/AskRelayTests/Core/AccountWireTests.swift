@@ -14,6 +14,9 @@ import Testing
 struct WireDateTests {
     /// Reads a date.
     ///
+    /// The tests of this suite compare numbers and not dates, because their expected values are written as seconds. It
+    /// asks `WireDate.parse`, the one function that reads the dates in every reply of a relay.
+    ///
     /// - Parameter text: `String`.
     /// - Returns: `Double?`, seconds since 1970; nil when the text is no date.
     private func seconds(_ text: String) -> Double? {
@@ -21,6 +24,9 @@ struct WireDateTests {
     }
 
     /// Equal to the microsecond, as near as a `Double` can tell.
+    ///
+    /// It gets what `seconds` has read, and is used where a `Double` cannot hold the fraction exactly, as with
+    /// 0.108624. Where the fraction is a half or a quarter the tests compare with `==` instead.
     ///
     /// - Parameters:
     ///   - a: `Double?`.
@@ -31,6 +37,10 @@ struct WireDateTests {
     }
 
     /// `Z` and `+00:00` mean the same. Expected values: Python's datetime.fromisoformat(…).timestamp().
+    ///
+    /// One instant is read in both spellings, each against the expected number, and then one against the other without
+    /// any tolerance. The comparison of a whole session in `AccountWireTests` depends on this: there the same reply
+    /// comes once from each relay.
     @Test func pythonAndRustWriteTheSameInstant() {
         #expect(close(seconds("2026-12-08T23:10:40.108624Z"), 1_796_771_440.108624))
         #expect(close(seconds("2026-12-08T23:10:40.108624+00:00"), 1_796_771_440.108624))
@@ -38,6 +48,10 @@ struct WireDateTests {
     }
 
     /// No fraction at all, then one, two, three and nine digits.
+    ///
+    /// `WireDate.parse` fills a short fraction up to nine digits before it counts, so `.5` must come out as half a
+    /// second and not as five billionths. The cases go through `seconds`, some in each of the two spellings of UTC, the
+    /// world's common time.
     @Test func fractionOfZeroToNineDigits() {
         #expect(seconds("2026-12-08T23:10:40Z") == 1_796_771_440)
         #expect(seconds("2026-12-08T23:10:40+00:00") == 1_796_771_440)
@@ -49,6 +63,10 @@ struct WireDateTests {
     }
 
     /// East of Greenwich, also across midnight, and west of it.
+    ///
+    /// The Mac relays only ever write UTC, so a mistake with the sign of an offset would stay hidden behind their
+    /// dates. Each case names an instant that the other tests know too, written as a clock in another country shows it.
+    /// `WireDate.parse` has to come back to the same number of seconds.
     @Test func offsetsAreSubtracted() {
         #expect(close(seconds("2026-12-09T00:10:40.108624+01:00"), 1_796_771_440.108624))
         #expect(close(seconds("2026-12-08T18:40:40.108624-04:30"), 1_796_771_440.108624))
@@ -56,6 +74,10 @@ struct WireDateTests {
     }
 
     /// Leap years by 4, 100 and 400, dates before 1970, and the first and the last day Python's datetime can write.
+    ///
+    /// `WireDate.parse` counts the days itself, without a calendar of the system, so that a phone and a test on Linux
+    /// read a date the same way. The dates here are those where such a count goes wrong first. The way back, from a
+    /// number to a date, is tried in `everyDayOfFourCenturiesRoundTrips`.
     @Test func theCalendarIsGregorian() {
         #expect(seconds("1970-01-01T00:00:00Z") == 0)
         #expect(seconds("2001-01-01T00:00:00Z") == 978_307_200)
@@ -69,6 +91,10 @@ struct WireDateTests {
     }
 
     /// Near misses: no offset, a day that does not exist, a space too many, digits of another alphabet.
+    ///
+    /// Swift Testing runs it once for each text in the list. `WireDate.parse` must answer nil and never guess: on the
+    /// phone `WireDate.init` makes a `DecodingError` of it, and `RelayClient` turns that into the sentence that the
+    /// relay sent something unexpected.
     ///
     /// - Parameter text: `String`.
     @Test(arguments: [
@@ -86,6 +112,10 @@ struct WireDateTests {
     }
 
     /// In a field of its own: `null` where the DTO allows it, an error for anything that is no such text.
+    ///
+    /// A DTO is a type that mirrors the JSON of a reply, and the one here is made for this test only. `Wire.decoder`,
+    /// which reads every reply of the app, calls `WireDate.init` for each date in it. One wrong date makes the whole
+    /// reply fail, and that is the error the last two checks expect.
     @Test func decodesInsideADTOAndRefusesAnythingElse() throws {
         /// A date that must be there, and one that may be null.
         struct Row: Codable, Equatable {
@@ -104,6 +134,10 @@ struct WireDateTests {
     }
 
     /// UTC, six digits, `Z`: also before 1970, around leap days, and at dates no relay will ever send.
+    ///
+    /// The first checks read `WireDate.text`, which `encode` puts into the JSON. Two dates some two thousand years away
+    /// are tried as well, because the calculation in `text` must not overflow on them. Then a small type goes out
+    /// through `Wire.encoder`, comes back through `Wire.decoder`, and must be equal to what it was.
     @Test func encodesAsThePythonRelayWritesAndReadsItselfBack() throws {
         #expect(WireDate(Date(timeIntervalSince1970: 1_796_771_440.108624)).text == "2026-12-08T23:10:40.108624Z")
         #expect(WireDate(Date(timeIntervalSince1970: 0)).text == "1970-01-01T00:00:00.000000Z")
@@ -122,6 +156,11 @@ struct WireDateTests {
     }
 
     /// 1900-01-01 … 2299-12-31, one instant per day: the two calendar conversions agree with each other.
+    ///
+    /// For each day `WireDate.text` writes the date and `WireDate.parse` reads it back, so the two halves of the
+    /// calendar check each other. That both are wrong in the same way is excluded by `theCalendarIsGregorian`, where
+    /// the expected numbers are written out. The failures are counted and reported once, since one mistake could
+    /// otherwise fill the log with thousands of lines.
     @Test func everyDayOfFourCenturiesRoundTrips() {
         var failures = 0
         for day in stride(from: -25_567, to: 120_530, by: 1) {
@@ -135,6 +174,10 @@ struct WireDateTests {
     ///
     /// The shape is StoredAsk of Relay/RelayCore.swift: written by Wire.encoder, read by Wire.decoder, a plain
     /// `Date` as a number. A date strategy on either would lose it.
+    ///
+    /// First the test plays the app of today, which writes an ask and reads it back, and then it reads a file as the
+    /// version before wrote it. `RelayCore` reads such a file when Relay mode starts. The test rebuilds its type,
+    /// because the package that runs these tests without Xcode has the folder `Core` and not the folder `Relay`.
     @Test func wireDecoderStillReadsTheNumericDatesOfRelayMode() throws {
         /// `StoredAsk`, field for field: Relay mode itself is compiled by Xcode only.
         struct Stored: Codable {
@@ -176,6 +219,10 @@ struct AuthReply: Sendable, CustomTestStringConvertible {
 struct AccountWireTests {
     /// Decodes a sample with the decoder the app uses.
     ///
+    /// Nearly every test of this suite starts here, with a text from `Samples`. On the phone `RelayClient` decodes with
+    /// the same `Wire.decoder` but hides the reason for a failure; here the error comes through and says which field is
+    /// wrong.
+    ///
     /// - Parameters:
     ///   - type: `T.Type`, the DTO.
     ///   - json: `String`, the body of a reply.
@@ -188,6 +235,10 @@ struct AccountWireTests {
     // MARK: History, from the captured bytes
 
     /// One row, field by field.
+    ///
+    /// The text is what a Mac relay answered to `GET /v1/sessions`. On the phone `RelayClient.sessions` reads it, and
+    /// `AppModel.reloadHistory` then sorts the rows by `startedAt` for the History tab. The reply also has a cost,
+    /// which `SessionSummary` leaves out and which must not get in the way.
     @Test func sessionsListDecodesTheRealBytes() throws {
         let sessions = try decode([SessionSummary].self, Samples.sessionsList)
         let session = try #require(sessions.first)
@@ -199,6 +250,10 @@ struct AccountWireTests {
     }
 
     /// No subject and no median, and an end date whose fraction has one digit.
+    ///
+    /// A median is the middle one of all the waiting times, and without an answer there is none. The sample is written
+    /// by hand, because the Mac relays no longer list such a session. An older one still does, and the row has to be
+    /// readable before `AppModel.reloadHistory` can drop it.
     @Test func aSessionWithoutAsksHasNullMedians() throws {
         let session = try #require(try decode([SessionSummary].self, Samples.sessionsListEmptySession).first)
         #expect(session.subject == nil && session.asks == 0 && session.p50TtfaMs == nil && session.p50OverheadMs == nil)
@@ -206,6 +261,11 @@ struct AccountWireTests {
     }
 
     /// Their dates and their numbers are written differently: the app must not be able to tell who answered.
+    ///
+    /// The same session was fetched once from each relay with `GET /v1/sessions/{id}`. As a rule the Rust relay answers
+    /// this route itself; when it passes the asks on to the Python relay, that one answers this route too. After the
+    /// two are compared as a whole, one of them is read field by field, down to the questions that `SessionDetailView`
+    /// shows.
     @Test func sessionDetailIsTheSameFromPythonAndRust() throws {
         let python = try decode(SessionDetail.self, Samples.sessionDetailPython)
         let rust = try decode(SessionDetail.self, Samples.sessionDetailRust)
@@ -227,6 +287,10 @@ struct AccountWireTests {
     }
 
     /// The iPad relay leaves out what it does not keep, and its ids are in upper case.
+    ///
+    /// The sample is written by hand after `RelayCore.history`, because no Mac relay can be made to send it.
+    /// `AppModel.loadCurrentSession` gets such a reply when the active relay keeps no list of sessions. The checks for
+    /// nil prove that the phone can do without the dates and the name of the device.
     @Test func sessionDetailOfRelayModeHasOnlyAnIdAndTheAsks() throws {
         let detail = try decode(SessionDetail.self, Samples.sessionDetailRelayMode)
         #expect(detail.session.id == UUID(uuidString: "8162BC77-A7C2-480D-B7C1-D59BD1ECE6EA"))
@@ -237,6 +301,10 @@ struct AccountWireTests {
     }
 
     /// One hit, field by field, down to the last digits of its similarity.
+    ///
+    /// Only the Python relay searches, so there is one sample and not one from each. On the phone `RelayClient.search`
+    /// reads the reply, and `AppModel.search` puts the hits into the History tab. The similarity says how near in
+    /// meaning a question is to the words that were searched for.
     @Test func searchDecodesTheRealBytes() throws {
         let hit = try #require(try decode([SearchHit].self, Samples.search).first)
         #expect(
@@ -251,6 +319,10 @@ struct AccountWireTests {
     }
 
     /// The reply that opens a session, with the fake model behind each time limit.
+    ///
+    /// `Bench.relayIsUp` scripts this very text for `POST /v1/sessions`, so nearly every test of the app model stands
+    /// on it. `AppModel.ensureSession` takes the id, the time limits with their default, the models and the provider
+    /// from it. When many tests fail at once, this one says whether the reply is to blame.
     @Test func sessionInfoDecodesTheRealBytes() throws {
         let info = try decode(SessionInfo.self, Samples.sessionCreate)
         #expect(info.sessionId == UUID(uuidString: "829bde89-2c30-42ef-a97b-5e75035481cd") && info.provider == "fake")
@@ -258,6 +330,10 @@ struct AccountWireTests {
     }
 
     /// From the Rust relay: four events in their order, each with its payload.
+    ///
+    /// The stream has the format of Server-Sent Events: a line with the name of an event, then a line with its data.
+    /// `SSEParser.feed` joins the two and `AskEvent.decode` reads the JSON, line after line, as `RelayClient.ask` does
+    /// on the phone. The answer stands before the review, and that order is what lets the phone show it early.
     @Test func theCapturedAskStreamDecodesEventByEvent() {
         var parser = SSEParser()
         let events = Samples.askStreamLines.compactMap { parser.feed($0) }.compactMap {
@@ -278,6 +354,10 @@ struct AccountWireTests {
     }
 
     /// Its JSON has a space after every separator; the app reads the same four events.
+    ///
+    /// With `ASKS_VIA=python` the Rust relay passes the asks on, and the phone gets the stream of the Python relay
+    /// without noticing. The lines go the same way as those of the Rust relay, through `SSEParser.feed` and then
+    /// `AskEvent.decode`. At the end the id in `done` must be the one from `accepted`, since both speak of one ask.
     @Test func thePythonRelaysStreamDecodesToo() {
         var parser = SSEParser()
         let lines = Samples.askStreamPython.split(separator: "\n").map(String.init)
@@ -300,6 +380,11 @@ struct AccountWireTests {
     }
 
     /// The Rust relay replays a stored ask for a key it has seen: `deadline_s` is `10`, `done` has `created_at`.
+    ///
+    /// The phone gets such a stream when its connection broke, the relay finished the ask all the same, and
+    /// `RelayClient.ask` sent the same key again. The relay then makes the events from what the database holds and does
+    /// not call the model a second time. `AskResult` has no field for the extra date, so it is passed over, and the
+    /// rest must read as usual.
     @Test func aReplayedAskDecodesWithItsExtraDate() {
         var parser = SSEParser()
         let lines = Samples.askReplayRust.split(separator: "\n").map(String.init)
@@ -319,17 +404,30 @@ struct AccountWireTests {
     // MARK: Accounts: what the Python relay really sent
 
     /// What decides which buttons the sign-in screen has: all four ways, and the two every relay offers.
+    ///
+    /// The app asks for this before it shows the form: `AppModel.reach` at the first contact with a relay,
+    /// `AppModel.loadSignInConfig` for one that is saved already. `SignInState` then works out from it which buttons
+    /// there are, and for Google it needs the client id as well. The last body leaves that key out, which must read
+    /// like null.
     @Test func authConfigDecodes() throws {
         let full = try decode(AuthConfig.self, Samples.authConfig)
         #expect(full.providers == ["email", "passkey", "apple", "google"] && full.signup == "invite")
         #expect(full.googleClientId == "1234567890-abcdef0123456789.apps.googleusercontent.com")
         let small = try decode(AuthConfig.self, Samples.authConfigEmailOnly)
         #expect(small.providers == ["email", "passkey"] && small.googleClientId == nil && small.signup == "invite")
+        #expect(try decode(AuthConfig.self, Samples.authConfigOpen).signup == "open")
+        // The address and the key of the project are for the relay's page: the app reads past them.
+        #expect(try decode(AuthConfig.self, Samples.authConfigOnline).providers == ["email", "passkey", "supabase"])
         // The relay always sends the key (null); a client still takes a body without it.
         #expect(try decode(AuthConfig.self, #"{"providers": ["email"], "signup": "invite"}"#).googleClientId == nil)
     }
 
     /// The nonce arrives character for character: the hash the provider gets is made of exactly this text.
+    ///
+    /// A nonce is a random text that works once and ties the provider's answer to this one sign-in.
+    /// `AppModel.refreshChallenge` fetches it for Apple and `AppModel.signInWithGoogle` for Google, and
+    /// `SignInSupport.nonceHash` makes the hash. One changed character here, and the relay would refuse a sign-in that
+    /// was good.
     @Test func authChallengeDecodes() throws {
         let challenge = try decode(AuthChallenge.self, Samples.authChallenge)
         #expect(
@@ -338,6 +436,10 @@ struct AccountWireTests {
     }
 
     /// Before and after a rename: the same account, another name.
+    ///
+    /// The first sample is the reply to `GET /v1/me`, the second the one to `PATCH /v1/me`, which changes the name.
+    /// `AppModel.refreshAccount` and `AppModel.rename` put them into `AppModel.account`, and the account screen shows
+    /// the result. By `hasPassword` that screen decides whether to ask for the current password.
     @Test func accountDecodes() throws {
         let account = try decode(Account.self, Samples.me)
         #expect(
@@ -349,6 +451,10 @@ struct AccountWireTests {
     }
 
     /// The user `app.pair` makes: the account screen must do without an email and without methods.
+    ///
+    /// `app.pair` on the Mac prints a QR code with a finished token in it, so this user never signs in and has nothing
+    /// to sign in with. The phone still gets an account with an id, a name and a date. `AccountView` then writes "none"
+    /// for the email and names the pairing code as the only method.
     @Test func aPairedUserHasNoEmailAndNoWayIn() throws {
         let account = try decode(Account.self, Samples.mePairUser)
         #expect(account.id == UUID(uuidString: "b70c8dff-0194-4c7b-b519-12df17cf77a4") && account.name == "pair-cf77f4")
@@ -357,6 +463,10 @@ struct AccountWireTests {
     }
 
     /// Just added, used once, and the one left after another was removed.
+    ///
+    /// Passkeys are made and removed on the relay's web page, and the app only lists them in `AccountView`. So the
+    /// three replies are ones that the page gets: for a new passkey, for a sign-in with it, and after one was removed.
+    /// A date that is null on the wire must become nil, because the list says "never used" by it.
     @Test func passkeysDecodeUsedAndNeverUsed() throws {
         let added = try decode(Account.self, Samples.mePasskeys)
         #expect(added.methods == ["password", "passkey"] && added.email == "u58b1c1fb59234e@example.org")
@@ -377,6 +487,11 @@ struct AccountWireTests {
     }
 
     /// Every route that signs in or replaces a token: one shape, and a token that belongs to the account beside it.
+    ///
+    /// Swift Testing runs it once for each captured reply, and the list beside it says what that reply must contain.
+    /// The app counts on this one shape: `AppModel.finishSignIn` keeps the token and the account whatever the way in
+    /// was, and `AppModel.changePassword` does the same after a new password. Each token begins with the id of its
+    /// user, which shows that the two belong together.
     ///
     /// - Parameter reply: `AuthReply`, a captured reply, and what it must say.
     @Test(arguments: [
@@ -434,6 +549,11 @@ struct AccountWireTests {
     }
 
     /// A new password, a sign-out everywhere and a reset each end the token before; signing in again does not.
+    ///
+    /// The relay signs a token over the user and a number, `token_version` in the table `users`, and these three calls
+    /// raise that number. The samples come from one account, so the front part of every token is the same and only the
+    /// signature differs. That is why `AppModel.changePassword` has to keep the token that comes back: the one it used
+    /// is dead.
     @Test func theTokenChangesWhenTheVersionMoves() throws {
         let first = try decode(AuthResult.self, Samples.emailSignup).token
         let again = try decode(AuthResult.self, Samples.emailLogin).token
@@ -446,6 +566,10 @@ struct AccountWireTests {
     }
 
     /// Made with a PKCE challenge it is for the web sheet, without one for a QR: only that one has a link.
+    ///
+    /// PKCE ties a code to the app that asked for it, by a secret that stays on the phone until the code is exchanged.
+    /// The relay's page asks for both kinds of code. At the end the link of the second kind is read with `RelayLink`,
+    /// as `AppModel.handle` does when somebody has scanned the QR code, and must give back the relay and the code.
     @Test func appCodeDecodesWithAndWithoutTheQR() throws {
         let short = try decode(AppCode.self, Samples.meAppCodePKCE)
         #expect(short.code == "Ipf2z7SLuikHsFHH_0qNae6qM7CODcXT-kWHc3u_yTY" && short.expiresIn == 60)
@@ -466,6 +590,9 @@ struct AccountWireTests {
 
     /// The response head of a sample.
     ///
+    /// The tests of the refusals call this first, because `RelayClient.refusal` wants a real response head and not only
+    /// the text of the body. The address in it is made up: the status and `Retry-After` are all that is read.
+    ///
     /// - Parameter refusal: `Samples.Refusal`.
     /// - Returns: `HTTPURLResponse`, with its `Retry-After`, when the relay sent one.
     /// - Throws: when the head cannot be made, which fails the test.
@@ -478,6 +605,10 @@ struct AccountWireTests {
     }
 
     /// The samples are named after their `code`: it must come through, with a sentence for the sign-in form.
+    ///
+    /// It runs once for each entry of `Samples.refusals`, all captured from the Python relay. `RelayClient.refusal`
+    /// reads the body, and `SignInError` then chooses the sentence that the sign-in form or the banner shows. Some
+    /// codes were captured more than once, so the test takes the ending of such a name off before it compares.
     ///
     /// - Parameter refusal: `Samples.Refusal`, as it was captured.
     @Test(arguments: Samples.refusals)
@@ -501,6 +632,10 @@ struct AccountWireTests {
     }
 
     /// Two seconds for a busy relay, and 899 that the sign-in form shows as 15 minutes.
+    ///
+    /// `Retry-After` is the header in which the relay says how many seconds to wait. `RelayClient.refusal` takes the
+    /// number into the error, and `SignInError` rounds it up to whole minutes for the sentence about too many attempts.
+    /// For the busy relay the number stops at the error: its sentence only speaks of a few seconds.
     @Test func theTwoRefusalsWithRetryAfterSayWhenToComeBack() throws {
         let busy = try #require(Samples.refusals.first { $0.name == "error_busy" })
         let throttled = try #require(Samples.refusals.first { $0.name == "error_too_many_attempts" })
@@ -518,6 +653,11 @@ struct AccountWireTests {
 
     /// The token check, the ask path, FastAPI itself and the front door: no code to branch on, and none is made up.
     ///
+    /// It runs once for each entry of `Samples.refusalsWithoutCode`. `RelayClient.refusal` must give `RelayError.http`
+    /// for all of them, so that the app model decides by the status alone: `AppModel.run`, for example, opens a new
+    /// session after a 404. The last check is about the words: without a sentence in the body the user still gets one
+    /// with the number.
+    ///
     /// - Parameter refusal: `Samples.Refusal`, as it was captured.
     @Test(arguments: Samples.refusalsWithoutCode)
     func aRefusalWithoutCodeKeepsItsStatusAndItsSentence(refusal: Samples.Refusal) throws {
@@ -534,6 +674,11 @@ struct AccountWireTests {
     }
 
     /// The two that must never be mixed up: a 401 can end a sign-in, a Python relay that is down cannot.
+    ///
+    /// `AppModel.verdict` meets these two when it asks `GET /v1/me` about a refused token. After the 401
+    /// `AppModel.confirmToken` signs the phone out. After the 502, which comes from the Rust relay in front when the
+    /// Python relay does not answer, it keeps the token. Neither body has a code, so the status is all there is to tell
+    /// them apart.
     @Test func theTokenChecksRefusalAndTheFrontDoorsAreWhatTheModelBranchesOn() throws {
         let named = Dictionary(uniqueKeysWithValues: Samples.refusalsWithoutCode.map { ($0.name, $0) })
         let badToken = try #require(named["error_bad_token"])
@@ -546,6 +691,10 @@ struct AccountWireTests {
     }
 
     /// Better one clear failure than an account without a token on screen.
+    ///
+    /// Three broken replies go through `decode`: one without its token, one whose id is no id, one with a number where
+    /// a text belongs. On the phone `RelayClient` turns each of these errors into `RelayError.badResponse`, and the
+    /// model stores nothing of the reply.
     @Test func aMissingFieldIsAnErrorNotAHalfFilledValue() {
         #expect(throws: DecodingError.self) {
             try decode(AuthResult.self, #"{"account": \#(Samples.account), "created": true}"#)
@@ -555,6 +704,11 @@ struct AccountWireTests {
     }
 
     /// The way back, with the relay's own names and dates: what is written decodes to an equal value.
+    ///
+    /// The samples are read with `decode` and written with `Wire.encoder`, and two of them are read once more and
+    /// compared as a whole. A field that may be nil and whose name does not fit the contract would go unnoticed on the
+    /// way in; written back it is missing or has another name, and the test sees it. The app itself never sends these
+    /// types to a relay.
     @Test func theDTOsEncodeBackToTheSnakeCaseContract() throws {
         let account = try decode(Account.self, Samples.mePasskeys)
         let json = String(

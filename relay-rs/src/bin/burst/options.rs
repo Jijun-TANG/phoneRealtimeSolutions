@@ -20,6 +20,11 @@ pub(crate) struct Opts {
 /**
  * Reads the command line. A wrong option, or one without its value, stops the program with its name.
  *
+ * It is the first thing `main` does. The result is handed to `burst` or `retry`. From there `start_relay` learns which
+ * relay to start and with which extra settings, and `fire_rounds` how many phones and rounds there are. A mode that
+ * does not exist gets through here, and `main` then prints the usage. Without any option a run plays a class of thirty
+ * phones against the Python relay.
+ *
  * Returns:
  * `Opts`: the defaults, with what was given in their place. The mode is not checked here.
  */

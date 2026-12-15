@@ -24,6 +24,11 @@ struct DemoQuestionView: View {
 
     /// The question as a photo, for the shutter of a device without a camera.
     ///
+    /// `PhotoTaker.shoot` calls it when there is no camera, as in the simulator, where `CameraArea` shows the same
+    /// question in the place of the live picture. It draws the view into an image and has `jpegForUpload` make a JPEG
+    /// of it, as for a photo from the library. `PhotoTaker.handOver` gives the result to `AppModel`, which cannot tell
+    /// it from a real photo. `CameraTests` goes this way too: the simulator in which it runs has no camera.
+    ///
     /// - Parameter maxLongEdge: `CGFloat`, the most pixels on the long edge.
     /// - Returns: `Data?`, a JPEG, nil when the picture could not be drawn.
     static func photo(maxLongEdge: CGFloat) -> Data? {

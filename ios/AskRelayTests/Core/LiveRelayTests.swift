@@ -22,14 +22,29 @@
         /// The relay under test: `http://127.0.0.1:8810` (the Rust front door) or `:8811` (Python alone).
         static let url = environment["ASKRELAY_LIVE_URL"].flatMap(URL.init(string:))
         /// Whether the script has started a relay. Without one, every test here is skipped.
+        ///
+        /// The trait `.enabled` on the suite `LiveRelayTests` reads it before a journey starts. It only looks for an
+        /// address in the environment: `ios/Tools/live-test.sh` sets `ASKRELAY_LIVE_URL` once the relay has answered
+        /// `/healthz`.
         static var isOn: Bool { url != nil }
         /// The relay's address, for the tests that run only when there is one.
+        ///
+        /// The journeys compare the address the model has stored with it, and `web` builds the requests of the browser
+        /// on it. Without a relay it is a harmless file path that nobody reads, because the whole suite is switched off
+        /// then.
         static var base: URL { url ?? URL(fileURLWithPath: "/") }
         /// What a user types on the welcome screen for it: no scheme.
+        ///
+        /// `Phone.connect` hands it to `AppModel.connect`, as if it had been typed. `RelayAddress.typed` then puts the
+        /// `http://` back, because a numeric address without a scheme counts as a relay on the local network.
         static var address: String { base.absoluteString.replacingOccurrences(of: "http://", with: "") }
         static let kind = environment["ASKRELAY_LIVE_KIND"] ?? "rust"  // "rust" | "python": who answers the ask path
         static let run = environment["ASKRELAY_LIVE_RUN"] ?? "manual"
         /// In the subject and the instructions the tests send: the script finds them in the database by it.
+        ///
+        /// Only the journey about the LLM settings writes it into what it sends. When the tests have ended,
+        /// `ios/Tools/live-test.sh` counts the asks and the sessions that carry it. The number of the run is in it, so
+        /// those of an earlier run are not counted.
         static var tag: String { "Live run \(run) \(kind)" }
         static let resetEmail = environment["ASKRELAY_LIVE_RESET_EMAIL"] ?? ""
         static let resetCode = environment["ASKRELAY_LIVE_RESET_CODE"] ?? ""
@@ -42,6 +57,10 @@
 
         /// The next unused invite code made by `app.account invite`.
         ///
+        /// The script makes the codes of a round with `app.account invite` before the tests start, and hands them over
+        /// in `ASKRELAY_LIVE_INVITES`. `Phone.signUp` takes one for each new account. `take` removes the code from the
+        /// list at the same time, so no two accounts are tried with the same one unless a journey does it on purpose.
+        ///
         /// - Returns: `String`.
         /// - Throws: when the script made too few codes, which fails the test.
         static func invite() throws -> String {
@@ -51,6 +70,11 @@
 
         /// A new address for one user of one test. The script finds a deleted account by its end.
         ///
+        /// `Phone.signUp` asks for one, and so does the journey that tries a spent invite. All runs share one database
+        /// that the script never empties, which is why each address has a random part and the number of its run. After
+        /// the journeys the script also searches the logs of the relays for `@example.org`, because an address must
+        /// never be written there.
+        ///
         /// - Parameter who: `String`, the user's part in the test: "ada", "deleted".
         /// - Returns: `String`.
         static func email(_ who: String) -> String {
@@ -58,6 +82,10 @@
         }
 
         /// A new password, in the one shape the script masks in everything the tests print.
+        ///
+        /// `Phone.signUp` calls it, and so do the journeys that choose or change a password themselves. The app sends
+        /// the result to the relay like any other password. The script knows the shape in two places: it hides such a
+        /// text in everything the tests print, and at the end it makes sure that no log of a relay holds one.
         ///
         /// - Returns: `String`.
         static func password() -> String {
@@ -69,6 +97,11 @@
             environment["ASKRELAY_LIVE_PHOTO"].flatMap { FileManager.default.contents(atPath: $0) }
             ?? Data(base64Encoded: "/9j/4HNhbXBsZS1pbWFnZS1ieXRlcy1zYW1wbGUtaW1hZ2UtYnl0ZXM=") ?? Data()
         /// A second, different page.
+        ///
+        /// To tell whether a photo is a JPEG the relays only look at its first three bytes, and those it shares with
+        /// `photo`. `aPhotoBecomesAnAnswerAndAReview` sends it as the second page of an ask, and
+        /// `historyListsDetailsPhotoAndSearch` as an ask of its own, where the bytes that come back show which photo
+        /// the relay has found.
         static var secondPhoto: Data { photo + Data("second page".utf8) }
 
         static let fakeAnswers: Set<String> = ["B", "Au", "C", "Molière"]
@@ -76,6 +109,10 @@
 
     extension Locked {
         /// Takes the first element out of a list.
+        ///
+        /// `Live.invite` calls it to get the next code out of the list the script has made. The change itself is made
+        /// in `mutate`, so reading the first element and removing it are one step for the caller. `Live.invite` turns a
+        /// nil into a failed test.
         ///
         /// - Returns: `Element?`, nil when the list is empty.
         fileprivate func take<Element>() -> Element? where Value == [Element] {
@@ -85,6 +122,9 @@
         }
 
         /// Changes the value in place. Reading and writing lock one after the other: for one caller at a time.
+        ///
+        /// Only `take` calls it, for the list of invite codes. The closure works on a copy, which then takes the place
+        /// of the value. There is never a second caller in between, because the journeys run one after the other.
         ///
         /// - Parameter change: `(inout Value) -> Void`.
         fileprivate func mutate(_ change: (inout Value) -> Void) {
@@ -113,9 +153,17 @@
             var status: Int?
 
             /// The body as text. The bytes of a photo do not survive it.
+            ///
+            /// `field` reads the form of an ask through it, and `aPhotoBecomesAnAnswerAndAReview` counts the pages of
+            /// an ask in it. To find out whether two attempts sent the very same bytes, that test compares `body`
+            /// instead.
             var bodyText: String { String(decoding: body, as: UTF8.self) }
 
             /// A text field of a multipart body.
+            ///
+            /// The journeys ask it what has really left the phone: the time limit under `deadline_s` and the words for
+            /// the model under `note`. By then `LiveTransport.record` has kept the body and the relay has answered. A
+            /// nil is worth checking too: an ask with nothing to say to the model must have no `note` at all.
             ///
             /// - Parameter name: `String`.
             /// - Returns: `String?`, nil when the body has no such field.
@@ -127,6 +175,9 @@
             }
 
             /// The body when it is a JSON object of texts, as every account route gets one.
+            ///
+            /// The journeys read a sign-up, the exchange of a code and the opening of a session with it, field by
+            /// field. It is nil for an ask, whose body is a form, and for a request without a body.
             var json: [String: String]? {
                 (try? JSONSerialization.jsonObject(with: body)) as? [String: String]
             }
@@ -154,6 +205,10 @@
 
             /// Remembers the task. A cancel that came before it is carried out now.
             ///
+            /// `LiveTransport.data` and `LiveTransport.lines` call it as soon as `URLSession` has made the task, and
+            /// before the request starts. A cancel comes from another thread and can be earlier than the task. The lock
+            /// settles which of the two was first, so that a cancel is never lost.
+            ///
             /// - Parameter task: `URLSessionTask`.
             func set(_ task: URLSessionTask) {
                 let cancelNow = lock.withLock { () -> Bool in
@@ -164,6 +219,11 @@
             }
 
             /// Cancels the task, now or as soon as it is known.
+            ///
+            /// There are two ways to it: the cancel handler of `data` and `lines`, and in `lines` also the end of the
+            /// stream when its reader goes away. Both can happen on any thread, so the task is only read under the
+            /// lock, and cancelled after it. `URLSession` then ends the request with an error, which reaches the
+            /// waiting caller like any other.
             func cancel() {
                 let task = lock.withLock { () -> URLSessionTask? in
                     cancelled = true
@@ -181,17 +241,30 @@
         private var streaming: URLSession?
 
         /// Opens two sessions: one for whole replies, one that reports to this object, for streams.
+        ///
+        /// Each `Phone` has a transport of its own from its first moment, and `web` makes one for a single request. The
+        /// second session needs this object as its delegate, and that is only allowed after `super.init`. `URLSession`
+        /// then calls the two `urlSession` methods on a queue of its own, beside the tests, which run on the main
+        /// actor.
         override init() {
             super.init()
             streaming = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
         }
 
         /// Everything sent so far, in order.
+        ///
+        /// The journeys read it after a call has come back, to see which requests that step has cost, and with which
+        /// token. Other requests may be leaving at that moment, such as the warm-up that `prepare` has started, so it
+        /// hands out a copy made under the lock.
         var sent: [Exchange] {
             lock.withLock { exchanges }
         }
 
         /// What one route has been sent.
+        ///
+        /// It filters the list of the property `sent`, so the order stays: the first is the oldest request of the
+        /// route, the last the newest. The journeys use it to count as well, for example how often an address was
+        /// tried, or that no ask has left the phone before Send.
         ///
         /// - Parameters:
         ///   - method: `String`.
@@ -203,12 +276,21 @@
 
         /// The next ask streams lose their connection after four lines: `accepted` and `answer`.
         ///
+        /// `aPhotoBecomesAnAnswerAndAReview` calls it just before it sends a question: with one for a single loss, and
+        /// with enough of them that every attempt of `RelayClient.ask` fails. `lines` takes one off for each stream it
+        /// opens and marks the stream, and `urlSession` breaks it after its fourth line. The relay only notices that a
+        /// phone has gone, and carries on with the ask.
+        ///
         /// - Parameter count: `Int`, how many streams.
         func cutNextStreams(_ count: Int) {
             lock.withLock { cuts = count }
         }
 
         /// Keeps a request that is about to leave.
+        ///
+        /// `data` and `lines` call it before they hand the request to `URLSession`, so a request that never arrives is
+        /// in the list too, without a status. The status is written into the same place once the head of the reply has
+        /// come. That happens on a thread of `URLSession` while a journey may be reading, and the lock covers both.
         ///
         /// - Parameter request: `URLRequest`.
         /// - Returns: `Int`, its place in `exchanges`, where its status goes later.
@@ -225,6 +307,11 @@
         }
 
         /// `HTTPTransport`: one request and its whole reply. Cancelling the caller's task cancels the request.
+        ///
+        /// `RelayClient.send` comes here for every route but the ask, and `web` for the requests of the browser. It
+        /// first keeps the request with `record`, then starts it and waits. The completion handler runs on a thread of
+        /// `URLSession` and wakes the waiting task exactly once, with the reply or with the error. A cancel can arrive
+        /// at any moment in between, and `Running` passes it on.
         ///
         /// - Parameter request: `URLRequest`.
         /// - Returns: `(Data, HTTPURLResponse)`.
@@ -253,6 +340,12 @@
         }
 
         /// `HTTPTransport`: the response head, then the body line by line as it arrives.
+        ///
+        /// `RelayClient.ask` calls it once for each of its attempts. It registers the stream under the number of its
+        /// task, starts the request and waits until `urlSession` has seen the first bytes of the reply. From then on
+        /// two sides work at the same time: `urlSession` puts lines into the stream as they arrive, and
+        /// `RelayClient.ask` takes them out. When a journey has asked for a cut, the stream is only marked here and
+        /// broken later.
         ///
         /// - Parameter request: `URLRequest`.
         /// - Returns: `(HTTPURLResponse, AsyncThrowingStream<String, Error>)`, the stream ends with the body, or
@@ -289,6 +382,11 @@
         ///
         /// Called with the lock held.
         ///
+        /// Both `urlSession` methods call it: the first with every piece of the body, the second when the connection is
+        /// over. Only the first call finds a `head` to answer and takes it away, because waking the same waiting task
+        /// twice would stop the whole test run. `RelayClient.ask` then sees the status and knows whether the lines are
+        /// events or a refusal.
+        ///
         /// - Parameters:
         ///   - state: `inout OpenStream`, its `head` is taken: a caller gets only one.
         ///   - task: `URLSessionTask`, where the response is.
@@ -304,6 +402,11 @@
         }
 
         /// Bytes have arrived: they go to the reader as lines, up to where a test cuts the connection.
+        ///
+        /// `URLSession` calls it on its own queue each time a piece of an ask's reply has come. A piece can end in the
+        /// middle of a line, so the rest waits in `buffer` for the next piece. On the other side `RelayClient.ask`
+        /// reads the lines and feeds them to `SSEParser`. If `cutNextStreams` has marked the stream, the reader gets a
+        /// lost connection after the fourth line, and the request is cancelled as soon as the lock is free.
         ///
         /// - Parameters:
         ///   - session: `URLSession`, the streaming one.
@@ -335,6 +438,11 @@
         }
 
         /// The connection is over: the caller still waiting for a head, or the reader of the lines, is told so.
+        ///
+        /// This is the last call `URLSession` makes for an ask, and it takes the stream out of `open`. When no head has
+        /// come yet, the error goes to `lines`, which throws it. Otherwise the stream ends here, quietly or with the
+        /// error that broke it, and `RelayClient.ask` decides whether to send the same key again. A stream that a
+        /// journey has cut was ended before, so nothing more happens to it.
         ///
         /// - Parameters:
         ///   - session: `URLSession`, the streaming one.
@@ -372,6 +480,11 @@
         let model: AppModel
 
         /// Launches the app for the first time, with short waits between its retries.
+        ///
+        /// Every journey begins with one. It is the real `AppModel`, made as `AskRelayApp` makes it, but with a
+        /// `LiveTransport` in place of `URLSessionTransport`, a Keychain in memory and settings of its own. No request
+        /// leaves before `connect` or a link asks for one. The warm-up waits an hour between two calls, so that no loop
+        /// goes on sending after its test.
         init() {
             var timing = AppModel.Timing()
             timing.warmInterval = .seconds(3600)  // one warm request per prepare(), not a loop that outlives the test
@@ -384,18 +497,39 @@
         }
 
         /// The relay in use.
+        ///
+        /// This is `AppModel.activeRelay` under a shorter name. It is nil on a new phone, and `finishSignIn` sets it at
+        /// the end of the first sign-in.
         var relay: RelayProfile? { model.activeRelay }
         /// The token the model calls it with.
+        ///
+        /// The journeys compare it before and after a step: a changed password must bring another token, and the next
+        /// sign-in with the new password the same one again. It is read from the model, and `storedToken` is the other
+        /// half of the check.
         var token: String? { model.activeRelay.flatMap { model.tokens[$0.id] } }
         /// The one the next launch would find: it must be the same.
+        ///
+        /// It looks into `MemorySecrets`, which stands for the Keychain, under the key of the active relay.
+        /// `AppModel.setToken` writes both places together, and the journeys compare the two after a sign-in and after
+        /// a new password.
         var storedToken: String? { model.activeRelay.flatMap { secrets.get(StoredState.tokenKey(for: $0.id)) } }
 
         /// Welcome screen → the relay's sign-in screen.
+        ///
+        /// `signUp` calls it first, and so do the journeys that sign in to an account that exists. It waits for the
+        /// task of `AppModel.connect`, so the relay has been asked at `/healthz` who it is and at `/v1/auth/config`
+        /// what it offers when it returns. After that `model.signIn` holds the answer, or `model.notice` the reason why
+        /// there is none.
         func connect() async {
             await model.connect(to: Live.address).value
         }
 
         /// A new account on the relay under test, made with an invite code from the command line.
+        ///
+        /// Most journeys start with it, because each works with an account of its own. It goes the way a user goes:
+        /// `connect`, then `AppModel.signUp`, which sends the form and ends in `finishSignIn`, where the token is kept
+        /// and the session opened. When it returns, the phone shows its tabs and is ready for a photo. Both steps are
+        /// checked here, so a relay that refuses one ends the test at the right place.
         ///
         /// - Parameters:
         ///   - who: `String`, goes into the email address.
@@ -419,6 +553,11 @@
 
         /// One ask, sent the way the screen sends it, awaited to its end.
         ///
+        /// It does what the buttons of answer mode do: `shutter`, then `photoTaken`, and `sendPages` when the setting
+        /// asks for a confirmation. Before the first tap it writes down which asks there are, to recognise the new one
+        /// afterwards. Then it waits for the task of the ask and lets `finished` look at the card once more. Meanwhile
+        /// the main actor is free, and the model takes in one event after the other.
+        ///
         /// - Parameter pages: `[Data]`, one photo each.
         /// - Returns: `AskItem`, answered or failed.
         /// - Throws: when the ask never started, which fails the test.
@@ -441,6 +580,10 @@
 
         /// The item once its stream is over (the answer frees the slot before the review has arrived).
         ///
+        /// `ask` ends with it, and `aPhotoBecomesAnAnswerAndAReview` calls it for the asks it has sent without `ask`.
+        /// It looks at `model.asks` through `eventually` until the phase is `done` or `failed`. The test and the model
+        /// share the main actor: the model changes the item while this one sleeps between two looks.
+        ///
         /// - Parameter id: `UUID`, the ask.
         /// - Returns: `AskItem`, as it is after 30 s at the latest.
         /// - Throws: when the item has left the screen, which fails the test.
@@ -455,6 +598,11 @@
     }
 
     /// Polls the main actor until a condition holds.
+    ///
+    /// `Phone.finished` waits with it for the end of an ask, and the journey of answer mode watches a card and the
+    /// first warm-up through it. It runs on the main actor, like the app model, and gives it away for 5 ms after each
+    /// look. In that time the model takes in what the relay has sent, so a condition sees the steps one after the
+    /// other. When the time is up, it looks one last time.
     ///
     /// - Parameters:
     ///   - seconds: `Double`, how long it may take.
@@ -471,6 +619,11 @@
     }
 
     /// What the relay's web page would send: plain HTTP, outside the app.
+    ///
+    /// The journeys with the QR code and with the web sheet need the browser on the Mac: through this they ask
+    /// `POST /v1/me/app-code` for a one-time code. The token is that of another `Phone`, which has signed up before and
+    /// lends it. Each call has a `LiveTransport` of its own, so none of this shows up among the requests of the phone
+    /// under test.
     ///
     /// - Parameters:
     ///   - method: `String`.
@@ -495,6 +648,10 @@
 
     /// Reads one text field of a JSON object.
     ///
+    /// The journeys take the code, and the link a QR code would carry, out of the reply of `POST /v1/me/app-code` with
+    /// it. They check its nil as well: a code that is bound to a challenge must come without `link` and without
+    /// `qr_svg`.
+    ///
     /// - Parameters:
     ///   - data: `Data`, a reply's body.
     ///   - key: `String`.
@@ -512,6 +669,12 @@
         // MARK: a. First contact
 
         /// Two requests without a token, and every part of the screen for a plain http relay without Google and Apple.
+        ///
+        /// `Phone.connect` leads to `AppModel.connect`, which asks `/healthz` who answers and `/v1/auth/config` what it
+        /// offers. In the round through the Rust relay the first answer is its own, and the second one comes from the
+        /// Python relay behind it. `watchRoute` stands for SwiftUI here and proves that the step from the welcome
+        /// screen to the sign-in screen would really be drawn. The two requests are then read back from the transport,
+        /// and neither may carry a token.
         @Test func theSignInScreenShowsWhatTheRelayOffers() async throws {
             let phone = Phone()
             let model = phone.model
@@ -542,6 +705,12 @@
         }
 
         /// Loopback refuses at once where nothing listens: two tries, a sentence that names host and port, then Retry.
+        ///
+        /// `AppModel.connect` starts the attempt, and after the first failure `attemptContact` waits for a moment and
+        /// tries once more by itself, because on an iPhone the first request can fail while iOS is still asking for the
+        /// local network. `Notice.unreachable` chooses the sentence by the error of the system. The attempt then stays
+        /// in `pendingContact`, and `retryContact`, which the Retry button on the banner calls, sends exactly one more
+        /// request. At the end a text that is no address is refused by `RelayAddress.typed`.
         @Test func aWrongAddressSaysSoAndKeepsTheAttemptForRetry() async throws {
             let phone = Phone()
             let model = phone.model
@@ -561,6 +730,11 @@
         }
 
         /// Something that answers HTTP is recognised by its answer, and there is no Retry for it.
+        ///
+        /// The script names the photo store, which runs beside the relays and speaks HTTP too. It is asked for
+        /// `/healthz` like a relay, and `RelayClient.health` finds no `Health` in what comes back. `AppModel` then
+        /// drops the attempt, because another try would bring the same answer. The second half types the real address
+        /// with a path behind it and must reach the sign-in screen all the same.
         @Test func anAddressThatIsNotARelaySaysSo() async throws {
             let phone = Phone()
             let model = phone.model
@@ -577,6 +751,12 @@
 
         /// What the relay has stored, what the phone has stored, and what an invite is good for: one account,
         /// however it is typed.
+        ///
+        /// First the phone itself refuses a password that is too short, then the relay refuses a code nobody has made,
+        /// and only then does `AppModel.signUp` go through. `finishSignIn` keeps the token and opens a session with it,
+        /// as the list of requests shows. `refreshAccount` then asks `GET /v1/me`, which must tell the same account as
+        /// the sign-up did. Afterwards a second `Phone` tries the spent code, and a new code with an address that is
+        /// taken. That last refusal must not use the code up, so the same one makes an account at the end.
         @Test func anInviteFromTheCommandLineMakesTheAccount() async throws {
             let phone = Phone()
             let model = phone.model
@@ -657,6 +837,14 @@
         /// Answer mode on one phone: with and without confirmation, two pages, one lost connection, then three.
         ///
         /// At the end the relay counts five asks: a retry never became a second one.
+        ///
+        /// The whole way is real: `shutter` and `photoTaken` in the model, `RelayClient.ask` over HTTP, the relay with
+        /// its fake model, and the events back into `AskItem.apply`. While the first ask runs, the test watches its
+        /// card and sees the answer well before the review: the script makes the fake model wait in between, so a
+        /// transport that kept the lines back would be found out. Later `cutNextStreams` breaks the connection after
+        /// the answer. When that happens once, `RelayClient.ask` joins the same ask again by itself. When it happens on
+        /// every attempt, the card fails but keeps its photo. Then `AppModel.retry` sends the old key, and the answer
+        /// is the same as before. The fake model gives its answers in turn, so this shows that it was not called again.
         @Test func aPhotoBecomesAnAnswerAndAReview() async throws {
             let phone = Phone()
             let model = phone.model
@@ -800,6 +988,13 @@
         // MARK: d. History
 
         /// Two asks found again as a list, as a session, as photos and by search, and not by another account.
+        ///
+        /// The history is empty at first although a session is open, because the relay only lists sessions in which
+        /// something was asked. After two asks `reloadHistory`, `loadSession`, `photo` and `search` read them back.
+        /// When the Rust relay stands in front, it answers for the single session itself, and the list, the photos and
+        /// the search come from the Python relay. The search is repeated for a while: the Python relay prepares new
+        /// questions for it in the background, beside the answers. At the end another account asks for the same things
+        /// and gets nothing.
         @Test func historyListsDetailsPhotoAndSearch() async throws {
             let phone = Phone()
             let model = phone.model
@@ -899,6 +1094,13 @@
         /// second phone after "sign out everywhere".
         ///
         /// Five wrong passwords come at the end of the test: after them the account is locked for 15 minutes.
+        ///
+        /// The critical moment is the ask right after the change of the password. Its token has just been made by the
+        /// Python relay, while the Rust relay may still hold a copy of the user from before. `Users.recheck` reads the
+        /// user once more before the token is refused, so the ask is answered at once and without a 401. After signing
+        /// out and in again the phone has the very same token, because a token only depends on the user and its
+        /// version. `signOutEverywhere` raises that version, and the second phone finds out at its next call:
+        /// `authorized` asks `GET /v1/me`, gets a 401 there too and ends the sign-in.
         @Test func theAccountIsRenamedGetsANewPasswordAndIsSignedOutAndIn() async throws {
             let phone = Phone()
             let model = phone.model
@@ -993,6 +1195,12 @@
         }
 
         /// From the printed link to an answered ask, on a phone that has never seen the relay. The code works once.
+        ///
+        /// Before the tests the script has created this account and run `app.account reset` for it. The test builds the
+        /// link that this command prints and gives it to `AppModel.handle`, as iOS does when somebody scans the code.
+        /// Nothing leaves the phone until `confirmPendingLink` has said yes; then the form for a new password is there,
+        /// already filled in. A wrong code is refused, and the right one is accepted although it is typed in small
+        /// letters and with a space for the dash. Another phone then finds the code spent and the new password valid.
         @Test func aResetCodeFromTheCommandLineSetsANewPassword() async throws {
             let phone = Phone()
             let model = phone.model
@@ -1037,6 +1245,12 @@
         // MARK: f. The QR code of "Connect an iPhone"
 
         /// The page's side is a request of our own, the phone's side is the app: one code, one sign-in, then refusals.
+        ///
+        /// One `Phone` stands for the browser on the Mac and lends its token to `web`, which asks for the code as the
+        /// page does. The link then reaches a phone that does not know the relay: it waits in `pendingLink`, and no
+        /// request leaves before `confirmPendingLink`. The first one after that is `POST /v1/auth/exchange`, with the
+        /// code and without a token, and `finishSignIn` does the rest. Opened a second time, the same link is refused
+        /// on a new phone and on the one that is signed in, which stays signed in.
         @Test func theLinkOfAQRCodeSignsInOnceAndOnlyAfterTheUsersYes() async throws {
             let mac = Phone()  // stands for the browser on the Mac: it only lends its token
             try await mac.signUp("qr")
@@ -1108,6 +1322,13 @@
 
         /// Four ways back from the sheet: a foreign `state`, closed by the user, a code for another challenge, and
         /// the right one, which works once.
+        ///
+        /// On an iPhone the system would show the relay's page in a sheet; here the inner function `page` plays the
+        /// sheet and the page in one. `AppModel.signInOnPage` opens it, waits for the address it comes back with, and
+        /// lets `PageSignIn.reply` check the `state` first. A foreign `state` therefore costs no request, while the
+        /// code for another challenge is refused by the relay, because the verifier of this attempt does not fit it.
+        /// After the real sign-in the same code is offered once more with a good `state`, and the relay knows that it
+        /// was used.
         @Test func theWebSheetHandsBackACodeThatSignsIn() async throws {
             let mac = Phone()  // the browser: signed in on the relay's page (with a passkey, there)
             try await mac.signUp("sheet")
@@ -1116,6 +1337,11 @@
 
             /// The page's part: read the challenge and the state the app opened it with, ask the relay for a code
             /// bound to that challenge, come back to the app.
+            ///
+            /// `AppModel.signInOnPage` calls it through its closure, while the sign-in screen is busy. It asks the
+            /// relay for the code through `web`, with the token of the account that is signed in on the page. The two
+            /// optional parameters let the test play a page that answers for somebody else. Its result goes to
+            /// `PageSignIn.reply`, and from there the code goes to `RelayClient.exchange`.
             ///
             /// - Parameters:
             ///   - url: `URL`, where the app opened the sheet.
@@ -1147,20 +1373,20 @@
             let used = Locked<URL?>(nil)
 
             // The page comes back with another state: nothing is exchanged.
-            await model.signInWithPasskey { url, scheme in
+            await model.signInOnPage { url, scheme in
                 try await page(url, scheme, state: "someone-elses-state-000000")
             }.value
             #expect(model.signIn?.error == .pageFailed && model.route == .signIn && model.signIn?.isBusy == false)
             #expect(phone.transport.sent("POST", "/v1/auth/exchange").isEmpty)
 
             // The user closes the sheet: no error, no notice.
-            await model.signInWithPasskey { _, _ in throw CancellationError() }.value
+            await model.signInOnPage { _, _ in throw CancellationError() }.value
             #expect(
                 model.signIn?.error == nil && model.notice == nil && model.signIn?.isBusy == false
                     && model.route == .signIn)
 
             // A code made for another challenge (another app's sheet): the verifier does not fit.
-            await model.signInWithPasskey { url, scheme in
+            await model.signInOnPage { url, scheme in
                 try await page(url, scheme, challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
             }.value
             #expect(model.signIn?.error == .pageCodeInvalid && model.route == .signIn)
@@ -1168,7 +1394,7 @@
 
             // The real thing.
             let fired = watchRoute(model)
-            await model.signInWithPasskey { url, scheme in
+            await model.signInOnPage { url, scheme in
                 let callback = try await page(url, scheme)
                 used.value = callback
                 return callback
@@ -1187,7 +1413,7 @@
             // The same code again, in a new attempt (its own state, so the app does send it): used.
             let other = Phone()
             await other.connect()
-            await other.model.signInWithPasskey { url, _ in
+            await other.model.signInOnPage { url, _ in
                 let state = try #require(queryFields(of: "?" + (url.fragment ?? ""))?["app_state"])
                 let code = try #require(queryFields(of: used.value?.absoluteString ?? "")?["code"])
                 return try #require(URL(string: "askrelay://auth?code=\(code)&state=\(state)"))
@@ -1205,6 +1431,13 @@
 
         /// As sent and as stored: the subject with the session, language and instruction in the note. The script
         /// checks the notes in the database too.
+        ///
+        /// `setSubject` forgets the open session, so the next ask opens a new one that carries the subject.
+        /// `AskNote.compose` writes the note from the language and the instruction, and the test compares it word for
+        /// word with what has left the phone. An instruction that begins with `fake:` is the dangerous one: at the
+        /// start of a note it would steer the fake model, so the sentence of the task must stand before it. If it got
+        /// through, the answer would take half a minute. A second model on the same settings stands for the next launch
+        /// of the app and still knows the subject.
         @Test func theSubjectTheLanguageAndTheInstructionReachTheRelay() async throws {
             let phone = Phone()
             let model = phone.model
@@ -1269,6 +1502,13 @@
 
         /// Afterwards the token, the password, the sessions and the photos are refused or gone, and a second phone
         /// learns it at its next call.
+        ///
+        /// One ask with its photo comes first, so that there is something to delete, and a second phone signs in to the
+        /// same account. `AppModel.deleteAccount` is refused without the password and with a wrong one. The right one
+        /// succeeds, and `remove` takes the relay off the phone. The old token is then tried with a `RelayClient` of
+        /// its own: the Python relay refuses it at once, and the Rust relay, which may remember the user for a little
+        /// longer, finds no session behind it. When the tests are over, the script looks into the database and wants no
+        /// user with this address.
         @Test func deletingTheAccountForgetsItOnTheRelayAndTheRelayOnThePhone() async throws {
             let phone = Phone()
             let model = phone.model

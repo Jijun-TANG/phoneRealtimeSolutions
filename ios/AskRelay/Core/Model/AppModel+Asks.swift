@@ -11,6 +11,13 @@ extension AppModel {
 
     /// Forgets the session and what belonged to it: its asks, those in line too, photos not sent yet, the history. The
     /// relay is not told.
+    ///
+    /// Whoever leaves a session passes through here: `newSession`, `select` and `finishSignIn` before `prepare` opens
+    /// the next one, `remove` and `endSignIn` when the relay in use is taken off the phone or its sign-in is over. All
+    /// of it happens in one go on the main actor, where only one thing runs at a time, so no screen ever draws half of
+    /// the old state. A question that is still on its way is not stopped: its `run` goes on reading the reply, but
+    /// `apply` no longer finds its card and drops the events. The tasks that load the history and search in it are
+    /// cancelled, so that an old list cannot land in the new state.
     func resetSession() {
         sessionID = nil
         asks = []
@@ -27,6 +34,10 @@ extension AppModel {
 
     /// Ends the session on the relay and opens a fresh one.
     ///
+    /// The button for a new session in `SettingsView` leads here. Two tasks begin: one tells the relay that the old
+    /// session is over, and nobody waits for that; the other runs `prepare` for the new one. In between, `resetSession`
+    /// empties the screens. The id of the old session is read before that, because afterwards it is gone.
+    ///
     /// - Returns: `Task<Void, Never>`, ends when the new session is open.
     @discardableResult
     func newSession() -> Task<Void, Never> {
@@ -40,6 +51,12 @@ extension AppModel {
     ///
     /// The session exists before the first tap, so the first ask doesn't pay for it. One that could not be opened is no
     /// error here: the first ask tries again. Only a refused token goes on the banner.
+    ///
+    /// `AnswerView.activate` calls it after it has started the camera, and `newSession`, `select` and `finishSignIn`
+    /// call it whenever a new session is needed. Its steps follow one another: `refreshStatus` asks whether the relay
+    /// is there, `ensureSession` opens the session, and last comes `warmTask`. That one is a task of its own, which
+    /// calls `RelayClient.warm` at once and then every 25 seconds until `pause` cancels it. When the answer screen is
+    /// left while all this still runs, `AnswerView.activate` notices it at the end and calls `pause` itself.
     func prepare() async {
         guard client != nil else { return }
         await refreshStatus()
@@ -56,11 +73,20 @@ extension AppModel {
     }
 
     /// Stops the warm-up calls: answer mode is off screen, or the relay is no longer in use.
+    ///
+    /// `AnswerView.deactivate` calls this when the answer screen goes away. `finishSignIn`, `remove` and `endSignIn`
+    /// call it when the relay in use changes. Earlier, `prepare` started the task that calls `warm` every 25 seconds.
+    /// That task sees the cancel at its next step and ends by itself; an ask that is under way is not touched.
     func pause() {
         warmTask?.cancel()
     }
 
     /// Checks the active relay and its round trip, into `status`.
+    ///
+    /// This is the first step of `prepare`, which opens no session when the relay does not answer. `run` comes here
+    /// after a question that went well, if the relay was not shown as online at that moment. `RelayClient.health` makes
+    /// the request and measures the time. The dot and the milliseconds over the camera picture follow `status` by
+    /// themselves.
     private func refreshStatus() async {
         guard let client else { return }
         status = (try? await client.health()).map { .online($0.ms) } ?? .offline
@@ -69,6 +95,13 @@ extension AppModel {
     /// Gives the open session, or opens one.
     ///
     /// A new session also says what its relay offers: a time limit it does not have is replaced by its default.
+    ///
+    /// Usually `prepare` comes here first, so `run` finds the id ready and loses no time before the ask. `resendPhotos`
+    /// needs the id as well. `RelayClient.createSession` makes the request, and the main actor is free while the relay
+    /// answers. The user may choose another relay in that gap, and so the address is compared before anything is kept.
+    /// When a question is sent while `prepare` is still waiting in here, both open a session: each is good, and the one
+    /// that comes back last is used from then on. The provider, the models and the time limits feed the settings
+    /// screens.
     ///
     /// - Parameter client: `RelayClient`, the active relay.
     /// - Returns: `UUID`, the session's id.
@@ -99,6 +132,11 @@ extension AppModel {
     /// An unchanged subject does nothing; a new one forgets the session, so the next `prepare()` or ask opens a session
     /// that carries it.
     ///
+    /// The text comes from `LLMSettingsView.commit`, on Return and again when the screen closes, so the same one often
+    /// arrives twice. `AppSettings.setSubject` cleans it and says whether it is new. The changed `settings` are stored
+    /// on the phone at once, but no request leaves here. The cards on the answer screen stay, because only the id of
+    /// the session is dropped.
+    ///
     /// - Parameter text: `String`, as typed.
     func setSubject(_ text: String) {
         if settings.setSubject(text) { sessionID = nil }
@@ -106,23 +144,47 @@ extension AppModel {
 
     /// Commits the instruction draft: it is part of the note of the next ask.
     ///
+    /// `LLMSettingsView.commit` calls it right after `setSubject`. Unlike the subject it costs no new session: `ask`
+    /// reads it through `settings.note` for each new question. A question that is already on the list keeps the note it
+    /// was made with.
+    ///
     /// - Parameter text: `String`, as typed.
     func setInstruction(_ text: String) {
         _ = settings.setInstruction(text)
     }
 
     /// Whether the relay runs its built-in demo model, which answers the same four answers whatever is asked.
+    ///
+    /// `llmNote` reads this to warn on the LLM settings screen. The value is known once `ensureSession` has opened a
+    /// session, because the relay names its model there.
     var isDemoModel: Bool {
         provider == "fake"
     }
 
-    /// Whether the subject reaches the model. An iPad or iPhone in Relay mode ignores it: its field is disabled.
+    /// Whether the subject reaches the model. `RelayCore` ignores it, on an iPad or iPhone in Relay mode and in direct
+    /// mode: the field is disabled.
+    ///
+    /// `LLMSettingsView` reads this to make its subject field grey, and `llmNote` reads it for its warning once direct
+    /// mode and the demo model are ruled out. A saved relay's kind was stored when the phone was paired with it or
+    /// signed in. In direct mode `activeRelay` is `RelayProfile.direct`, whose kind is "direct".
     var usesSubject: Bool {
-        !["ipad", "iphone"].contains(activeRelay?.kind)
+        !["ipad", "iphone", "direct"].contains(activeRelay?.kind)
     }
 
     /// The banner on top of LLM settings, when nothing on that screen can change the answers.
+    ///
+    /// `LLMSettingsView` shows it as a warning in its first row. `isDirect` is asked first: in direct mode the warning
+    /// sends the user to the provider in Settings when the demo model answers, and otherwise says that the subject is
+    /// not used. Then comes `isDemoModel`, because the demo model makes the whole screen pointless, and last
+    /// `usesSubject`. As long as no session has been opened the provider is not known, and nothing is said about the
+    /// demo model.
     var llmNote: String? {
+        if isDirect {
+            return isDemoModel
+                ? "The demo model gives the same answer whatever the photo shows. For real answers choose a provider in "
+                    + "Settings, under Direct mode."
+                : "Direct mode does not use the subject."
+        }
         if isDemoModel {
             return
                 "This relay runs the built-in demo model. It gives four canned answers in turn (B, Au, C, Molière) whatever the "
@@ -134,16 +196,27 @@ extension AppModel {
 
     // MARK: Taking the photo
 
-    /// "Send to Mac" / "Send to iPad": the label follows the active relay.
+    /// "Send to Mac" / "Send to iPad": the label follows the active relay. In direct mode there is none to name.
+    ///
+    /// `AnswerControls` gives it to the check mark, the button that calls `sendPages`. The button shows only its
+    /// symbol, so these words are what VoiceOver reads aloud.
     var sendLabel: String {
         switch activeRelay?.kind {
         case "ipad": "Send to iPad"
         case "iphone": "Send to iPhone"
+        case "direct": "Send"
         default: "Send to Mac"
         }
     }
 
     /// The shutter tap, or a photo picked from the library: may a photo be taken now?
+    ///
+    /// The way from a tap to an answer begins here. `PhotoTaker.shoot` asks it when the photo button is tapped,
+    /// `PhotoTaker.use` when a picture was chosen from the library. After a yes `PhotoTaker` makes the JPEG, for the
+    /// camera in a task in the background, and comes back with `photoTaken` or `photoFailed`. `CaptureFlow.shutter`
+    /// makes the decision and notes the moment of the tap, from which the time limit counts when the photo is sent at
+    /// once. Taps are handled one after the other on the main actor, so a second one finds the first photo on its way
+    /// and gets a no.
     ///
     /// - Returns: `Bool`, true: take (or load) the photo now, then call `photoTaken(_:)` or `photoFailed(_:)`. False:
     ///   not now (a photo is already on its way, or under review).
@@ -156,6 +229,11 @@ extension AppModel {
     /// Takes the photo in. With "Confirm before sending" on it is shown for review; with it off it is sent at once, and
     /// its deadline clock started at the shutter tap.
     ///
+    /// When the JPEG is ready, `PhotoTaker` hands it over here, always after `shutter` has said yes.
+    /// `CaptureFlow.photo` takes the picture in and returns what has to follow, and `perform` carries that out. With
+    /// the confirmation on, the way stops here until the check mark calls `sendPages`; with it off, `ask` starts in the
+    /// same step. The app does not wait for the returned task, but the tests do.
+    ///
     /// - Parameter jpeg: `Data`, already scaled.
     /// - Returns: `Task<Void, Never>`, that of `ask(jpegs:tapped:)`, or one that ends at once when nothing was sent.
     @discardableResult
@@ -165,12 +243,20 @@ extension AppModel {
 
     /// Goes back to where the user was before the tap, with the reason on the banner.
     ///
+    /// Without a JPEG `PhotoTaker` comes here instead of going to `photoTaken`: the camera had no picture yet, or a
+    /// photo could not be read. `CaptureFlow.captureFailed` goes back one step and returns the reason, which `perform`
+    /// puts into `notice`. `NoticeBanner` shows it, and the next tap that `shutter` allows clears it.
+    ///
     /// - Parameter problem: `CaptureFlow.Problem`, why no photo came.
     func photoFailed(_ problem: CaptureFlow.Problem = .noFrame) {
         perform(capture.captureFailed(problem))
     }
 
     /// Sends the pages under review as one ask. The deadline clock starts now.
+    ///
+    /// The check mark in `AnswerControls` calls it while a photo is under review. `CaptureFlow.send` hands out the
+    /// pages and goes back to the live camera, then `perform` gives them to `ask`. All this is done before the relay
+    /// has heard of the question, so the user can aim at the next one at once.
     ///
     /// - Returns: `Task<Void, Never>`, that of `ask(jpegs:tapped:)`, or one that ends at once when nothing was sent.
     @discardableResult
@@ -179,26 +265,45 @@ extension AppModel {
     }
 
     /// Drops the photo on screen and shows the camera again.
+    ///
+    /// The Retake button of `AnswerControls` calls it while a photo is under review. `CaptureFlow.retake` does the
+    /// work, and `CameraArea` shows the live picture again because it follows `capture`. Nothing was sent yet, so the
+    /// relay never hears of the dropped photo.
     func retakePage() {
         capture.retake()
     }
 
     /// Shows the camera again for one more page, or says that the ask is full.
+    ///
+    /// The Add page button of `AnswerControls` calls it. That button is grey once a question is full, so the refusal
+    /// that `perform` would put on the banner is only a safeguard. Afterwards the shutter works as before, and
+    /// `CaptureFlow.photo` puts the new picture behind the earlier ones.
     func addPage() {
         perform(capture.addPage())
     }
 
     /// Goes back to the pages already taken, without another photo.
+    ///
+    /// `AnswerControls` shows its button for this while the camera aims and some pages are kept: after `addPage`, or
+    /// after `retakePage` when earlier ones are left. Back in the review, `sendPages` can send them as they are.
     func reviewPages() {
         capture.review()
     }
 
     /// Throws every page away.
+    ///
+    /// The button Discard all in `AnswerControls` calls it. It can be tapped while a photo is still being made:
+    /// `photoTaken` then comes too late, and `CaptureFlow.photo` drops the picture. `resetSession` empties the pages in
+    /// the same way when the session is left.
     func discardPages() {
         capture.discard()
     }
 
     /// Does what a step of the capture asks for.
+    ///
+    /// `photoTaken`, `photoFailed`, `sendPages` and `addPage` come here with what `CaptureFlow` has returned. The flow
+    /// only decides, and this is where a decision becomes an ask or a sentence on the banner. `shutter` does not pass
+    /// through here, because its answer goes straight back to `PhotoTaker`.
     ///
     /// - Parameter effect: `CaptureFlow.Effect`, what the step returned.
     /// - Returns: `Task<Void, Never>`, the ask's when pages were sent, else nothing to wait for.
@@ -220,6 +325,12 @@ extension AppModel {
     /// Puts a new ask on top of the list and sends it, or puts it in line while another one waits for its answer.
     ///
     /// The list keeps 50. The oldest goes first, but never a question that still waits.
+    ///
+    /// As soon as the pages are to be sent, `perform` comes here. The time limit and the note are copied into the new
+    /// `AskItem`, so a later change of the settings does not touch this question. `AnswerView` shows its card at once,
+    /// and the clock of the card begins at the tap. The id made here goes to the relay as the Idempotency-Key, the mark
+    /// by which the relay recognises a request that comes twice. Last of all `send` decides whether the question leaves
+    /// now or waits.
     ///
     /// - Parameters:
     ///   - jpegs: `[Data]`, its pages.
@@ -247,6 +358,11 @@ extension AppModel {
     /// The key is the same too. The relay runs an ask that failed once more, and replays one that it answered without
     /// this phone hearing of it: the words are not needed then.
     ///
+    /// Try again on a failed card opens `TryAgainSheet`, and its Send button calls this with what was typed. The fresh
+    /// `AskItem` takes the place of the old one, so the card does not move in the list. `send` then treats it like any
+    /// other question, and it may have to wait in line. A second tap changes nothing, because the ask is no longer
+    /// failed by then.
+    ///
     /// - Parameters:
     ///   - id: `UUID`, the ask.
     ///   - words: `String`, as typed, for the model: they go behind the note, cut like the custom instruction, in place
@@ -268,6 +384,11 @@ extension AppModel {
 
     /// Sends an ask now, or puts it in line while another one waits for its answer.
     ///
+    /// `ask` and `retry` call it for the user, and `free` for the next question in line. `asking` names the question
+    /// that waits for its answer, and it is set before the task with `run` has even begun: two questions can never both
+    /// find the way free. A question that must wait goes to the end of `queue`. Its card shows the place from
+    /// `placeInLine` until `free` takes it out again.
+    ///
     /// - Parameters:
     ///   - id: `UUID`, the ask, in `asks`.
     ///   - tapped: `ContinuousClock.Instant`, when its deadline clock started. It starts again when the ask leaves the
@@ -285,6 +406,10 @@ extension AppModel {
 
     /// Makes room once an ask has its answer, or is over: the next in line goes out, and its deadline clock starts.
     ///
+    /// Three ways lead here: `apply` when the answer has arrived, `fail` when the ask went wrong, and `run` when it was
+    /// cancelled. If somebody waits in line, it ends by calling `send`, which starts a new task for that question.
+    /// Everything runs on the main actor, so a new tap cannot slip in between making room and filling it.
+    ///
     /// - Parameter id: `UUID`, the ask. When another one waits for its answer by now, nothing happens: the end of a
     ///   review says nothing about a question asked since.
     private func free(_ id: UUID) {
@@ -298,6 +423,10 @@ extension AppModel {
 
     /// Says where a question stands in line, for its card.
     ///
+    /// `AskCard` asks for it as long as a question has no answer: with a place it writes that, without one it draws the
+    /// countdown. `AnswerView` lets VoiceOver say it when a question joins the line. Nobody has to tell the cards when
+    /// the line moves, because `queue` is observed and SwiftUI draws them again after `free`.
+    ///
     /// - Parameter id: `UUID`, the ask.
     /// - Returns: `String?`, nil for one that is not in line.
     func placeInLine(_ id: UUID) -> String? {
@@ -310,6 +439,15 @@ extension AppModel {
     /// Two refusals are worth the same ask and the same key once more: a 404 (the relay no longer knows the session)
     /// and a 401 with a token that turns out to be good.
     ///
+    /// `send` starts it in a task of its own on the main actor, which it gives back at every wait, so the screens stay
+    /// alive. `ensureSession` comes first and usually has the id ready since `prepare`; then `RelayClient.ask` sends
+    /// the photos, and each event that comes back goes to `apply`. In direct mode the relay is `RelayProfile.direct`:
+    /// `DirectTransport` gives the request to a `RelayCore` inside the app, which calls the provider itself. `apply`
+    /// makes room at the answer already, so this one can still be reading its review while a second `run` is under way.
+    /// A failure ends in `fail`, but a 401 goes to `confirmToken` first, the same check that `authorized` makes for the
+    /// other calls. No screen keeps the task, so leaving the tab does not stop a question. Should the task be cancelled
+    /// all the same, the card stays as it is and `free` lets the next one go.
+    ///
     /// - Parameters:
     ///   - id: `UUID`, the ask, in `asks`.
     ///   - tapped: `ContinuousClock.Instant`, when its deadline clock started.
@@ -318,7 +456,7 @@ extension AppModel {
     private func run(
         _ id: UUID, tapped: ContinuousClock.Instant, mayReopenSession: Bool = true, mayCheckToken: Bool = true
     ) async {
-        guard let item = asks.first(where: { $0.id == id }), let relay = activeRelay, let token = tokens[relay.id]
+        guard let item = asks.first(where: { $0.id == id }), let relay = activeRelay, let token = token(of: relay)
         else { return free(id) }
         let client = RelayClient(baseURL: relay.baseURL, token: token, transport: environment.transport)
         do {
@@ -367,6 +505,11 @@ extension AppModel {
 
     /// Marks an ask as failed and makes room for the next. Nothing happens when it is no longer on the list.
     ///
+    /// `run` ends here when the relay has refused the ask, or when the last attempt to reach it is used up. An ask that
+    /// the relay itself reports as failed takes another way: it arrives in `apply` as a `done` event. The card shows
+    /// the message with Try again under it, because the photos are still kept. `free` is the last step, so one failure
+    /// never holds up the line.
+    ///
     /// - Parameters:
     ///   - id: `UUID`, the ask.
     ///   - message: `String`, what its card says.
@@ -378,6 +521,11 @@ extension AppModel {
 
     /// Applies an event to its ask, makes room for the next once the answer is out or the ask is over, and speaks the
     /// answer when the setting is on.
+    ///
+    /// The events come from `run`, one by one, in the order in which the relay sent them. `AskItem.apply` changes the
+    /// card and returns what else has to happen, and this carries it out. `free` comes before the speech, so nothing
+    /// holds the next question back. `environment.speak` ends in `Speaker.say` on a phone, and in a plain list in the
+    /// tests. An event of a session that was left finds no card, because `resetSession` has emptied the list.
     ///
     /// - Parameters:
     ///   - event: `AskEvent`
@@ -397,6 +545,13 @@ extension AppModel {
     ///
     /// The answer is on the card, so nothing of the replay is shown or spoken, and nothing waits for it: it goes out
     /// beside the question asked now. When it fails, the card asks again what to do.
+    ///
+    /// On `AskCard` the Try again button under an answer whose photos are missing calls it, and `isResending` hides
+    /// that button until the relay has spoken. It does not pass through `send`, so it never touches `asking` or
+    /// `queue`. On the Mac `create_ask` finds the key, and `replay` stores what is missing before it sends `done`, the
+    /// only event that is read here. The request goes through `authorized`, which asks `confirmToken` about a refused
+    /// token and sends the request once more when the token is good. `run` makes the same check by itself, in its own
+    /// `catch`.
     ///
     /// - Parameter id: `UUID`, the ask.
     /// - Returns: `Task<Void, Never>`, ends when the relay has said whether it has them; at once when none are missing.
@@ -426,6 +581,10 @@ extension AppModel {
 
     /// Gives up on the photos the relay could not store. The answer stays on the card.
     ///
+    /// The Quit button of `AskCard` calls it, next to the one for `resendPhotos`. The photos are only let go on this
+    /// phone: the relay is not told, and its history keeps the question without the missing pictures. From then on
+    /// `photosMissing` is false, and the card stops asking.
+    ///
     /// - Parameter id: `UUID`, the ask.
     func dropPhotos(_ id: UUID) {
         guard let index = asks.firstIndex(where: { $0.id == id }), asks[index].photosMissing else { return }
@@ -433,6 +592,9 @@ extension AppModel {
     }
 
     /// Measures the time since an instant, on a clock that nobody can set.
+    ///
+    /// `ask` measures with it how long the photos took from the tap until they were ready, and the relay stores that
+    /// number. `apply` measures at every event, and the value at the answer becomes the time on the card.
     ///
     /// - Parameter instant: `ContinuousClock.Instant`
     /// - Returns: `Int`, whole milliseconds.

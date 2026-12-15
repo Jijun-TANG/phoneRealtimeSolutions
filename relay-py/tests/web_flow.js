@@ -9,78 +9,36 @@
 // Every step asserts what is on the screen. Prints one JSON line: { ok: true, steps, secrets }, or
 // { ok: false, failed_at, error, steps }.
 "use strict";
-const { chromium } = require("playwright");
 const { execFileSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+const { cfg, BASE, VERIFIER, CHALLENGE, secrets, check, step, post, me, open, shot, visible, hidden, says, stored, returned,
+        run } = require("./web_page.js");
 
-const cfg = JSON.parse(process.env.ASKRELAY_WEB_FLOW);
-const BASE = cfg.base;                       // http://localhost:<port>
 const PUBLIC = "http://my-mac.local:8000";   // the relay's PUBLIC_URL in this test
-// RFC 7636, appendix B: the PKCE pair the app's tests use too.
-const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const NAME = "Web Tester", EMAIL = `web-${Date.now()}@example.org`, PASSWORD = "first-pass-" + Date.now(), NEW_PASSWORD = "second-pass-" + Date.now();
-const steps = [], secrets = [PASSWORD, NEW_PASSWORD, cfg.invite, cfg.pairToken, cfg.pairToken.split(".")[1]];
+secrets.push(PASSWORD, NEW_PASSWORD, cfg.invite, cfg.pairToken, cfg.pairToken.split(".")[1]);
 
-/** Ends the run unless this holds. @param {boolean} condition @param {string} what What should have been true. */
-function check(condition, what) { if (!condition) throw new Error("not true: " + what); }
-/** Names what comes next: when the run fails, the last name says where. @param {string} name */
-function step(name) { steps.push(name); }
 /**
- * Calls the relay directly, as the app would, past the page.
- * @param {string} route
- * @param {object=} body Sent as JSON.
- * @param {string=} token
- * @return {Promise<{status: number, body: ?object}>} body is null when the reply is not JSON.
+ * Every step, in one browser. Throws at the first thing that is not so.
+ *
+ * `test_web.py` runs this file in Node twice, once with the Python relay alone and once with the Rust relay in front of
+ * it. Before that it has made an invite code with the command line and a paired user with one answered question, and
+ * hands all of it over in `ASKRELAY_WEB_FLOW`. The steps build on each other: the account made at the start is signed
+ * in and out, given a passkey and a new password until the end. Now and then the flow plays somebody else beside the
+ * page: the iPhone with `post`, the owner of the Mac with a command. In the practice part `page.route`, Playwright's
+ * way of standing between the page and the relay, makes the relay fail on demand.
  */
-async function post(route, body, token) {
-  const response = await fetch(BASE + route, { method: "POST", body: body ? JSON.stringify(body) : undefined, headers: {
-    ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) } });
-  return { status: response.status, body: await response.json().catch(() => null) };
-}
-/** Does this token still work? @param {string} token @return {Promise<number>} 200, or 401 when it is refused. */
-async function me(token) { return (await fetch(BASE + "/v1/me", { headers: { Authorization: "Bearer " + token } })).status; }
-
-/** Every step, in one browser. Throws at the first thing that is not so. */
 async function main() {
-  const browser = await chromium.launch();
-  const failures = [];
   /**
-   * Opens a page in a context of its own: empty storage, nobody signed in. Its script errors are collected.
-   * @param {object=} options For newContext: size, dark mode.
-   * @return {Promise<Page>}
-   */
-  const open = async (options = {}) => {
-    const context = await browser.newContext({ viewport: { width: 1100, height: 900 }, locale: "en-US", ...options });
-    const page = await context.newPage();
-    page.on("pageerror", error => failures.push(String(error)));
-    page.on("dialog", dialog => dialog.accept());   // the two confirm() questions: remove a passkey, sign out everywhere
-    return page;
-  };
-  /** Saves the whole page as an image, when test_web.py gives a folder. @param {Page} page @param {string} name */
-  const shot = async (page, name) => {
-    if (!cfg.shots) return;
-    fs.mkdirSync(cfg.shots, { recursive: true });
-    await page.screenshot({ path: path.join(cfg.shots, name + ".png"), fullPage: true });
-  };
-  /** Waits up to 10 s for an element to show. @param {Page} page @param {string} selector */
-  const visible = (page, selector) => page.locator(selector).waitFor({ state: "visible", timeout: 10000 });
-  /** Waits up to 10 s for an element to be gone. @param {Page} page @param {string} selector */
-  const hidden = (page, selector) => page.locator(selector).waitFor({ state: "hidden", timeout: 10000 });
-  /**
-   * Waits up to 10 s for a text inside an element. The error quotes what is there instead.
+   * Fills in the sign-in form and sends it.
+   *
+   * Several steps use it: with a wrong password, with the right one whenever this browser has to be signed in again,
+   * and in French. It ends with the click, because what has to follow differs: the practice tab, or an error under the
+   * form. On the page the click goes through `working` to the relay's own login route, and on to `signedIn` when the
+   * password is right.
+   *
    * @param {Page} page
-   * @param {string} selector
-   * @param {string} text
+   * @param {string=} password
    */
-  const says = async (page, selector, text) => {
-    try {
-      await page.waitForFunction(([sel, wanted]) => (document.querySelector(sel)?.textContent || "").includes(wanted), [selector, text], { timeout: 10000 });
-    } catch { throw new Error(`${selector} never said "${text}": it says "${await page.locator(selector).textContent()}"`); }
-  };
-  /** The token this browser keeps. @param {Page} page @return {Promise<?string>} null when signed out. */
-  const stored = page => page.evaluate(() => localStorage.getItem("askrelay.token"));
-  /** Fills in the sign-in form and sends it. @param {Page} page @param {string=} password */
   const signIn = async (page, password = PASSWORD) => {
     await page.fill("#si-email", EMAIL); await page.fill("#si-password", password);
     await page.click("#si-submit");
@@ -126,8 +84,8 @@ async function main() {
   await visible(page, "#form-create"); await says(page, "#card-title", "Create account");
   check(await page.inputValue("#ca-invite") === cfg.invite, "the invite code is filled in");
   check(page.url() === BASE + "/", "the fragment is gone: " + page.url());
-  const help = await page.textContent("#form-create");
-  check(help.includes("uv run python -m app.account invite") && help.includes("No email is ever sent."), "where the code comes from, and no email");
+  check((await page.textContent("#invite-part")).includes("uv run python -m app.account invite") &&
+        (await page.textContent("#form-create")).includes("No email is ever sent."), "where the code comes from, and no email");
   check(await page.getAttribute("#ca-invite", "autocomplete") === "off" && await page.getAttribute("#ca-password", "autocomplete") === "new-password", "autocomplete on the create form");
   await shot(page, "create-light");
 
@@ -239,24 +197,17 @@ async function main() {
   await page.unroute("**/v1/me/app-code");
 
   // ------------------------------------------------------------------ opened by the app
-  /** The address the app opens to sign in. @param {string} state Comes back with the code. @return {string} */
-  const appLink = state => `${BASE}/#app_challenge=${CHALLENGE}&app_state=${state}`;
   /**
-   * Checks that the page shows the way back to the app, and only that.
-   * @param {string} state The one the app sent.
-   * @return {Promise<string>} The one-time code in the link.
+   * The address the app opens to sign in.
+   *
+   * It is made like the address of `PageSignIn` in the app, so the page believes that the app has opened it.
+   * `CHALLENGE` belongs to `VERIFIER`, with which `post` later trades the code as the app would. On the page `boot`
+   * takes both values out of the address and hands over to `openForApp`.
+   *
+   * @param {string} state Comes back with the code.
+   * @return {string}
    */
-  const returned = async (state) => {
-    await visible(page, "#return-link");
-    const href = await page.getAttribute("#return-link", "href");
-    check(new RegExp(`^askrelay://auth\\?code=[A-Za-z0-9_-]{43}&state=${state}$`).test(href), "the way back to the app: " + href);
-    await says(page, "#return-link", "Return to AskRelay");
-    check(!await page.isVisible("#card-forms") && !await page.isVisible("#tabs"), "only the way back is on the page");
-    const code = new URLSearchParams(href.split("?")[1]).get("code");
-    secrets.push(code);
-    return code;
-  };
-
+  const appLink = state => `${BASE}/#app_challenge=${CHALLENGE}&app_state=${state}`;
   step("the app's sign-in page, already signed in here: Continue, then the askrelay://auth link");
   await page.goto(appLink("state-one"));
   await visible(page, "#continue-as"); await says(page, "#card-title", "Sign in to continue in AskRelay");
@@ -264,7 +215,7 @@ async function main() {
   check(page.url() === BASE + "/" && !await page.isVisible("#tabs") && !await page.isVisible("#si-email"), "only the question is on the page");
   await shot(page, "app-continue-light");
   await page.click("#continue-go");
-  const sheetCode = await returned("state-one");
+  const sheetCode = await returned(page, "state-one");
   await shot(page, "app-return-light");
   const noVerifier = await post("/v1/auth/exchange", { code: sheetCode });
   check(noVerifier.status === 403 && noVerifier.body.code === "code_invalid", "without the verifier the code opens nothing");
@@ -277,13 +228,14 @@ async function main() {
   await visible(page, "#form-signin"); await says(page, "#card-title", "Sign in to continue in AskRelay");
   check(!await page.isVisible("#token-details") && !await page.isVisible("#continue-as"), "no token field for the app, nobody to continue as");
   await page.click("#passkey-signin");
-  const passkeyCode = await returned("state-two");
+  const passkeyCode = await returned(page, "state-two");
   const wrong = await post("/v1/auth/exchange", { code: passkeyCode, verifier: VERIFIER + "x" });
   check(wrong.status === 403 && wrong.body.code === "code_invalid", "a wrong verifier is refused");
   await page.goto(appLink("state-three"));
   await visible(page, "#continue-as"); await page.click("#continue-go");
-  const right = await post("/v1/auth/exchange", { code: await returned("state-three"), verifier: VERIFIER });
+  const right = await post("/v1/auth/exchange", { code: await returned(page, "state-three"), verifier: VERIFIER });
   check(right.status === 200 && right.body.account.email === EMAIL && right.body.account.methods.join() === "password,passkey", "the right verifier signs the app in");
+  check(await stored(page) === null, "a sign-in made for the app keeps no token in this browser");
 
   step("an app link that is not whole says so");
   await page.goto(`${BASE}/#app_challenge=short&app_state=x`);
@@ -291,7 +243,8 @@ async function main() {
 
   // ------------------------------------------------------------------ remove the passkey
   step("remove the passkey: it no longer signs in");
-  await page.goto(BASE + "/"); await visible(page, "#practice");
+  await page.goto(BASE + "/"); await visible(page, "#si-email");   // the sign-in for the app did not stay here
+  await signIn(page); await visible(page, "#practice");
   await page.click("#tab-account");
   await page.click("#passkey-list button");
   await says(page, "#passkey-list", "No passkey yet.");
@@ -344,7 +297,14 @@ async function main() {
   check(!await paired.isVisible("#feedback") && !await paired.locator(".correct, .wrong").count(), "no answer and no mark before the person answers");
   await paired.click("#q-choices button");
   await visible(paired, "#feedback");
-  /** The seconds on the clock and the state of the deadline bar. @return {Promise<string>} "3.2 s,bar in-time" */
+  /**
+   * The seconds on the clock and the state of the deadline bar.
+   *
+   * The step reads it right after an answer and again a moment later: the same text both times proves that `submit` has
+   * stopped the clock. What it reads was written by `drawClock` on the page, whose class gives the bar its colour.
+   *
+   * @return {Promise<string>} "3.2 s,bar in-time"
+   */
   const clock = () => paired.evaluate(() => [document.querySelector("#q-clock").textContent, document.querySelector("#bar").className].join());
   const used = await clock();
   check(/^\d\.\d s,bar in-time$/.test(used), "the clock says the time the answer used: " + used);
@@ -365,19 +325,63 @@ async function main() {
   // ------------------------------------------------------------------ practice while the relay fails
   let faults = [];     // what happens to the next answers, one entry per request. Then the relay gets them.
   const sent = [];     // every answer the page sent, as JSON text
-  /** The relay is not there. @param {Route} route @return {Promise} */
+  /**
+   * The relay is not there.
+   *
+   * It is one of the faults that the route set by `unsteady` applies to an answer, once a step has put it into
+   * `faults`. The page sees a request that fails at once, as when no relay runs on the Mac, and `insist` on the page
+   * sends the answer again.
+   *
+   * @param {Route} route
+   * @return {Promise}
+   */
   const down = route => route.abort();
-  /** The front door answers, the Python relay behind it does not. @param {Route} route @return {Promise} */
+  /**
+   * The front door answers, the Python relay behind it does not.
+   *
+   * The Rust relay answers this way when the Python relay behind it is stopped (`proxy`). The steps use it for answers
+   * and for the question itself, and both times the page has to try again and then open the toast.
+   *
+   * @param {Route} route
+   * @return {Promise}
+   */
   const broken = route => route.fulfill({ status: 502, body: "no relay" });
-  /** No reply, ever. */
+  /**
+   * No reply, ever.
+   *
+   * The request neither gets an answer nor fails, so it stays open until the page gives up after its time limit. One
+   * step signs out during such a silence: the page must not send the answer again for whoever comes next.
+   */
   const silent = () => {};
-  /** The relay stores the answer, but its reply never arrives. @param {Route} route */
+  /**
+   * The relay stores the answer, but its reply never arrives.
+   *
+   * The request first reaches the relay, which grades and stores the answer, and only then gets an error in place of
+   * the reply. The page cannot tell this from `down` and sends the same answer again. `attempts` then proves that the
+   * relay has stored it once, recognised by its id.
+   *
+   * @param {Route} route
+   */
   const lost = async route => { await route.fetch(); await route.abort(); };
-  /** One send and the three retries, all with this fault. @param {function} fault @return {Array<function>} */
+  /**
+   * One send and the three retries, all with this fault.
+   *
+   * `answer` gets the list as the faults of one answer. Then no try of `insist` on the page succeeds, and the toast
+   * with Try again and Quit has to appear. The pictures of the toast at the end are made this way.
+   *
+   * @param {function} fault
+   * @return {Array<function>}
+   */
   const always = fault => Array(4).fill(fault);
   /**
    * Opens the practice tab as a phone does on http://<mac>.local:8000, with a relay that fails on demand. The page
    * waits ten times less between two tries, and 1 s for a reply; `waits` keeps what it asked for.
+   *
+   * The practice part of `main` calls it once, and the pictures at the end once for each look. The changes reach the
+   * page before its own script starts, so the page needs no switch for tests. Every answer then passes the route set
+   * here: `sent` notes it, and the first entry of `faults` decides what happens to it. It returns once the practice
+   * link of the paired user has been accepted and the tab is open.
+   *
    * @param {object=} options For newContext.
    * @return {Promise<Page>}
    */
@@ -394,15 +398,41 @@ async function main() {
     await view.goto(`${BASE}/#t=${cfg.pairToken}`); await visible(view, "#practice");
     return view;
   };
-  /** Asks for a question and answers it with its first choice. @param {Page} view @param {Array<function>=} next The faults. */
+  /**
+   * Asks for a question and answers it with its first choice.
+   *
+   * It empties `sent` and sets the faults first, so what the step then finds in `sent` belongs to this answer alone.
+   * Then it presses Start or Next question and waits until the first choice can be clicked. The mark or the toast that
+   * has to follow is for the step to wait for.
+   *
+   * @param {Page} view
+   * @param {Array<function>=} next The faults.
+   */
   const answer = async (view, next = []) => {
     sent.length = 0; faults = next;
     await view.click("#next");
     await view.click("#q-choices button:first-child:enabled");
   };
-  /** How many answers of this user the relay holds. @return {Promise<number>} */
+  /**
+   * How many answers of this user the relay holds.
+   *
+   * It asks the relay directly, past the page and its faults, with the token of the paired user. The steps compare the
+   * count with `held`, taken before the practice part: an answer sent several times may raise it by one only, and one
+   * that was dropped not at all. Asking for a question, as it does, stores nothing.
+   *
+   * @return {Promise<number>}
+   */
   const attempts = async () => (await (await fetch(BASE + "/v1/practice/next", { headers: { Authorization: "Bearer " + cfg.pairToken } })).json()).stats.attempts;
-  /** Checks that the page is as before Start. @param {Page} view @param {string} label On the button. */
+  /**
+   * Checks that the page is as before Start.
+   *
+   * It comes after Quit, after a question that could not be loaded, and after every sign-out in the last part. This is
+   * the state that `dropQuestion` on the page has to leave behind; a retry that had survived would bring back the
+   * question or the toast.
+   *
+   * @param {Page} view
+   * @param {string} label On the button.
+   */
   const atStart = async (view, label = "Start") => {
     await says(view, "#next", label);
     check(await view.isEnabled("#next") && !await view.isVisible("#quiz") && !await view.isVisible("#toast"), "back to the start: Start, no question, no toast");
@@ -494,7 +524,13 @@ async function main() {
   check(asked === 9, "asked for again: " + asked);
 
   step("signing out, by a 401 or by hand, leaves no question, no toast and no retry behind");
-  /** Signs in again with the link, and checks that nothing of before comes back. */
+  /**
+   * Signs in again with the link, and checks that nothing of before comes back.
+   *
+   * Each way of signing out while an answer or a question is under way ends with it. It waits for the sign-in card
+   * first, then opens the practice link again. The pause is longer than the page's shortened wait before another try,
+   * so a retry that had survived would show by then; `sent` and `attempts` tell the step what has really gone out.
+   */
   const signInAgain = async () => {
     await visible(shaky, "#login");
     await shaky.goto(`${BASE}/#t=${cfg.pairToken}`); await visible(shaky, "#practice");
@@ -590,11 +626,6 @@ async function main() {
     await shot(failing, "practice-toast-" + suffix);
     await failing.context().close();
   }
-
-  await browser.close();
-  check(failures.length === 0, "no script error on the page: " + failures.join(" | "));
 }
 
-main().then(
-  () => { console.log(JSON.stringify({ ok: true, steps, secrets })); },
-  error => { console.log(JSON.stringify({ ok: false, failed_at: steps[steps.length - 1], error: String(error && error.stack || error), steps })); process.exit(1); });
+run(main);

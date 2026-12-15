@@ -6,6 +6,10 @@ use uuid::Uuid;
 /**
  * Turns any JSON value into text: the model may send a number where the schema says string.
  *
+ * `answer_event` uses it for the answers that the phone shows first, `build_questions` for every text of the review. A
+ * field that the model has left out arrives as null and becomes an empty text, so one missing word never costs the
+ * whole question. What comes out goes to the phone and, through `finish_ask`, into the table `questions`.
+ *
  * Args:
  * - `value` (`&Value`): a field of the reply.
  *
@@ -22,6 +26,10 @@ fn text(value: &Value) -> String {
 
 /**
  * Reads how sure the model is of one answer. A value that is missing or unreadable counts as 0.5.
+ *
+ * `answer_event` and `build_questions` both call it for the same answer, so the number in the quick event and the one
+ * in the review agree. The table `questions` takes only values between 0 and 1. A single number outside would make
+ * `finish_ask` fail, and nothing of the answer would be kept.
  *
  * Args:
  * - `entry` (`&Value`): one item of `answers`, or null for an answer that came as a bare string.
@@ -43,6 +51,12 @@ fn confidence(entry: &Value) -> f64 {
  * Pairs `answers[i]` with `reviews[i]` into the Question shape of the API.
  *
  * The answers decide how many questions there are. A review that is missing leaves its fields empty.
+ *
+ * When the model call has ended, `run_ask` hands over the whole reply, or nothing if the call went wrong. The questions
+ * that come back are used twice: the phone gets them in the `review` event, and `finish_ask` writes them into the table
+ * `questions` under the same ids. Later the practice page draws from those rows, and the Python relay gives each one
+ * the vector that makes it searchable (`backfill_embeddings`). For the asks that the Python relay answers itself it has
+ * a function of the same name.
  *
  * Args:
  * - `data` (`Option<&Value>`): the model's reply, `None` when there is no good one.
@@ -94,6 +108,12 @@ pub(super) fn build_questions(data: Option<&Value>) -> (Vec<Value>, Vec<String>)
 /**
  * Builds the `answer` event: the answers alone, before any review is written.
  *
+ * `run_ask` calls it the moment the model has closed its list of answers, while the reviews are still being written,
+ * and `emit` sends the result to the phone. If that early look has missed the answers, the call comes at the end of the
+ * reply instead, so no ask with an answer goes without this event. `replay` does not need it, because it builds the
+ * event from the stored rows. In the app `AskItem.apply` then shows the answers, and the next question in line may go
+ * out.
+ *
  * Args:
  * - `answers` (`&[Value]`): as the model gave them.
  * - `ttfa_ms` (`i32`): milliseconds from the start of the handler to the answers.
@@ -120,6 +140,11 @@ mod tests {
 
     /**
      * A model that bends the schema still gives questions: a bare string, a confidence of 1.7, a number for a review.
+     *
+     * The test writes a reply as a careless model might send it, and no model is asked. `build_questions` reads all of
+     * it, then `answer_event` reads the same answers, as both do for `run_ask`. The checks go through the fields one by
+     * one, and a reply that is missing altogether must give no questions. The last two look at the quick event: 12
+     * seconds are late for a limit of 10, and the second answer reads the same there as in the review.
      */
     #[test]
     fn answers_are_paired_with_reviews() {

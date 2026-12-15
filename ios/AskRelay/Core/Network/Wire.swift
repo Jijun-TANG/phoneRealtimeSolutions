@@ -9,7 +9,7 @@ import Foundation
 struct RelayProfile: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var name: String
-    var kind: String  // "mac" | "ipad" | "iphone"
+    var kind: String  // "mac" | "ipad" | "iphone", and "direct" for this device itself, which no relay ever says
     var baseURL: URL
 }
 
@@ -110,6 +110,9 @@ enum RelayError: LocalizedError, Equatable {
     case api(status: Int, code: String, detail: String, retryAfter: Int?)
 
     /// The sentence to show: the relay's own when it sent one, else its status.
+    ///
+    /// `AppModel.run` gets it through `localizedDescription` and writes it on the card of the failed question.
+    /// `Notice.init` and `SignInError` use it for a refusal they have no sentence of their own for.
     var errorDescription: String? {
         switch self {
         case .http(let code, let detail): detail.isEmpty ? "The relay answered \(code)." : "\(detail) (\(code))"
@@ -119,6 +122,10 @@ enum RelayError: LocalizedError, Equatable {
     }
 
     /// The HTTP status, whichever case carries it.
+    ///
+    /// What the app does after a refusal begins here as a rule. `AppModel.run` looks for a 404 and a 401,
+    /// `AppModel.authorized` for a 401, and `AppModel.reloadHistory` and `AppModel.refreshAccount` for a relay that
+    /// does not have the route.
     var status: Int? {
         switch self {
         case .http(let status, _), .api(let status, _, _, _): status
@@ -127,6 +134,9 @@ enum RelayError: LocalizedError, Equatable {
     }
 
     /// The machine code of an account route's refusal (`invalid_credentials`, `email_in_use`, …).
+    ///
+    /// Only the tests read it. The app takes the code out of the case itself: `SignInError.init` chooses its sentence
+    /// by it, and `AppModel.reach` recognises a one-time code that is spent.
     var code: String? {
         if case .api(_, let code, _, _) = self { code } else { nil }
     }
@@ -158,6 +168,11 @@ struct SSEParser {
 
     /// Takes the next line of the stream.
     ///
+    /// `RelayClient.ask` makes a new parser for each connection and gives it every line in order, so a half-read event
+    /// of a broken connection is forgotten with it. In the Rust relay `Flight.emit` writes an event as two lines, its
+    /// name and then its JSON; on an iPad `HTTPResponder.event` does the same. What comes out here goes straight on to
+    /// `AskEvent.decode`.
+    ///
     /// - Parameter line: `String`, without its line break.
     /// - Returns: `(name: String, data: String)?`, the event a `data:` line completes ("message" when it was not
     ///   named), nil for every other line.
@@ -174,6 +189,10 @@ struct SSEParser {
 
 extension AskEvent {
     /// Reads one event of the ask stream.
+    ///
+    /// Each pair that `SSEParser.feed` has put together comes here from `RelayClient.ask`. The event goes into the
+    /// stream, where `AppModel.run` takes it up and hands it to `AppModel.apply`. A newer relay may send an event that
+    /// this app does not know: it is passed over, and the ask still ends with `done`.
     ///
     /// - Parameters:
     ///   - name: `String`, what followed `event:`.
@@ -197,6 +216,10 @@ extension AskEvent {
 
 /// Writes the multipart/form-data body of an ask: the text fields sorted by name, then the photos.
 ///
+/// `RelayClient.ask` calls it once for each ask, before the first attempt, and every retry sends the same bytes. In the
+/// Rust relay `parse_multipart` takes the body apart again, on an iPad `HTTPParser.multipart`. The photos keep their
+/// order on the way, because the relay stores them by page.
+///
 /// - Parameters:
 ///   - boundary: `String`, the one in the request's Content-Type header.
 ///   - images: `[Data]`, JPEG pages in the order they were taken, sent as page1.jpg, page2.jpg, …
@@ -205,6 +228,9 @@ extension AskEvent {
 func multipartBody(boundary: String, images: [Data], fields: [String: String]) -> Data {
     var body = Data()
     /// Appends text to the body.
+    ///
+    /// The loop over the fields and the loop over the photos write their lines with it, so the code reads in the order
+    /// of the format. A photo itself is appended without it, because a JPEG is not text.
     ///
     /// - Parameter text: `String`, with the line breaks of the format (CRLF) in it.
     func add(_ text: String) { body.append(Data(text.utf8)) }

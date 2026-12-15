@@ -15,7 +15,7 @@ struct HistoryState: Equatable, Sendable {
     var isLoading = false
     var isLoaded = false  // a load has finished: an empty list now means "nothing yet"
     var failure: Notice?
-    /// The relay has no history routes (the iPad relay): only the session in progress can be shown.
+    /// The relay has no history routes (the iPad relay, direct mode): only the session in progress can be shown.
     var currentSessionOnly = false
     var current: SessionDetail?
     /// The sessions opened so far, by id.
@@ -30,18 +30,25 @@ struct HistoryState: Equatable, Sendable {
 
     /// In place of the list: why it could not be loaded, or that there is nothing yet. nil while loading and when there
     /// are rows.
+    ///
+    /// `HistoryView` writes it above the rows, and adds a Try again button when it is a failure. `reloadHistory` and
+    /// `loadCurrentSession` set the values it is made from.
     var message: String? {
         if let failure { return failure.text }
         guard isLoaded, !isLoading else { return nil }
         if currentSessionOnly {
             return current?.asks.isEmpty == false
                 ? nil
-                : "This relay keeps no history. The questions of the current session appear here after your first photo."
+                : "No history is kept here. The questions of the current session appear after your first photo."
         }
         return sessions.isEmpty ? "No questions yet. Your sessions appear here after your first photo." : nil
     }
 
     /// Under the search field: why the search failed, or that nothing matched.
+    ///
+    /// `HistoryView` shows it while there is something in the search field; `AppModel.search` sets the values behind
+    /// it. A new question is missing at first because the search compares meanings, and the Python relay works out the
+    /// meaning of new questions only every 30 seconds, in `embed_missing`.
     var searchMessage: String? {
         if let searchFailure { return searchFailure.text }
         return hasSearched && hits.isEmpty && !isSearching
@@ -52,6 +59,9 @@ struct HistoryState: Equatable, Sendable {
 extension SearchHit {
     /// The hit as a question the review card can show. A hit carries no choices: the answer is written out the way a
     /// fill-in answer is ("B. Canberra").
+    ///
+    /// `SearchHitView` gives it to `QuestionReview`, the view that also draws the questions of the answer screen, so a
+    /// hit looks like any other question. The rows of `HistoryView` take only the line with the answer from it.
     var review: Question {
         let written = answerText.isEmpty || answerText == answer ? answer : "\(answer). \(answerText)"
         return Question(
@@ -66,6 +76,12 @@ extension AppModel {
     ///
     /// The request runs in the model's own task: a refresh closure that SwiftUI cancels does not cancel it. A new load
     /// replaces the one still running.
+    ///
+    /// `HistoryView` starts it when the tab appears, on a pull to refresh and from its Try again button. The list comes
+    /// from the Python relay, to which the Rust relay passes the request on, so the history can be missing while
+    /// answers still work. An iPad in Relay mode has no such list: it answers 404, and `loadCurrentSession` takes over
+    /// in the same task. A task that was cancelled, by a newer load or by `resetSession`, leaves `history` as it finds
+    /// it.
     ///
     /// - Returns: `Task<Void, Never>`, ends when the rows or the reason for none are in `history`.
     @discardableResult
@@ -96,8 +112,12 @@ extension AppModel {
         return task
     }
 
-    /// Shows the session in progress in place of the list: on the iPad relay `GET /v1/sessions/{id}` is all the history
-    /// there is.
+    /// Shows the session in progress in place of the list: on the iPad relay and in direct mode `GET /v1/sessions/{id}`
+    /// is all the history there is.
+    ///
+    /// After a 404 or 405 `reloadHistory` goes on here, in its own task. The id is the one `ensureSession` has left in
+    /// the model; without it there is nothing to ask for. `RelayClient.sessionDetail` fetches the session, and
+    /// `HistoryView` shows it as a single row once it holds a question.
     private func loadCurrentSession() async {
         history.currentSessionOnly = true
         history.sessions = []
@@ -117,6 +137,11 @@ extension AppModel {
 
     /// Fetches one session's asks with their question reviews, into `history.details[id]`.
     ///
+    /// Opening a session starts this from `SessionDetailView`, and so do a pull to refresh and the Try again button
+    /// there. Unlike the list, this request is answered by the Rust relay itself, in `get_session`. Each session has a
+    /// place of its own in `history`, so several loads may run side by side. A session that was opened before is shown
+    /// at once, while the fresh copy is still on its way.
+    ///
     /// - Parameter id: `UUID`, the session.
     /// - Returns: `Task<Void, Never>`, ends when they are there, or the reason in `history.detailFailures[id]`.
     @discardableResult
@@ -134,6 +159,12 @@ extension AppModel {
 
     /// Searches past questions by meaning. A new search cancels the one still running; an empty query clears the
     /// results without a request.
+    ///
+    /// When the typing has paused for a moment, `HistoryView` starts a search, so that not every letter becomes a
+    /// request. `RelayClient.search` takes the words to the Python relay, which compares their meaning with that of the
+    /// stored questions. An iPad relay and the `RelayCore` of direct mode have no such route, and their 404 ends in
+    /// `Notice.searchNeedsMac`. `searchTask` holds the newest search. An older one notices its cancel when its answer
+    /// comes and writes nothing, so old hits never replace new ones.
     ///
     /// - Parameter query: `String`, as typed.
     /// - Returns: `Task<Void, Never>`, ends when the hits or the reason for none are in `history`.
@@ -158,7 +189,11 @@ extension AppModel {
             } catch {
                 if isCancellation(error) { return }  // the newer search owns the state
                 history.hits = []
-                if !(error is AlreadyNoticed) { history.searchFailure = Self.historyNotice(error) }
+                if [404, 405].contains((error as? RelayError)?.status ?? 0) {
+                    history.searchFailure = .searchNeedsMac
+                } else if !(error is AlreadyNoticed) {
+                    history.searchFailure = Self.historyNotice(error)
+                }
             }
             history.hasSearched = true
             history.isSearching = false
@@ -170,6 +205,11 @@ extension AppModel {
     /// Fetches the photo of a past question (the first page of its ask). The route needs the token, so the screen
     /// cannot load it by URL.
     ///
+    /// Nothing is loaded before the user taps Show the photo: then `QuestionPhoto` calls this in a task of its own. The
+    /// request goes through `authorized` and `RelayClient.questionImage` to the Python relay, which fetches the JPEG
+    /// from the photo store. A refused token still reaches the banner by way of `authorized`. Any other failure is only
+    /// nil here, and `QuestionPhoto` finds the words for it.
+    ///
     /// - Parameter questionID: `UUID`
     /// - Returns: `Data?`, JPEG, nil when it could not be loaded.
     func photo(for questionID: UUID) async -> Data? {
@@ -180,6 +220,10 @@ extension AppModel {
     ///
     /// Both live in the Python relay: when the front door answers for it (a 5xx without a `code`), the notice says that
     /// answers still work.
+    ///
+    /// `reloadHistory`, `loadCurrentSession`, `loadSession` and `search` come here once they know that the error is no
+    /// cancel and not on the banner already. The result is shown in the list itself, because the rest of the app goes
+    /// on working. `failed` plays the same part for the calls about the account, and uses the banner.
     ///
     /// - Parameter error: `any Error`, what the call threw.
     /// - Returns: `Notice`

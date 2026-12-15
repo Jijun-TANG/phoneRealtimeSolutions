@@ -92,6 +92,13 @@
   #login .tabs { border-bottom: 1px solid var(--rule); }
   #login .tab { margin-bottom: -1px; }
   .part { border-top: 1px solid var(--rule); margin-top: 16px; padding-top: 16px; }
+  fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }   /* only a group that is switched off as a whole */
+  #providers { display: grid; gap: 8px; margin-top: 16px; }
+  .provider { display: flex; align-items: center; justify-content: center; gap: 12px; font-weight: 600; }
+  .provider svg { width: 20px; height: 20px; flex: none; }
+  .or { display: flex; align-items: center; gap: 12px; margin: 8px 0 0; color: var(--soft); font-size: 14px; }
+  .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+  #named-note { margin-top: 12px; }
   details.part { padding-top: 4px; margin-bottom: -12px; }
   details[open].part { margin-bottom: 0; }
 
@@ -265,16 +272,39 @@
         <button class="tab" id="mode-create" role="tab" aria-controls="form-create" data-i18n="create_account"></button>
       </div>
 
+      <p class="hint" id="named-note" hidden></p>
+
+      <!-- Before the ways in, because each of them makes a new account. It belongs to the form on the screen. -->
+      <fieldset class="stack" id="invite-part" hidden>
+        <p data-i18n="create_help"></p>
+        <pre>uv run python -m app.account invite</pre>
+        <label for="ca-invite" data-i18n="invite_code"></label>
+        <input type="text" id="ca-invite" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" required>
+      </fieldset>
+
+      <div id="providers" hidden>
+        <button class="provider" id="with-google">
+          <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#ea4335" d="M24 9.5c3.5 0 6.7 1.2 9.2 3.6l6.9-6.9A24 24 0 0 0 2.6 13.2l8 6.2C12.4 13.7 17.7 9.5 24 9.5z"/><path fill="#4285f4" d="M47 24.6c0-1.6-.2-3.1-.4-4.6H24v9h12.9a11 11 0 0 1-4.8 7.2l7.7 6A23.8 23.8 0 0 0 47 24.6z"/><path fill="#fbbc05" d="M10.5 28.6a14.5 14.5 0 0 1 0-9.2l-8-6.2a24 24 0 0 0 0 21.6l8-6.2z"/><path fill="#34a853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.7-6a14.6 14.6 0 0 1-21.7-7.6l-8 6.2A24 24 0 0 0 24 48z"/></svg>
+          <span data-i18n="with_google"></span>
+        </button>
+        <button class="provider" id="with-apple">
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M16.4 12.7c0-2.6 2.1-3.8 2.2-3.9a4.7 4.7 0 0 0-3.7-2c-1.6-.2-3.1.9-3.9.9s-2-.9-3.3-.9a5 5 0 0 0-4.2 2.6c-1.8 3.1-.5 7.7 1.3 10.2.8 1.2 1.9 2.6 3.2 2.6s1.8-.8 3.4-.8 2 .8 3.3.8 2.2-1.2 3-2.5a11 11 0 0 0 1.4-2.8 4.3 4.3 0 0 1-2.7-4.2zM13.8 5.1a4.4 4.4 0 0 0 1.1-3.3 4.6 4.6 0 0 0-3 1.5 4.2 4.2 0 0 0-1.1 3.2 3.8 3.8 0 0 0 3-1.4z"/></svg>
+          <span data-i18n="with_apple"></span>
+        </button>
+        <p class="error" id="provider-error" role="alert"></p>
+        <p class="or" data-i18n="or_email"></p>
+      </div>
+
       <form class="stack" id="form-signin">
         <label for="si-email" data-i18n="email"></label>
         <input type="email" id="si-email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
         <label for="si-password" data-i18n="password"></label>
         <input type="password" id="si-password" autocomplete="current-password" required>
-        <p class="hint" data-i18n="password_from"></p>
+        <p class="hint" id="si-help"></p>
         <button class="primary" id="si-submit" data-i18n="sign_in"></button>
         <p class="error" id="si-error" role="alert"></p>
         <p><button type="button" class="link" id="go-forgot" data-i18n="forgot"></button></p>
-        <div class="part">
+        <div class="part" id="passkey-part">
           <button type="button" id="passkey-signin" data-i18n="passkey_sign_in"></button>
           <p class="hint" id="passkey-why" hidden></p>
           <p class="error" id="pk-error" role="alert"></p>
@@ -282,37 +312,60 @@
       </form>
 
       <form class="stack" id="form-forgot" hidden>
-        <p data-i18n="forgot_help"></p>
-        <pre>uv run python -m app.account reset you@example.com</pre>
+        <fieldset id="fp-own">
+          <p data-i18n="forgot_help"></p>
+          <pre>uv run python -m app.account reset you@example.com</pre>
+        </fieldset>
+        <p id="fp-online" data-i18n="forgot_online"></p>
         <label for="fp-email" data-i18n="email"></label>
         <input type="email" id="fp-email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
-        <label for="fp-code" data-i18n="reset_code"></label>
-        <input type="text" id="fp-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" required>
-        <label for="fp-password" data-i18n="new_password"></label>
-        <input type="password" id="fp-password" autocomplete="new-password" minlength="8" maxlength="128" required>
-        <p class="hint" data-i18n="password_rule"></p>
-        <p class="hint" data-i18n="reset_effect"></p>
-        <button class="primary" id="fp-submit" data-i18n="set_password"></button>
+        <fieldset id="fp-code-part">
+          <label for="fp-code" data-i18n="reset_code"></label>
+          <input type="text" id="fp-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" required>
+          <label for="fp-password" data-i18n="new_password"></label>
+          <input type="password" id="fp-password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <p class="hint" data-i18n="password_rule"></p>
+          <p class="hint" data-i18n="reset_effect"></p>
+        </fieldset>
+        <button class="primary" id="fp-submit"></button>
         <p class="error" id="fp-error" role="alert"></p>
         <p><button type="button" class="link" id="back-signin" data-i18n="back_signin"></button></p>
       </form>
 
+      <!-- Opened by the link of a mail, for a new account and for a lost password. -->
+      <form class="stack" id="form-renew" hidden>
+        <p id="rn-email"></p>
+        <fieldset id="rn-name-part">
+          <label for="rn-name" data-i18n="your_name"></label>
+          <input type="text" id="rn-name" autocomplete="name" maxlength="80" required>
+        </fieldset>
+        <label for="rn-password" data-i18n="choose_password"></label>
+        <input type="password" id="rn-password" autocomplete="new-password" minlength="8" maxlength="128" required>
+        <p class="hint" data-i18n="password_rule"></p>
+        <p class="hint" id="rn-effect" data-i18n="renew_effect"></p>
+        <button class="primary" id="rn-submit"></button>
+        <p class="error" id="rn-error" role="alert"></p>
+        <p class="hint" id="rn-left" data-i18n="renew_left" hidden></p>
+      </form>
+
       <form class="stack" id="form-create" hidden>
-        <p data-i18n="create_help"></p>
-        <pre>uv run python -m app.account invite</pre>
-        <label for="ca-invite" data-i18n="invite_code"></label>
-        <input type="text" id="ca-invite" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" required>
-        <label for="ca-name" data-i18n="your_name"></label>
-        <input type="text" id="ca-name" autocomplete="name" maxlength="80" required>
+        <fieldset id="ca-name-part">
+          <label for="ca-name" data-i18n="your_name"></label>
+          <input type="text" id="ca-name" autocomplete="name" maxlength="80" required>
+        </fieldset>
         <label for="ca-email" data-i18n="email"></label>
         <input type="email" id="ca-email" autocomplete="username" autocapitalize="off" spellcheck="false" required>
-        <p class="hint" data-i18n="no_email_sent"></p>
-        <label for="ca-password" data-i18n="choose_password"></label>
-        <input type="password" id="ca-password" autocomplete="new-password" minlength="8" maxlength="128" required>
-        <p class="hint" data-i18n="password_rule"></p>
-        <button class="primary" id="ca-submit" data-i18n="create_account"></button>
+        <p class="hint" id="ca-help"></p>
+        <fieldset id="ca-password-part">
+          <label for="ca-password" data-i18n="choose_password"></label>
+          <input type="password" id="ca-password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <p class="hint" data-i18n="password_rule"></p>
+        </fieldset>
+        <button class="primary" id="ca-submit"></button>
         <p class="error" id="ca-error" role="alert"></p>
       </form>
+
+      <p id="own-part" hidden><button type="button" class="link" id="own-toggle"></button></p>
 
       <details class="part" id="token-details">
         <summary data-i18n="use_token"></summary>
@@ -472,6 +525,22 @@ const T = {
         invite_code: "Invite code", your_name: "Your name", choose_password: "Choose a password",
         no_email_sent: "No email is ever sent. This is only the name you sign in with; a forgotten password is reset with a code printed on the Mac.",
         use_token: "Use a token instead",
+        with_google: "Continue with Google", with_apple: "Continue with Apple", or_email: "or with your email",
+        signing_in: "Signing you in…",
+        password_online: "The password you chose when you registered. New here? Choose “Create account” above.",
+        mail_will_come: "You get a mail with a link, and choose your name and a password there.",
+        mail_sent: email => `Open the link in the mail to ${email}, on any device, and choose a password there. Then sign in here. No mail? Look in the spam folder too.`,
+        forgot_online: "Type your email. You will get a mail with a link for a new password.",
+        send_link: "Send the link",
+        reset_sent: email => `If ${email} has an account, a mail with a link is on its way. Choose a new password there, then sign in here.`,
+        title_renew: "Choose a password", renew_for: email => `For the account ${email}.`,
+        renew_effect: "Every phone and every other browser that uses this account must sign in again.",
+        renew_left: "Your password is set, but the sign-in is not finished, and other devices are still signed in. Tap the button again.",
+        other_account: "This link signs this browser in to another account than the one you use now. Go on?",
+        use_own: "Use a password made on this relay", use_online: "Back to Google, Apple and email",
+        own_password: "For an account that was made on this relay, with a code from the Mac.",
+        named_only: "Google, Apple and new accounts need an address with a name. Open this one instead: ",
+        named_none: "Google, Apple and new accounts need an address with a name. Set PUBLIC_URL in .env on the Mac, for example http://<mac>.local:8000, and restart the Python relay.",
         signed_out: "You were signed out (the password was changed, or every device was signed out). Sign in again.",
         signed_out_here: "You are signed out on this browser.",
         signed_out_all: "Signed out everywhere: the iPhone and every other browser must sign in again.",
@@ -481,6 +550,7 @@ const T = {
         return_link: "Return to AskRelay", return_hint: "This works once, within one minute.",
         app_link_bad: "This sign-in link is not complete. Go back to AskRelay and start the sign-in again.",
         methods: "Ways to sign in", method_password: "Password", method_passkey: "Passkey", method_apple: "Apple", method_google: "Google",
+        method_supabase: "Google, Apple or a confirmed email",
         method_pair: "A pairing token only (made with app.pair on the Mac)",
         sign_out: "Sign out", sign_out_all: "Sign out everywhere",
         sign_out_help: "“Sign out” is for this browser. “Sign out everywhere” also signs out the iPhone and every other browser.",
@@ -534,6 +604,28 @@ const T = {
           "add:NotAllowedError": "No passkey was made: the request was cancelled or took too long. Nothing changed.",
           InvalidStateError: "This device already holds a passkey for this account.",
           SecurityError: "This address cannot use passkeys. On the Mac open http://localhost:8000, or use the relay's https address.",
+          invite_required: "This is your first sign-in here, and a new account needs an invite code. Type it above, then try again.",
+          // What the Supabase project says, and what the relay says of somebody who comes from there.
+          "online:network": "The sign-in service does not answer. Is this device connected to the internet?",
+          "online:invalid_credentials": "Wrong email or password. Was the account made on this relay, with a code from the Mac? Then choose “Use a password made on this relay”.",
+          "online:over_email_send_rate_limit": "A mail went out a moment ago, or too many went out this hour. Wait a little, then try again.",
+          "online:over_request_rate_limit": "Too many tries. Wait a few minutes, then try again.",
+          "online:email_address_invalid": "This email address cannot be used.",
+          "online:email_address_not_authorized": "The sign-in service may not write to this address yet. Whoever runs the relay must enter a mail service in the Supabase project.",
+          "online:signup_disabled": "New accounts are switched off in the Supabase project.",
+          "online:otp_disabled": "New accounts are switched off in the Supabase project.",
+          "online:insufficient_aal": "This account has a second factor, and this relay cannot ask for it. Whoever runs the relay must remove it in the Supabase project.",
+          "online:email_provider_disabled": "Signing in by email is switched off in the Supabase project.",
+          "online:weak_password": e => `This password is too weak. ${e.detail}`,
+          "online:same_password": "This is the password you have now. Choose another one.",
+          "online:user_banned": "This account is disabled.",
+          "online:access_denied": "The sign-in was cancelled.",
+          "online:otp_expired": "This link has expired or was already used. Ask for a new one.",
+          "online:flow_state_expired": "The sign-in took too long. Try again.",
+          "online:other_browser": "This sign-in was started in another browser. Start again here.",
+          "online:email_in_use": "An account with this email was made on this relay before. Sign in with its password here. It has none? “Forgot password?” takes a code from the Mac.",
+          "online:invalid_token": "The relay did not accept this sign-in. Try again.",
+          "online:provider_unavailable": "The relay cannot reach the sign-in service right now. Try again in a moment.",
         } },
   fr: { practice: "Entraînement", history: "Historique", start: "Commencer", next: "Question suivante", answer: "Répondre",
         lang_any: "Français + anglais", kind_any: "Tous les types", kind_mcq: "QCM", kind_blank: "Texte à trou",
@@ -563,6 +655,22 @@ const T = {
         invite_code: "Code d'invitation", your_name: "Votre nom", choose_password: "Choisissez un mot de passe",
         no_email_sent: "Aucun e-mail n'est jamais envoyé. C'est seulement le nom avec lequel vous vous connectez ; un mot de passe oublié se réinitialise avec un code affiché sur le Mac.",
         use_token: "Utiliser un jeton à la place",
+        with_google: "Continuer avec Google", with_apple: "Continuer avec Apple", or_email: "ou avec votre e-mail",
+        signing_in: "Connexion en cours…",
+        password_online: "Le mot de passe que vous avez choisi en vous inscrivant. Nouveau ici ? Choisissez « Créer un compte » ci-dessus.",
+        mail_will_come: "Vous recevez un e-mail avec un lien : vous y choisissez votre nom et un mot de passe.",
+        mail_sent: email => `Ouvrez le lien dans l'e-mail envoyé à ${email}, sur n'importe quel appareil, et choisissez-y un mot de passe. Connectez-vous ensuite ici. Pas d'e-mail ? Regardez aussi dans les indésirables.`,
+        forgot_online: "Tapez votre e-mail. Vous recevrez un lien pour choisir un nouveau mot de passe.",
+        send_link: "Envoyer le lien",
+        reset_sent: email => `Si ${email} a un compte, un e-mail avec un lien est en route. Choisissez-y un nouveau mot de passe, puis connectez-vous ici.`,
+        title_renew: "Choisissez un mot de passe", renew_for: email => `Pour le compte ${email}.`,
+        renew_effect: "Chaque téléphone et chaque autre navigateur qui utilise ce compte devra se reconnecter.",
+        renew_left: "Votre mot de passe est enregistré, mais la connexion n'est pas terminée, et d'autres appareils sont encore connectés. Appuyez de nouveau sur le bouton.",
+        other_account: "Ce lien connecte ce navigateur à un autre compte que celui que vous utilisez. Continuer ?",
+        use_own: "Utiliser un mot de passe créé sur ce relais", use_online: "Revenir à Google, Apple et l'e-mail",
+        own_password: "Pour un compte créé sur ce relais, avec un code affiché sur le Mac.",
+        named_only: "Google, Apple et les nouveaux comptes demandent une adresse avec un nom. Ouvrez plutôt celle-ci : ",
+        named_none: "Google, Apple et les nouveaux comptes demandent une adresse avec un nom. Réglez PUBLIC_URL dans .env sur le Mac, par exemple http://<mac>.local:8000, et relancez le relais Python.",
         signed_out: "Vous avez été déconnecté (le mot de passe a changé, ou tous les appareils ont été déconnectés). Reconnectez-vous.",
         signed_out_here: "Vous êtes déconnecté sur ce navigateur.",
         signed_out_all: "Déconnecté partout : l'iPhone et tous les autres navigateurs doivent se reconnecter.",
@@ -572,6 +680,7 @@ const T = {
         return_link: "Revenir à AskRelay", return_hint: "Fonctionne une fois, pendant une minute.",
         app_link_bad: "Ce lien de connexion est incomplet. Revenez dans AskRelay et recommencez la connexion.",
         methods: "Moyens de connexion", method_password: "Mot de passe", method_passkey: "Clé d'accès", method_apple: "Apple", method_google: "Google",
+        method_supabase: "Google, Apple ou un e-mail confirmé",
         method_pair: "Un jeton de jumelage seulement (créé avec app.pair sur le Mac)",
         sign_out: "Se déconnecter", sign_out_all: "Se déconnecter partout",
         sign_out_help: "« Se déconnecter » vaut pour ce navigateur. « Se déconnecter partout » déconnecte aussi l'iPhone et tous les autres navigateurs.",
@@ -624,15 +733,51 @@ const T = {
           "add:NotAllowedError": "Aucune clé d'accès n'a été créée : la demande a été annulée ou a pris trop de temps. Rien n'a changé.",
           InvalidStateError: "Cet appareil a déjà une clé d'accès pour ce compte.",
           SecurityError: "Cette adresse ne peut pas utiliser les clés d'accès. Sur le Mac, ouvrez http://localhost:8000, ou utilisez l'adresse https du relais.",
+          invite_required: "C'est votre première connexion ici, et un nouveau compte demande un code d'invitation. Tapez-le ci-dessus, puis réessayez.",
+          "online:network": "Le service de connexion ne répond pas. Cet appareil est-il connecté à Internet ?",
+          "online:invalid_credentials": "E-mail ou mot de passe incorrect. Le compte a-t-il été créé sur ce relais, avec un code affiché sur le Mac ? Choisissez alors « Utiliser un mot de passe créé sur ce relais ».",
+          "online:over_email_send_rate_limit": "Un e-mail vient de partir, ou trop d'e-mails sont partis cette heure-ci. Attendez un peu, puis réessayez.",
+          "online:over_request_rate_limit": "Trop d'essais. Attendez quelques minutes, puis réessayez.",
+          "online:email_address_invalid": "Cette adresse e-mail ne peut pas être utilisée.",
+          "online:email_address_not_authorized": "Le service de connexion ne peut pas encore écrire à cette adresse. La personne qui gère le relais doit indiquer un service d'envoi dans le projet Supabase.",
+          "online:signup_disabled": "Les nouveaux comptes sont désactivés dans le projet Supabase.",
+          "online:otp_disabled": "Les nouveaux comptes sont désactivés dans le projet Supabase.",
+          "online:insufficient_aal": "Ce compte a un second facteur, et ce relais ne sait pas le demander. La personne qui gère le relais doit le supprimer dans le projet Supabase.",
+          "online:email_provider_disabled": "La connexion par e-mail est désactivée dans le projet Supabase.",
+          "online:weak_password": "Ce mot de passe est trop simple. Choisissez-en un plus long, avec des lettres et des chiffres.",
+          "online:same_password": "C'est votre mot de passe actuel. Choisissez-en un autre.",
+          "online:user_banned": "Ce compte est désactivé.",
+          "online:access_denied": "La connexion a été annulée.",
+          "online:otp_expired": "Ce lien a expiré ou a déjà servi. Demandez-en un nouveau.",
+          "online:flow_state_expired": "La connexion a pris trop de temps. Réessayez.",
+          "online:other_browser": "Cette connexion a été commencée dans un autre navigateur. Recommencez ici.",
+          "online:email_in_use": "Un compte avec cet e-mail a déjà été créé sur ce relais. Connectez-vous ici avec son mot de passe. Il n'en a pas ? « Mot de passe oublié ? » prend un code affiché sur le Mac.",
+          "online:invalid_token": "Le relais n'a pas accepté cette connexion. Réessayez.",
+          "online:provider_unavailable": "Le relais ne peut pas joindre le service de connexion pour l'instant. Réessayez dans un moment.",
         } },
 };
 let ui = localStorage.getItem("askrelay.ui") || (navigator.language.startsWith("fr") ? "fr" : "en");
 
-/** The element with this id. @param {string} id @return {HTMLElement} */
+/**
+ * The element with this id.
+ *
+ * Nearly every function of the page starts with this: it is how the script reaches the fields, the buttons and the
+ * messages in the HTML above. It looks the element up each time, so it can be called before or after the language has
+ * changed.
+ *
+ * @param {string} id
+ * @return {HTMLElement}
+ */
 const $ = id => document.getElementById(id);
 
 /**
  * Makes one element. The text goes in as text, never as HTML.
+ *
+ * Every element that the script adds to the page is made here: the choices in `nextQuestion`, the past questions in
+ * `renderList`, the passkeys in `renderAccount`, a link in `namedAddress`. The caller puts it into its place, and only
+ * then is it seen. A question was read off a photo and a name was typed by a person, so whatever markup they hold stays
+ * plain text.
+ *
  * @param {string} tag
  * @param {string=} className "" for none.
  * @param {string=} text
@@ -646,6 +791,10 @@ function make(tag, className = "", text = "") {
 }
 /**
  * Keeps French punctuation with its word: no line starts with "?" or "»". Changes nothing on the English page.
+ *
+ * `t` sends every sentence of `T` through here, and `say` every error. That is why the French texts can be typed with
+ * ordinary spaces. What comes from the relay, a question or its explanation, is written as it came.
+ *
  * @param {string} text
  * @return {string}
  */
@@ -654,12 +803,24 @@ function unbroken(text) {
 }
 /**
  * The sentence under a key, in the page's language.
+ *
+ * `applyLanguage` calls it for each element whose key stands in the HTML (`data-i18n`), and the rest of the script for
+ * what it writes itself. It reads `ui` at each call, so a new sentence is always in the language of the moment. The
+ * errors have a table of their own in `T`, which `say` reads.
+ *
  * @param {string} key A key of T.
  * @param {...*} args What the sentence is made with, when it is a function.
  * @return {string}
  */
 function t(key, ...args) { const v = T[ui][key]; return unbroken(typeof v === "function" ? v(...args) : v); }
-/** Writes the fixed texts, the sign-in card and the Account tab in the language of `ui`. */
+/**
+ * Writes the fixed texts, the sign-in card and the Account tab in the language of `ui`.
+ *
+ * It runs once before `boot`, and again at each click on the language button at the top, which first changes `ui` and
+ * keeps it for the next visit. The fixed texts carry their key in the HTML, and so does an open toast (`showToast`), so
+ * all of them are simply written anew. `renderCard` and `renderAccount` then draw the rest in the new words. A message
+ * that stands on the screen already, an error or a notice, keeps its language until the next one replaces it.
+ */
 function applyLanguage() {
   document.documentElement.lang = ui;
   document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
@@ -670,10 +831,26 @@ function applyLanguage() {
   if (current && answered) $("next").textContent = t("next");
   renderCard(); renderAccount();
 }
-/** The wait after too many tries. @param {{retryAfter: number}} error Seconds. @return {number} Minutes, 1 or more. */
+/**
+ * The wait after too many tries.
+ *
+ * Only the sentence for `too_many_attempts` in `T` uses it, in both languages. `call` has read the seconds from the
+ * relay's `Retry-After` header, and `say` hands the whole error to the sentence. A person meets it after several wrong
+ * passwords, under the sign-in form or under Add a passkey.
+ *
+ * @param {{retryAfter: number}} error Seconds.
+ * @return {number} Minutes, 1 or more.
+ */
 function minutes(error) { return Math.max(1, Math.ceil(error.retryAfter / 60)); }
 /**
  * One sentence for a failure, in the page's language.
+ *
+ * Most failures reach it through `working`, which writes the sentence under the form that failed. `connect`, `cameBack`
+ * and `renewPassword` put it at the top of the card instead, and `loadAccount` on the Account tab. The relay's refusals
+ * come from `call`; those of the Supabase project, the sign-in service on the internet that a relay may use, come from
+ * `project` with `online:` before their code. A code without a sentence of its own still says something, with the
+ * detail that came along when there is one.
+ *
  * @param {{code: string, name: string}} error The relay's code, or the browser's error name.
  * @param {string=} context "add" has its own words for some errors: a passkey being added, not used.
  * @return {string}
@@ -685,6 +862,12 @@ function say(error, context = "") {
 }
 /**
  * Writes "Answer: B — Canberra", the answer itself in an element of its own.
+ *
+ * `submit` calls it when the relay has marked an answer, and `renderList` for every past question, so both read alike.
+ * For a multiple choice the relay sends the letter and the text of that choice, and both are shown; for a blank they
+ * are usually the same word, written once. A long answer gets a class of its own, which the styles set in smaller type
+ * in the mark below a question.
+ *
  * @param {HTMLElement} box
  * @param {{answer: string, answer_text: string}} question
  */
@@ -695,6 +878,11 @@ function showAnswer(box, question) {
 }
 /**
  * The lang attribute of a question: French is read aloud in French on an English page.
+ *
+ * `nextQuestion` puts it on the question and its choices, `renderList` on each past question. A screen reader, which
+ * reads the page aloud, picks its voice by it. Everything around the question follows the language that `applyLanguage`
+ * has set on the whole page.
+ *
  * @param {{lang: string}} question
  * @return {string} "" when the language is not known.
  */
@@ -706,6 +894,12 @@ $("lang-toggle").addEventListener("click", () => { ui = ui === "fr" ? "en" : "fr
 /**
  * Practice and history: the response itself. A 401 means the token died: back to the sign-in card, unless someone
  * signed in meanwhile with another one.
+ *
+ * `insist` sends practice through it, `loadHistory` and the search form the lists, and each photo button of
+ * `renderList` its picture. The Rust relay, the front door, passes all of these on to the Python relay. It tries once:
+ * sending again is the work of `insist`, which reads the status from the error. The token, the text that proves who is
+ * calling, is noted when the request leaves and compared when a 401 comes back.
+ *
  * @param {string} path
  * @param {object=} options For fetch.
  * @return {Promise<Response>} An OK one. Any other status throws.
@@ -723,6 +917,12 @@ async function api(path, options = {}) {
  * The account routes: the JSON of a success, or a thrown { status, code, detail, retryAfter (seconds) }.
  * `code` is the relay's machine code. Answers without one (the front door's 502 while the Python
  * relay is down, a 401 of the token check) get a code of this page's own, and so does no answer: "network".
+ *
+ * Everything about signing in and the account goes through it, to routes of the Python relay that the Rust relay passes
+ * on. Most callers run inside `working`, which catches what is thrown and shows its sentence. The routes that sign
+ * somebody in are called without the token, so a wrong password there signs nobody out. With the token a 401 does what
+ * it does in `api`: `signedOut`, unless another token has taken its place meanwhile.
+ *
  * @param {string} method
  * @param {string} path
  * @param {object=} body
@@ -750,6 +950,11 @@ async function call(method, path, body, bearer = true) {
 /**
  * A form while it works: its buttons are off, and what went wrong lands in its live region. Never throws.
  * A dead token is not reported there: call() has already shown the card, with the reason.
+ *
+ * Nearly every form and button of the sign-in card and of the Account tab hands its `work` to it: `sendLink`,
+ * `passkeySignIn`, `showQr` and the others. The buttons go off before the first request leaves, so a double click sends
+ * nothing twice. They come back when the work has ended, after an error too, and only those that were on before.
+ *
  * @param {HTMLElement} form Or any other element that holds the buttons.
  * @param {HTMLElement} errorBox
  * @param {string} context For say().
@@ -772,18 +977,41 @@ const TOKEN_SHAPE = /^[0-9a-f]{32}\.[0-9a-f]{64}$/;
 
 /**
  * Keeps the token for the next visit, or forgets it. The question on the screen goes: it was asked with the old one.
+ * Signing in for the app leaves nothing behind in this browser: who signs out of the app is signed out.
+ *
+ * `signedIn` and `connect` come here with a token, `signedOut` to take it away. `dropQuestion` raises `round` in the
+ * same step, so a retry that `insist` still has in mind never goes out with the next person's token. The token kept for
+ * the next visit is in `localStorage`, which the browser holds for this address; another tab that is open keeps its own
+ * copy until it is loaded again.
+ *
  * @param {string} value "" to forget.
  */
 function setToken(value) {
   token = value; dropQuestion();
-  if (value) localStorage.setItem("askrelay.token", value); else localStorage.removeItem("askrelay.token");
+  if (!value) localStorage.removeItem("askrelay.token"); else if (!appMode) localStorage.setItem("askrelay.token", value);
 }
-/** Shows one section, and the tabs to whoever is signed in. @param {string} name login, practice, history, account. */
+/**
+ * Shows one section, and the tabs to whoever is signed in.
+ *
+ * `showTab` calls it for the tabs, `showCard` for the sign-in card, and `openForApp` as soon as the app has opened the
+ * page. All sections are hidden when the page loads, so nothing but the header shows before `boot` has chosen one. It
+ * fills nothing in: that is up to the caller.
+ *
+ * @param {string} name login, practice, history, account.
+ */
 function showSection(name) {
   for (const id of ["login", "practice", "history", "account"]) $(id).hidden = id !== name;
   $("tabs").hidden = name === "login";
 }
-/** Shows a tab and loads what it lists. @param {string} name practice, history or account. */
+/**
+ * Shows a tab and loads what it lists.
+ *
+ * A click on a tab calls it, `connect` when a token has been accepted, and `signedIn` for a new account. History and
+ * Account ask the relay each time they are opened, and the tab is on the screen before the answer is. A question that
+ * is running goes on behind another tab, and so does its clock.
+ *
+ * @param {string} name practice, history or account.
+ */
 function showTab(name) {
   showSection(name);
   for (const tab of ["practice", "history", "account"]) $("tab-" + tab).setAttribute("aria-selected", tab === name);
@@ -792,25 +1020,45 @@ function showTab(name) {
 }
 /**
  * A sign-in route has answered: keep the token, empty the fields that held a secret, go on.
+ *
+ * The relay's own email forms, `passkeySignIn` and `enter` call it as soon as the relay has handed out a token. Then
+ * come `backToApp` when the app has opened the page, the Account tab for a new account, and `connect` for everybody
+ * else, which opens practice. The card is only hidden, not gone, so the fields that held a secret are emptied here.
+ *
  * @param {{token: string, account: object}} result The AuthResult.
  * @param {string} tab Where to land: account or practice. The app's own sign-in goes back to the app.
  */
 async function signedIn(result, tab) {
-  setToken(result.token); account = result.account;
-  for (const id of ["si-password", "fp-password", "fp-code", "ca-password", "ca-invite"]) $(id).value = "";
+  setToken(result.token); account = result.account; codeAsked = false;
+  for (const id of ["si-password", "fp-password", "fp-code", "rn-password", "ca-password", "ca-invite"]) $(id).value = "";
   if (appMode) return backToApp();
   if (tab === "account") { showTab("account"); return; }
   await connect(token);
 }
-/** The token is gone or dead: forget it and show the card. @param {string=} message Why, above the form. */
+/**
+ * The token is gone or dead: forget it and show the card.
+ *
+ * The button Sign out calls it without a word to the relay, so the iPhone and the other browsers stay signed in. Sign
+ * out everywhere comes here after `rotate` in the Python relay has ended every token, and `api`, `call` and `connect`
+ * come when the relay refuses one. `setToken` drops the question on the screen, and `showCard` takes a QR code away.
+ *
+ * @param {string=} message Why, above the form.
+ */
 function signedOut(message = "") {
   setToken(""); account = null;
-  for (const id of ["si-password", "fp-password", "ca-password", "pk-password"]) $(id).value = "";
+  for (const id of ["si-password", "fp-password", "rn-password", "ca-password", "pk-password"]) $(id).value = "";
   showCard("signin", message);
 }
 /**
  * Opens the practice tab with a token: from the practice link, the token field, localStorage or a sign-in.
  * One that is refused goes back to the card: in the token field's own words when a person brought it.
+ *
+ * `boot` calls it for a practice link and for a token kept from the last visit, the token field with what was pasted,
+ * `cameBack` when an old link reaches somebody signed in, and `signedIn` after a sign-in. It asks for a question only
+ * to learn whether the token is good: it shows the counts that come along, and `nextQuestion` asks again when Start is
+ * pressed. Without any reply the card says so and the token is kept; any other answer opens the practice tab, and a
+ * relay in trouble shows itself at the first question.
+ *
  * @param {string} candidate
  * @param {boolean=} typed It was typed in the field, or came with the link.
  */
@@ -832,11 +1080,18 @@ for (const name of ["practice", "history", "account"]) $("tab-" + name).addEvent
 
 // ----------------------------------------- sign-in: the card, and the way back to the app
 let appMode = null;       // { challenge, state } when the AskRelay app opened this page to sign in
-let cardMode = "signin";  // signin | create | forgot
+let cardMode = "signin";  // signin | create | forgot | renew (a new password, after the link of a reset mail)
 
 /**
  * Shows the sign-in card in place of everything else: the clock stops, a QR code goes away.
- * @param {string=} mode signin, create or forgot.
+ *
+ * `signedOut` ends here, and so does every step of a sign-in that needs another form: the tabs of the card, Forgot
+ * password, the mail of `sendLink`, a way back in `cameBack` or `renewPassword`. It sets `cardMode`, and `renderCard`
+ * draws what belongs to it. While the relay has not said what it offers, `loadWays` asks again beside this, and the
+ * card is drawn once more with the answer. The keyboard then goes to the first empty field, unless the buttons of a
+ * project stand above the form, or may still come.
+ *
+ * @param {string=} mode signin, create, forgot or renew.
  * @param {string=} notice A sentence above the form.
  */
 function showCard(mode = "signin", notice = "") {
@@ -846,37 +1101,98 @@ function showCard(mode = "signin", notice = "") {
   $("card-forms").hidden = false; $("continue-as").hidden = true; $("return-app").hidden = true;
   $("card-notice").textContent = notice;
   renderCard();
-  const empty = [...$("form-" + mode).querySelectorAll("input")].find(input => !input.value);
-  if (empty) empty.focus({ preventScroll: true });
+  if (!ways.known) loadWays();   // the relay did not say before: it may have started since
+  const empty = [...$("form-" + mode).querySelectorAll("input")].find(input => !input.value && !input.closest("[hidden]"));
+  // Beside a project the buttons come first, also when they are drawn a moment later: no keyboard over them.
+  const buttonsFirst = !ways.known || throughProject() && ["signin", "create"].includes(mode);
+  if (empty && !buttonsFirst) empty.focus({ preventScroll: true });
 }
-/** Draws the card for its mode, the language, the app's own sign-in and what passkeys can do here. */
+/**
+ * Shows a group of fields or hides it. Hidden, it is switched off too: no form waits for it.
+ *
+ * `renderCard` calls it for the groups that only some sign-ins need: the invite code, the name and password of the
+ * relay's own Create account, the name for a new account on the card of `renewPassword`, and the fields of a reset code
+ * from the Mac. What was typed stays in the fields while the group is away.
+ *
+ * @param {string} id
+ * @param {boolean} on
+ */
+function part(id, on) { $(id).hidden = !on; $(id).disabled = !on; }
+/**
+ * Draws the card for its mode, the language, the app's own sign-in and what passkeys can do here.
+ *
+ * It runs after everything that can change the card: `showCard` for another form, `applyLanguage` for another language,
+ * `askForWays` when the relay or the project has answered, `enter` when the relay wants an invite code or knows the
+ * email. It asks nobody and leaves what was typed alone, so it can run again while somebody types. `throughProject`
+ * decides most of it: with a project, Create account asks only for the email, and the name and the password come later,
+ * on the card of `renewPassword`.
+ */
 function renderCard() {
-  $("card-title").textContent = appMode ? t("title_app") : t(cardMode === "forgot" ? "title_forgot" : cardMode === "create" ? "create_account" : "sign_in");
-  for (const mode of ["signin", "create", "forgot"]) $("form-" + mode).hidden = mode !== cardMode;
-  $("mode-signin").setAttribute("aria-selected", cardMode !== "create");
-  $("mode-create").setAttribute("aria-selected", cardMode === "create");
-  $("token-details").hidden = !!appMode;   // the app signs in to an account, a pairing token is its own QR code
+  const online = throughProject(), creating = cardMode === "create", entering = creating || cardMode === "signin";
+  const titles = { signin: "sign_in", create: "create_account", forgot: "title_forgot", renew: "title_renew" };
+  $("card-title").textContent = t(appMode && entering ? "title_app" : titles[cardMode]);
+  for (const mode of Object.keys(titles)) $("form-" + mode).hidden = mode !== cardMode;
+  $("card-modes").hidden = cardMode === "renew";
+  $("rn-email").textContent = renewing ? t("renew_for", renewing.email) : "";
+  part("rn-name-part", !!renewing && renewing.first); $("rn-effect").hidden = !!renewing && renewing.first;
+  $("rn-submit").textContent = t(renewing && renewing.first ? "create_account" : "set_password");
+  $("mode-signin").setAttribute("aria-selected", !creating);
+  $("mode-create").setAttribute("aria-selected", creating);
+  part("invite-part", needsCode() && (creating || codeAsked && entering));
+  $("ca-invite").setAttribute("form", "form-" + cardMode); $("ca-invite").required = creating;   // who has an account needs none
+  $("providers").hidden = !(online && entering && (ways.google || ways.apple));
+  $("with-google").hidden = !ways.google; $("with-apple").hidden = !ways.apple;
+  $("si-help").textContent = t(online ? "password_online" : ways.url && !numericHost() ? "own_password" : "password_from");
+  $("ca-help").textContent = t(online ? "mail_will_come" : "no_email_sent");
+  part("ca-name-part", !online); part("ca-password-part", !online);
+  $("ca-submit").textContent = t(online ? "send_link" : "create_account");
+  part("fp-own", !online); part("fp-code-part", !online); $("fp-online").hidden = !online;
+  $("fp-submit").textContent = t(online ? "send_link" : "set_password");
+  $("own-part").hidden = !ways.url || numericHost() || cardMode === "renew";
+  $("own-toggle").textContent = t(own ? "use_online" : "use_own");
+  $("named-note").hidden = !(ways.url && numericHost() && entering);
+  if (!$("named-note").hidden) namedAddress($("named-note"));
+  $("token-details").hidden = !!appMode || cardMode === "renew";   // the app signs in to an account: a pairing token is its own QR code
   const passkeys = passkeyState() === "ok";
+  $("passkey-part").hidden = !passkeys && (online || !$("named-note").hidden);   // why not: only for those who may have one
   $("passkey-signin").hidden = !passkeys; $("passkey-why").hidden = passkeys;
   if (!passkeys) passkeyWhyNot($("passkey-why"));
   if (account && !$("continue-as").hidden) $("continue-text").textContent = t("continue_as", account.name, account.email);
 }
-/** Opened by the AskRelay app: hand it a one-time code bound to its PKCE challenge and go back. */
+/**
+ * Opened by the AskRelay app: hand it a one-time code bound to its PKCE challenge and go back.
+ *
+ * `signedIn` calls it when the app has opened the page, and the button Continue in AskRelay when somebody was signed in
+ * here already. `app_code` in the Python relay makes the code, which works for one minute. Opening the `askrelay://`
+ * link closes the app's sign-in sheet; the app compares the state (`PageSignIn.reply`) and trades the code with its
+ * verifier at `/v1/auth/exchange`. What the sheet had kept in `sessionStorage`, the storage of this tab alone, is
+ * removed: the app's sign-in is over.
+ */
 async function backToApp() {
   const made = await call("POST", "/v1/me/app-code", { challenge: appMode.challenge });
   const link = `askrelay://auth?code=${encodeURIComponent(made.code)}&state=${encodeURIComponent(appMode.state)}`;
+  sessionStorage.removeItem(APP);
   $("return-link").href = link;
   $("card-forms").hidden = true; $("continue-as").hidden = true; $("return-app").hidden = false;
   $("card-notice").textContent = "";
   location.href = link;   // a redirect without a tap can be blocked: the link above is the way back then
 }
-/** Signs in for the app: one tap when someone is signed in here, else the card. A link that is cut says so. */
+/**
+ * Signs in for the app: one tap when someone is signed in here, else the card. A link that is cut says so.
+ *
+ * `boot` calls it when the app has opened the page, and again after a reload, which finds the app's values in
+ * `sessionStorage`. It puts them there once they are checked, for the reload and for the way back from Google, where
+ * `signedIn` needs them to return to the app. With a token kept in this browser it asks the relay whose it is (`me`)
+ * and offers to continue as that person; otherwise the card shows the app's title, and `signedIn` leads to `backToApp`
+ * later.
+ */
 async function openForApp() {
   showSection("login");
   if (!/^[A-Za-z0-9_-]{43}$/.test(appMode.challenge) || !/^[A-Za-z0-9._~-]{1,200}$/.test(appMode.state)) {
     appMode = null;
     return showCard("signin", t("app_link_bad"));
   }
+  sessionStorage.setItem(APP, JSON.stringify(appMode));   // for the way back from Google, and for a reload
   if (token) {
     try {
       account = await call("GET", "/v1/me");
@@ -890,24 +1206,319 @@ async function openForApp() {
   showCard("signin");
 }
 
+// ---- through the relay's Supabase project, the OAuth2 server: Google, Apple, or an email that a mail has confirmed
+const PENDING = "askrelay.pending", APP = "askrelay.app";   // what must survive while Google or Apple has the word
+let ways = { known: false, code: true, url: "", key: "", page: "", google: false, apple: false };   // what the relay offers
+let buttons = null;       // ends when the project has said which buttons to draw
+let asking = null;        // loadWays() at work: whoever wants the same waits for the same answer
+let own = false;          // the person chose a password made on this relay instead
+let codeAsked = false;    // the relay wants an invite code for somebody who signs in for the first time
+/**
+ * What the link of a mail has opened, until a password is set: the session's two tokens, the email, whether the account
+ * is new (`first`), and the password once it is set.
+ * @type {?object}
+ */
+let renewing = null;
+
+/**
+ * Asks the relay how one can sign in here. Never throws: without an answer `ways.known` stays false.
+ *
+ * `boot` starts it before it acts on what the address brings, `showCard` again while the relay has not answered, and
+ * `cameBack` waits for it, because the address of the project comes with the answer. Whoever asks while a request is
+ * under way gets the same one, through `asking`.
+ *
+ * @return {Promise}
+ */
+function loadWays() { return asking ??= askForWays().catch(() => {}).finally(() => { asking = null; }); }
+/**
+ * The request of loadWays(). Which buttons to draw is the project's to say: that goes on after it.
+ *
+ * Only `loadWays` calls it. `auth_config` in the Python relay, by way of the Rust one, says whether a new account needs
+ * a code and gives the address and the public key of the project, all kept in `ways`. The question to the project
+ * itself (`/settings`) then runs on its own, and `buttons` holds it, so that `boot` can wait a moment for the buttons.
+ * Each answer redraws the card if it is on the screen.
+ */
+async function askForWays() {
+  const config = await call("GET", "/v1/auth/config", undefined, false);
+  ways = { ...ways, known: true, code: config.signup !== "open", url: config.supabase_url || "", key: config.supabase_key || "",
+           page: config.page_url || "" };
+  buttons = !ways.url ? null : project("GET", "/settings").then(({ external }) => {
+    ways.google = external.google === true; ways.apple = external.apple === true;
+    if (!$("login").hidden) renderCard();
+  }).catch(() => { /* no answer: the forms with an email stay, and say so when they are sent */ });
+  if (!$("login").hidden) renderCard();
+}
+/**
+ * Is this page open at a number instead of a name? No passkey works there, and Supabase sends nobody back to one.
+ *
+ * `throughProject` asks it, so at such an address the forms work with the relay's own accounts, and `renderCard` shows
+ * the way to a named address (`namedAddress`). `passkeyState` asks it too. The answer cannot change while the page is
+ * open.
+ *
+ * @return {boolean}
+ */
+function numericHost() { return /^[0-9.]+$|:/.test(location.hostname); }
+/**
+ * Do the forms on the card speak to the project, or to the relay's own accounts?
+ *
+ * `renderCard` asks it to choose the words and the buttons, and the email forms ask it again when they are sent: a yes
+ * leads to `project`, a no to `call`. It changes when `ways` is filled in, when somebody presses Use a password made on
+ * this relay (`own`), and when `enter` learns that an email already has an account made here.
+ *
+ * @return {boolean} true: to the project.
+ */
+function throughProject() { return !!ways.url && !own && !numericHost(); }
+/**
+ * Must a new account bring a code? The relay's own form confirms no email: beside a project it takes nobody without
+ * one.
+ *
+ * `renderCard` asks it before it shows the field for the code, `leaveFor` before it lets somebody go to Google or Apple
+ * from Create account, and the relay's own Create account form before it sends the code along. It says yes until the
+ * relay has said otherwise. The relay decides for itself all the same, in `_invite_for`.
+ *
+ * @return {boolean}
+ */
+function needsCode() { return ways.code || !!ways.url && !throughProject(); }
+/**
+ * Says which address to open in place of a number, as a link that keeps what the app has sent.
+ *
+ * `renderCard` calls it for the line above the forms when the relay has a project and the page was opened at a number.
+ * On the Mac itself the link leads to localhost, elsewhere to the relay's `PUBLIC_URL`, which came with
+ * `/v1/auth/config`. When that is a number too, the line names the setting to change. At the new address `boot` finds
+ * behind the `#` what the app had sent, and the app's sign-in goes on there.
+ *
+ * @param {HTMLElement} box
+ */
+function namedAddress(box) {
+  const local = location.hostname === "127.0.0.1" || location.hostname === "[::1]";
+  const address = local ? `http://localhost${location.port ? ":" + location.port : ""}` : ways.page.replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/:]*[a-z]/i.test(address)) { box.textContent = t("named_none"); return; }
+  const link = make("a", "", address + "/");
+  link.href = address + "/" + (appMode ? "#" + new URLSearchParams({ app_challenge: appMode.challenge, app_state: appMode.state }) : "");
+  box.replaceChildren(t("named_only"), link);
+}
+/**
+ * A request to the project: the JSON of a success, or a thrown { code, detail } like those of call(), the code behind
+ * "online:".
+ *
+ * It is the counterpart of `call`: the browser speaks to the Supabase project itself, and the relay sees none of these
+ * requests. `askForWays` asks it which buttons to draw, `sendLink` for a mail, the sign-in form for a session,
+ * `cameBack` whose a session is or what a code is worth, and `renewPassword` for the password and a renewed session.
+ * The key is the project's public one, which came from the relay with `/v1/auth/config`. A session that has ended
+ * counts as an expired link, and after 15 seconds without a reply the form says that the service does not answer.
+ *
+ * @param {string} method
+ * @param {string} path
+ * @param {object=} body
+ * @param {string=} bearer The access token of a session there.
+ * @return {Promise<object>}
+ */
+async function project(method, path, body, bearer = "") {
+  let response;
+  try {
+    response = await fetch(ways.url + path, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(15000), headers: {
+      apikey: ways.key, ...(body ? { "Content-Type": "application/json" } : {}), ...(bearer ? { Authorization: "Bearer " + bearer } : {}) } });
+  } catch { throw { code: "online:network" }; }
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) return data;
+  const code = /^(session|refresh_token)_/.test(data.error_code) ? "otp_expired" : data.error_code || "unknown";   // the link's session is over
+  throw { status: response.status, code: "online:" + code, detail: data.msg || "" };
+}
+/**
+ * Ends a session at the project: nothing there is needed any more, and the link of a mail leaves its session in the
+ * history of the browser. Sent also while the page is being left, and nobody waits for it.
+ *
+ * `enter` calls it as soon as the relay has given its own token, and `renewPassword` when the relay first wants a code
+ * or the password of an older account, because the sign-in card then starts afresh. The page also calls it while it is
+ * being left (`pagehide`) if a session of a mail's link is still open in `renewing`. The request is made with
+ * `keepalive`, so the browser sends it even when the page is already gone. In the tests the stand-in for the project
+ * counts these requests (`ended` in `web_signin.js`).
+ *
+ * @param {string} bearer Its access token.
+ */
+function leaveProject(bearer) {
+  fetch(ways.url + "/logout?scope=local", { method: "POST", keepalive: true, headers: { apikey: ways.key, Authorization: "Bearer " + bearer } }).catch(() => {});
+}
+/**
+ * The address the project sends people back to: this page.
+ *
+ * `leaveFor` and `sendLink` give it to the project, and Google, Apple or the link of a mail bring the browser back to
+ * it, where `boot` reads what was added to the address. It is the address this browser is at, localhost or the Mac's
+ * name, and only there does `cameBack` find again what `leaveFor` put into `localStorage`.
+ *
+ * @return {string}
+ */
+function home() { return location.origin + location.pathname; }
+/**
+ * Leaves for Google or Apple. They send the person back with a code: cameBack(). The secret of this sign-in (PKCE)
+ * stays in this browser: whoever picks the code up on its way back cannot use it.
+ *
+ * The buttons Continue with Google and Continue with Apple start it through `working`. Under Create account an invite
+ * code that is needed and missing stops it before anybody leaves. The secret and the invite code wait in `localStorage`
+ * under `askrelay.pending`, because nothing in the script's memory survives the way out; the app's values are in
+ * `sessionStorage` already, put there by `openForApp`. The last line loads the project's `/authorize` in this tab,
+ * which sends it on to Google or Apple, and `cameBack` takes over when it returns.
+ *
+ * @param {string} provider google or apple.
+ */
+async function leaveFor(provider) {
+  const invite = $("ca-invite").value.trim(), verifier = newId() + newId();
+  if (cardMode === "create" && needsCode() && !invite) throw { code: "invite_required" };
+  localStorage.setItem(PENDING, JSON.stringify({ verifier, invite }));
+  const query = new URLSearchParams({ provider, redirect_to: home(), code_challenge: verifier, code_challenge_method: "plain" });
+  if (crypto.subtle) {   // on https and localhost only. Elsewhere the secret itself goes, encrypted, to the project and to nobody else
+    query.set("code_challenge", toB64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    query.set("code_challenge_method", "s256");
+  }
+  if (provider === "google") query.set("prompt", "select_account");   // a shared computer: never the last one's account, unasked
+  location.href = `${ways.url}/authorize?${query}`;
+}
+/**
+ * Back from Google or Apple with a code, or opened by the link of a mail. The code opens a session at the project, and
+ * that one the relay. The link brings its session itself, because a mail is often read on another device: it leads to a
+ * password first.
+ *
+ * `boot` calls it when the address brings a code or an error from Google or Apple, or the session or the error of a
+ * mail's link. An error that reaches somebody signed in here, outside the app's sheet, just leads back to practice.
+ * Otherwise the card says that the sign-in is under way, and it waits for `loadWays` as long as it takes, because the
+ * project's address comes from the relay. A session from a link is shown to the project first (`/user`): one it does
+ * not know counts as an expired link, and a good one fills `renewing` and opens the card of `renewPassword`. The code
+ * from Google or Apple goes to the project with the secret from `localStorage`, and `enter` takes the session that
+ * comes back to the relay. Whatever fails ends on the sign-in card, with the reason at the top.
+ *
+ * @param {URLSearchParams} back What came back: `code`, `error`, or `access_token`, `refresh_token` and `type`.
+ */
+async function cameBack(back) {
+  if (back.has("error") && token && !appMode) return connect(token);   // an old link, and somebody is signed in: nothing to say
+  showCard("signin", t("signing_in")); $("card-forms").hidden = true;
+  const pending = JSON.parse(localStorage.getItem(PENDING) || "{}");
+  if (!ways.known) await loadWays();   // however long it takes: nothing can be done with the code before
+  if (!ways.url) return showCard("signin", ways.known ? "" : say({ code: "relay_down" }));
+  $("ca-invite").value = pending.invite || "";
+  try {
+    if (back.has("error")) throw { code: "online:" + (back.get("error_code") || back.get("error")) };   // its words are not shown: anyone can write a link
+    if (back.has("access_token")) {   // anybody can write a link with a session in it: the project says whose it is
+      const user = await project("GET", "/user", undefined, back.get("access_token")).catch(() => { throw { code: "online:otp_expired" }; });
+      renewing = { access_token: back.get("access_token"), refresh_token: back.get("refresh_token"), email: user.email,
+                   first: ["signup", "invite"].includes(back.get("type")), password: "" };
+      $("rn-password").value = $("rn-name").value = ""; $("rn-left").hidden = true;
+      return showCard("renew");
+    }
+    if (!pending.verifier) throw { code: "online:other_browser" };
+    await enter(await project("POST", "/token?grant_type=pkce", { auth_code: back.get("code"), code_verifier: pending.verifier }));
+  } catch (error) { if (error.code !== "signed_out") showCard("signin", say(error, "online")); }
+}
+/**
+ * Trades a session at the project for the relay's own token, once, and ends it there: from then on nothing here needs
+ * the project. Throws what the relay refuses. Then the card asks for what is missing: an invite code, or the password
+ * of an older account.
+ *
+ * `cameBack` brings the session of Google or Apple, the sign-in form one opened with a password, and `renewPassword`
+ * one renewed after a mail's link. The Rust relay passes the request on to `supabase` in the Python relay, which asks
+ * the project whose the session is and makes the account on a first visit. After a refusal such as `invite_required`
+ * the person signs in at the project again, because the relay has spent that session. When it has worked,
+ * `leaveProject` ends the session at the project without waiting, `askrelay.pending` is removed, and `signedIn` goes
+ * on.
+ *
+ * @param {{access_token: string}} session
+ */
+async function enter(session) {
+  const invite = $("ca-invite").value.trim();
+  let result;
+  try { result = await call("POST", "/v1/auth/supabase", { access_token: session.access_token, ...(invite ? { invite_code: invite } : {}) }, false); }
+  catch (error) {
+    if (error.code === "invite_required" || error.code === "invite_invalid") codeAsked = true;
+    if (error.code === "email_in_use") own = true;
+    renderCard();
+    throw error;
+  }
+  leaveProject(session.access_token);
+  localStorage.removeItem(PENDING);
+  await signedIn(result, result.created ? "account" : "practice");
+}
+/**
+ * Has the project send a mail with a link, for a new account or a lost password. Nothing is chosen before the link is
+ * opened: an address is proven first, so nobody can put a password of theirs on somebody else's. The answer is the same
+ * for any address.
+ *
+ * The forms Create account and Forgot password start it through `working` when `throughProject` says so; otherwise the
+ * same forms go to the relay's own routes. The invite code waits in `localStorage`, for the case that the link is
+ * opened in this browser. `/otp` makes the account at the project, or sends a link that signs in to the account an
+ * address has already; `/recover` sends the link for a lost password. Either link comes back to `boot`, and `cameBack`
+ * opens the card that asks for the password.
+ *
+ * @param {string} email
+ * @param {boolean} first A new account.
+ */
+async function sendLink(email, first) {
+  localStorage.setItem(PENDING, JSON.stringify({ invite: $("ca-invite").value.trim() }));   // for the link, if it is opened here
+  await project("POST", (first ? "/otp?" : "/recover?") + new URLSearchParams({ redirect_to: home() }), { email, ...(first ? { create_user: true } : {}) });
+  $("si-email").value = email; $("si-password").value = "";
+  showCard("signin", t(first ? "mail_sent" : "reset_sent", email));
+}
+/**
+ * Sets the password, then signs in with a session renewed a moment ago: the relay takes none older than five minutes,
+ * and ends every sign-in of before when it sees that this one began with the link of a mail. Sent again, it goes on
+ * where it stopped.
+ *
+ * `cameBack` has put the session of the link into `renewing`, and the button of that card starts this through
+ * `working`. The project sets the password, with the name for a new account, and renews the session; `enter` then takes
+ * the new session to the relay. Once the password is set, a line under the button says that the sign-in is not
+ * finished, until it is. When the relay wants an invite code or knows the email from an account made here,
+ * `leaveProject` ends the link's session and the sign-in card takes over, with the email in place.
+ */
+async function renewPassword() {
+  const password = $("rn-password").value;
+  if (renewing.password !== password) {
+    await project("PUT", "/user", { password, ...(renewing.first ? { data: { name: $("rn-name").value.trim() } } : {}) }, renewing.access_token);
+    renewing.password = password; $("rn-left").hidden = false;   // said until the rest has worked too
+  }
+  const { access_token, refresh_token } = await project("POST", "/token?grant_type=refresh_token", { refresh_token: renewing.refresh_token });
+  Object.assign(renewing, { access_token, refresh_token });
+  try { await enter(renewing); }
+  catch (error) {   // a code or the password of an older account is asked for on the other card, with the new password in place
+    if (!["invite_required", "invite_invalid", "email_in_use"].includes(error.code)) throw error;
+    leaveProject(renewing.access_token);   // the other card signs in afresh
+    $("si-email").value = renewing.email; $("si-password").value = own ? "" : password;
+    showCard("signin", say(error, "online"));
+  }
+  renewing = null;
+}
+
+// The link's session ends with the page, also when nobody has chosen a password.
+addEventListener("pagehide", () => { if (renewing) leaveProject(renewing.access_token); });
+for (const provider of ["google", "apple"])
+  $("with-" + provider).addEventListener("click", () => working($("providers"), $("provider-error"), "online", () => leaveFor(provider)));
+$("own-toggle").addEventListener("click", () => { own = !own; showCard(cardMode === "create" ? "signin" : cardMode); });
+$("form-renew").addEventListener("submit", event => {
+  event.preventDefault();
+  working(event.target, $("rn-error"), "online", renewPassword);
+});
+
 $("mode-signin").addEventListener("click", () => showCard("signin"));
 $("mode-create").addEventListener("click", () => showCard("create"));
 $("go-forgot").addEventListener("click", () => { if (!$("fp-email").value) $("fp-email").value = $("si-email").value; showCard("forgot"); });
 $("back-signin").addEventListener("click", () => showCard("signin"));
 $("form-signin").addEventListener("submit", event => {
   event.preventDefault();
-  working(event.target, $("si-error"), "", async () => signedIn(await call("POST", "/v1/auth/email/login",
-    { email: $("si-email").value, password: $("si-password").value }, false), "practice"));
+  const email = $("si-email").value, password = $("si-password").value;
+  if (throughProject()) working(event.target, $("si-error"), "online", async () =>
+    enter(await project("POST", "/token?grant_type=password", { email: email.trim(), password })));
+  else working(event.target, $("si-error"), "", async () =>
+    signedIn(await call("POST", "/v1/auth/email/login", { email, password }, false), "practice"));
 });
 $("form-forgot").addEventListener("submit", event => {
   event.preventDefault();
-  working(event.target, $("fp-error"), "", async () => signedIn(await call("POST", "/v1/auth/email/reset",
+  if (throughProject()) working(event.target, $("fp-error"), "online", () => sendLink($("fp-email").value.trim(), false));
+  else working(event.target, $("fp-error"), "", async () => signedIn(await call("POST", "/v1/auth/email/reset",
     { email: $("fp-email").value, code: $("fp-code").value, password: $("fp-password").value }, false), "practice"));
 });
 $("form-create").addEventListener("submit", event => {
   event.preventDefault();
-  working(event.target, $("ca-error"), "", async () => signedIn(await call("POST", "/v1/auth/email/signup",
-    { email: $("ca-email").value, password: $("ca-password").value, name: $("ca-name").value, invite_code: $("ca-invite").value }, false), "account"));
+  if (throughProject()) working(event.target, $("ca-error"), "online", () => sendLink($("ca-email").value.trim(), true));
+  else working(event.target, $("ca-error"), "", async () => signedIn(await call("POST", "/v1/auth/email/signup",
+    { email: $("ca-email").value, password: $("ca-password").value, name: $("ca-name").value,
+      ...(needsCode() ? { invite_code: $("ca-invite").value } : {}) }, false), "account"));
 });
 // The field takes the token alone, or the whole practice link ("…/#t=<token>").
 $("token-form").addEventListener("submit", event => {
@@ -920,22 +1531,51 @@ $("continue-go").addEventListener("click", () => working($("continue-as"), $("co
 $("continue-other").addEventListener("click", () => showCard("signin"));
 
 // ---------------------------------------------------------------- passkeys
-/** Bytes as base64url, which the passkey routes speak. @param {ArrayBuffer} buffer @return {string} */
+/**
+ * Bytes as base64url, which the passkey routes speak.
+ *
+ * `passkeySignIn` and `addPasskey` turn everything the browser has signed or made into text with it, for the JSON of
+ * the relay, which reads it back with `unb64url`. `leaveFor` writes the hash of its secret with it, for the address of
+ * the project.
+ *
+ * @param {ArrayBuffer} buffer
+ * @return {string}
+ */
 const toB64 = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-/** The bytes of a base64url text. @param {string} text @return {Uint8Array} */
+/**
+ * The bytes of a base64url text.
+ *
+ * It is the way back of `toB64`. `passkeySignIn` and `addPasskey` need the relay's challenge, a random text that the
+ * device signs, and the ids of the user and of the passkeys as bytes before they ask the browser.
+ *
+ * @param {string} text
+ * @return {Uint8Array}
+ */
 const fromB64 = text => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), ch => ch.charCodeAt(0));
 
 /**
  * Can this page use passkeys? They need a secure page whose host is a name: https://…, or
  * http://localhost. At 127.0.0.1 the browser offers them and then refuses ("invalid domain").
+ *
+ * `renderCard` shows or hides the passkey button of the sign-in form by it, and `renderAccount` the form that adds one.
+ * Where the answer is no, `passkeyWhyNot` says why. A yes is the browser's view only: `passkey_host` in the relay
+ * compares the page's address with `PUBLIC_URL` and may still refuse.
+ *
  * @return {string} ok, numeric (127.0.0.1 or [::1]: localhost is the way out) or insecure (any other reason).
  */
 function passkeyState() {
-  const host = location.hostname;
-  if (window.PublicKeyCredential && window.isSecureContext && !/^[0-9.]+$|:/.test(host)) return "ok";
-  return host === "127.0.0.1" || host === "[::1]" ? "numeric" : "insecure";
+  if (window.PublicKeyCredential && window.isSecureContext && !numericHost()) return "ok";
+  return location.hostname === "127.0.0.1" || location.hostname === "[::1]" ? "numeric" : "insecure";
 }
-/** Says why there is no passkey here, with a link to localhost if that helps. @param {HTMLElement} box */
+/**
+ * Says why there is no passkey here, with a link to localhost if that helps.
+ *
+ * `renderCard` calls it for the line under the sign-in form, `renderAccount` for the line in place of Add a passkey.
+ * The link opens the same relay, but for the browser it is another address with its own storage: whoever is signed in
+ * here signs in again there.
+ *
+ * @param {HTMLElement} box
+ */
 function passkeyWhyNot(box) {
   if (passkeyState() === "numeric") {
     const link = make("a");
@@ -943,7 +1583,14 @@ function passkeyWhyNot(box) {
     box.replaceChildren(t("passkey_numeric"), link);
   } else box.textContent = t("passkey_insecure");
 }
-/** Signs in with a passkey alone: it names the user, so no email is asked. */
+/**
+ * Signs in with a passkey alone: it names the user, so no email is asked.
+ *
+ * The button Sign in with a passkey starts it through `working`. `passkey_options` in the Python relay gives a
+ * challenge, the browser asks for Touch ID or Face ID and the device signs, and `passkey_login` checks the signature
+ * and hands out the token for `signedIn`. The script waits while the browser's window is open; a cancel there comes
+ * back as `NotAllowedError`, which `say` turns into a sentence of its own.
+ */
 async function passkeySignIn() {
   const options = await call("POST", "/v1/auth/passkey/options", undefined, false);
   const got = await navigator.credentials.get({ publicKey: { challenge: fromB64(options.challenge), rpId: options.rp_id,
@@ -957,6 +1604,10 @@ async function passkeySignIn() {
 /**
  * Makes a passkey on this device and adds it to the account. The relay checks the password first.
  * Throws the code old_browser when the browser cannot hand over the public key.
+ *
+ * The form Add a passkey on the Account tab starts it through `working`. `new_passkey_options` in the Python relay
+ * checks the password and gives a challenge, the device makes the passkey after Touch ID or Face ID, and `add_passkey`
+ * stores its public half. The reply is the whole account, so `renderAccount` draws the new list without asking again.
  */
 async function addPasskey() {
   const name = $("pk-name").value.trim();
@@ -980,6 +1631,11 @@ async function addPasskey() {
 }
 /**
  * Removes a passkey, once the person has confirmed.
+ *
+ * Each line that `renderAccount` draws has a button Remove, which calls it with its passkey. After the yes, `working`
+ * switches off the button of that line only, and `remove_passkey` in the Python relay deletes the passkey. The reply is
+ * the account without it, drawn at once; the device keeps its passkey, but the relay refuses it from then on.
+ *
  * @param {{id: string, name: string}} passkey
  * @param {HTMLElement} item Its line in the list.
  */
@@ -1009,6 +1665,11 @@ const PATIENCE = 5000;             // a request without a reply after this many 
 
 /**
  * Writes how practice is going, or nothing before a first answer.
+ *
+ * The relay counts and the page only writes: `practice_next` and `practice_attempt` send the numbers along with every
+ * question and every mark. `connect` shows them as the practice tab opens, and `nextQuestion` and `submit` keep them up
+ * to date.
+ *
  * @param {{attempts: number, accuracy: ?number}} stats accuracy: 0 to 1, null before a first answer.
  */
 function showStats(stats) {
@@ -1016,6 +1677,14 @@ function showStats(stats) {
 }
 /**
  * Sends a request until it works: again by itself after a failure, then each time the person asks for it.
+ *
+ * `nextQuestion` and `submit` send their requests through it. Each try goes out with `api` and has five seconds for a
+ * reply; after a failure `showToast` says that it tries again, after a wait that grows from half a second to two. When
+ * that has not helped, or the relay has refused for good, `tryAgain` holds the loop until somebody presses Try again.
+ * After every wait it compares `round`: `dropQuestion` has raised it if the question went, and then nothing more is
+ * sent or drawn. The same request goes out each time, so a reply that was only lost costs nothing: the relay knows the
+ * answer by its `attempt_id`.
+ *
  * @param {string} path
  * @param {object} options For fetch, the same at every try.
  * @param {string} failure The key of the sentence for the toast.
@@ -1040,6 +1709,11 @@ async function insist(path, options, failure) {
 }
 /**
  * Opens the toast, or changes what it says.
+ *
+ * `insist` opens it while it tries again by itself, and `tryAgain` when somebody has to decide. It stands inside the
+ * practice tab, so another tab hides it without closing it. `insist` closes it when a reply has come, and
+ * `dropQuestion` when the question goes.
+ *
  * @param {string} key A key of T. Kept on the element: applyLanguage() translates an open toast.
  * @param {boolean=} failed With the two buttons.
  */
@@ -1048,20 +1722,42 @@ function showToast(key, failed = false) {
   $("toast").classList.toggle("failed", failed);
   $("toast").hidden = false;
 }
-/** Says what failed and waits. @param {string} failure A key of T. @return {Promise} Ends on Try again, never on Quit. */
+/**
+ * Says what failed and waits.
+ *
+ * Only `insist` calls it, and waits until the promise ends; then its tries begin anew. The button keeps one `onclick`
+ * at a time, so each call replaces the last. After Quit the promise is left behind for good: `dropQuestion` has cleared
+ * the page, and the next question makes its own request.
+ *
+ * @param {string} failure A key of T.
+ * @return {Promise} Ends on Try again, never on Quit.
+ */
 function tryAgain(failure) {
   showToast(failure, true);
   $("toast-again").focus();
   return new Promise(resolve => { $("toast-again").onclick = () => { showToast("retrying"); resolve(); }; });
 }
-/** Back to the page as it was before Start: no question, no clock, no toast, nothing sent again. */
+/**
+ * Back to the page as it was before Start: no question, no clock, no toast, nothing sent again.
+ *
+ * The button Quit on the toast calls it, and `setToken` at every sign-in and sign-out. A request of `insist` may be
+ * under way or waiting at that moment: after its wait it compares `round`, sees that the question has gone, and stops.
+ * What the relay has received by then still counts there.
+ */
 function dropQuestion() {
   round++; current = null; answered = false;
   stopTimer();
   $("quiz").hidden = $("empty").hidden = $("toast").hidden = true;
   $("next").textContent = t("start"); $("next").disabled = false;
 }
-/** Gets a question that fits the filters, shows it and starts its clock. Says so when there is none. */
+/**
+ * Gets a question that fits the filters, shows it and starts its clock. Says so when there is none.
+ *
+ * The button Start, later Next question, calls it. `insist` brings the question from `practice_next` in the Python
+ * relay, without its answer. Language and kind are read when the request leaves and the time limit when the question is
+ * shown, so a change while a question runs counts for the next one. `startTimer` comes last, once everything is on the
+ * screen, so a slow relay costs nobody time; a choice, the typed word or the end of the time then leads to `submit`.
+ */
 async function nextQuestion() {
   $("next").disabled = true;   // a double click asks for one question
   const query = new URLSearchParams({ lang: $("f-lang").value, kind: $("f-kind").value });
@@ -1090,10 +1786,24 @@ async function nextQuestion() {
   if (isBlank) $("q-input").focus();
   startTimer(Number($("f-deadline").value));
 }
-/** Starts the clock. At 0 the empty answer is sent. @param {number} seconds The limit. */
+/**
+ * Starts the clock. At 0 the empty answer is sent.
+ *
+ * `nextQuestion` calls it as its last step. `submit` takes the time of the answer from `startedAt` and sends `limit`
+ * along, so the relay learns what this question was given. `tick` then asks the browser for one frame after another,
+ * beside everything the person does, until `stopTimer` cancels it or the time is up.
+ *
+ * @param {number} seconds The limit.
+ */
 function startTimer(seconds) {
   startedAt = performance.now(); limit = seconds;
-  /** Draws the time left, frame by frame. With reduced motion the bar moves by whole seconds. */
+  /**
+   * Draws the time left, frame by frame. With reduced motion the bar moves by whole seconds.
+   *
+   * `startTimer` calls it once, then the browser before each picture it draws. The time left is worked out from the
+   * clock at every call, so a skipped picture changes nothing. A browser stops calling it in a tab nobody sees; when
+   * the tab is seen again, the first call already knows whether the time is up.
+   */
   const tick = () => {
     const left = Math.max(0, seconds - (performance.now() - startedAt) / 1000);
     drawClock((still.matches ? Math.ceil(left) : left) / seconds, left <= seconds * 0.25 ? "low" : "", Math.ceil(left));
@@ -1102,10 +1812,20 @@ function startTimer(seconds) {
   };
   tick();
 }
-/** Stops the clock where it is. */
+/**
+ * Stops the clock where it is.
+ *
+ * `submit` calls it the moment an answer is given, before the relay hears of it, so the wait for the reply is not
+ * counted. `showCard` and `dropQuestion` call it when the question goes. It cancels the frame that `tick` has asked
+ * for, and with it the whole chain.
+ */
 function stopTimer() { cancelAnimationFrame(timer); }
 /**
  * Draws the deadline bar and its number.
+ *
+ * While a question runs, `startTimer` calls this on every frame. Once the answer is in, `submit` calls it one last time
+ * to show how much of the limit was used. It only draws, and never stops the clock: that is the work of `stopTimer`.
+ *
  * @param {number} share The filled part, 0 to 1.
  * @param {string} state "", low, in-time or late.
  * @param {number|string} seconds Those left, or those the answer took, already written with one decimal.
@@ -1115,12 +1835,26 @@ function drawClock(share, state, seconds) {
   $("bar").className = "bar " + state;
   $("q-clock").textContent = t("seconds", seconds);
 }
-/** A new id: a UUID, as 32 digits. crypto.randomUUID needs https, which http://<mac>.local lacks. @return {string} */
+/**
+ * A new id: a UUID, as 32 digits. crypto.randomUUID needs https, which http://<mac>.local lacks.
+ *
+ * `submit` makes one for every answer, and the relay stores it as the id of the attempt (`insert_attempt`), so an
+ * answer that arrives twice is there once. `leaveFor` joins two of them into the secret of a sign-in.
+ *
+ * @return {string}
+ */
 function newId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 /**
  * Sends the answer and shows the mark. Only the first one counts. Sent again, it keeps its id: the relay stores it once.
+ *
+ * A click on a choice, the form of a blank or `tick` at the end of the time calls it, and two of them can come close
+ * together. `answered` is set before anything is awaited, so the later one finds it and returns. `insist` then sends
+ * the answer to `practice_attempt` in the Python relay, which alone knows what is right. Its reply brings the mark, the
+ * explanation and the new counts, and Next question is ready. If the person has quit or signed out meanwhile, nothing
+ * comes back and nothing is drawn.
+ *
  * @param {string} given A choice's label, or what was typed. "" when the time ran out.
  * @param {boolean=} timedOut
  */
@@ -1155,7 +1889,15 @@ $("toast-quit").addEventListener("click", () => { dropQuestion(); $("next").focu
 $("q-blank").addEventListener("submit", event => { event.preventDefault(); submit($("q-input").value); });
 
 // --------------------------------------------- history: past questions and the search
-/** Lists past questions, or says there are none. @param {Array<object>} items As the relay sends them. */
+/**
+ * Lists past questions, or says there are none.
+ *
+ * `loadHistory` calls it with the latest questions, the search form with the closest in meaning. The photos are not
+ * loaded with the list: each button asks for its own when it is pressed, through `api`, because `question_image` in the
+ * Python relay wants the token too. If that fails, a dash takes the place of the button's name.
+ *
+ * @param {Array<object>} items As the relay sends them.
+ */
 function renderList(items) {
   const list = $("list"); list.replaceChildren();
   if (!items.length) { list.append(make("p", "soft", t("nothing"))); return; }
@@ -1176,7 +1918,13 @@ function renderList(items) {
     list.append(item);
   }
 }
-/** Lists the latest questions. */
+/**
+ * Lists the latest questions.
+ *
+ * `showTab` calls it each time the History tab is opened, and the search form when it is sent empty. `questions` in the
+ * Python relay answers, newest first, and `renderList` replaces the list of before. Unlike practice nothing is sent
+ * again: when the request fails, the old list simply stays.
+ */
 async function loadHistory() { renderList(await (await api("/v1/questions")).json()); }
 
 $("search-form").addEventListener("submit", async event => {
@@ -1189,16 +1937,32 @@ $("search-form").addEventListener("submit", async event => {
 // --------------------------- account: the facts, the passkeys' list, Connect an iPhone
 let qrTimer = 0;
 
-/** Draws the Account tab from `account`. Nothing to draw while signed out. */
+/**
+ * Draws the Account tab from `account`. Nothing to draw while signed out.
+ *
+ * `loadAccount` calls it before and after it asks the relay, `addPasskey` and `removePasskey` with the account that
+ * came back, and `applyLanguage` for another language. The kind of account decides what is shown: one made by
+ * `app.pair` has no email, and one that came through the project has no card for passkeys. The buttons Remove made here
+ * lead to `removePasskey`.
+ */
 function renderAccount() {
   if (!account) return;
   const paired = account.email === null;   // a user made by app.pair: a name and a token
   $("acc-name").textContent = account.name;
   $("acc-email").textContent = account.email || ""; $("acc-email").hidden = paired; $("acc-email-label").hidden = paired;
   $("acc-methods").textContent = account.methods.map(method => t("method_" + method)).join(", ") || t("method_pair");
-  $("passkeys-card").hidden = paired;
+  $("passkeys-card").hidden = paired || account.methods.join() === "supabase";   // a passkey belongs to a password of this relay
   const list = $("passkey-list"); list.replaceChildren();
-  /** A date as people write it. @param {string} iso @return {string} */
+  /**
+   * A date as people write it.
+   *
+   * Each line of the list of passkeys uses it, for the day the passkey was added and the day it last signed somebody
+   * in. The relay sends moments in UTC, and the browser turns them into the day where the person is. A change of `ui`
+   * reaches the dates through `applyLanguage`, which has the list drawn again.
+   *
+   * @param {string} iso
+   * @return {string}
+   */
   const day = iso => new Date(iso).toLocaleDateString(ui, { dateStyle: "medium" });
   for (const passkey of account.passkeys) {
     const item = make("li"), text = make("span"), remove = make("button", "", t("remove"));
@@ -1216,20 +1980,38 @@ function renderAccount() {
   $("passkey-local").hidden = location.hostname !== "localhost";
   if ([T.en.passkey_default, T.fr.passkey_default, ""].includes($("pk-name").value)) $("pk-name").value = t("passkey_default");
 }
-/** Draws what is known at once, then what the relay says now. */
+/**
+ * Draws what is known at once, then what the relay says now.
+ *
+ * `showTab` calls it every time the Account tab is opened. After a sign-in `account` is there already and shows at
+ * once; after a visit that began with a kept token the tab fills when the reply is there. `me` in the Python relay
+ * answers, so a passkey added or used elsewhere meanwhile shows too. A refused token needs no word here: `call` has
+ * shown the sign-in card.
+ */
 async function loadAccount() {
   renderAccount();
   try { account = await call("GET", "/v1/me"); renderAccount(); $("acc-error").textContent = ""; }
   catch (error) { if (error.code !== "signed_out") $("acc-error").textContent = say(error); }
 }
 
-/** Takes the QR code and its link off the page. */
+/**
+ * Takes the QR code and its link off the page.
+ *
+ * `tick` in `showQr` calls it at 0:00, and `resetQr` whenever the code has to go earlier. The timer stops first, so no
+ * `tick` writes into an empty box. It only clears the screen: the code itself dies in the relay, when its two minutes
+ * are over or when it has been used.
+ */
 function stopQr() {
   clearInterval(qrTimer); qrTimer = 0;
   $("qr-box").hidden = true; $("qr-img").removeAttribute("src");
   $("qr-link").removeAttribute("href"); $("qr-link").textContent = "";
 }
-/** Back to the button alone: no code, no message. */
+/**
+ * Back to the button alone: no code, no message.
+ *
+ * `showQr` calls it before it asks for a new code. `showCard` calls it when the card comes back, at a sign-out for
+ * instance, and a code that was on the screen goes with it.
+ */
 function resetQr() {
   stopQr();
   $("qr-expired").hidden = true; $("qr-show").hidden = false;
@@ -1239,6 +2021,11 @@ function resetQr() {
  * Asks for a one-time code and shows it as a QR code, unless it leads to an address no phone can reach.
  * Every code is a live sign-in, so nothing is renewed silently: at 0:00 it is gone, and a new one is
  * asked for by hand.
+ *
+ * The buttons Show a QR code and New code start it through `working`. `app_code` in the Python relay makes the code,
+ * the link and the picture. The iPhone's camera opens the link in the app, which trades the code at
+ * `/v1/auth/exchange`; the page hears nothing of that and goes on counting down. `tick` runs four times a second beside
+ * everything else, also behind another tab, until `stopQr` ends it.
  */
 async function showQr() {
   resetQr();
@@ -1254,7 +2041,13 @@ async function showQr() {
   $("qr-link").href = made.link; $("qr-link").textContent = made.link;
   $("qr-show").hidden = true; $("qr-box").hidden = false;
   const end = Date.now() + made.expires_in * 1000;
-  /** Draws the time left, in the language of the moment. At 0:00 the code goes away. */
+  /**
+   * Draws the time left, in the language of the moment. At 0:00 the code goes away.
+   *
+   * `showQr` calls it once, then a timer does, until `stopQr` clears it. It compares with the time the code ends
+   * instead of counting, so a browser that slows the timer of a hidden tab cannot stretch the code's life on the
+   * screen. At the end the button New code gets the keyboard, and pressing it starts `showQr` again.
+   */
   const tick = () => {
     const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
     $("qr-clock").textContent = t("qr_clock", `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`);
@@ -1276,22 +2069,43 @@ $("sign-out-all").addEventListener("click", async () => {
 for (const id of ["qr-show", "qr-new"]) $(id).addEventListener("click", () => working($(id).parentElement, $("qr-error"), "", showQr));
 
 // ------------------------------------------------------------------- start
-/** Opens the page where its address says: the app's sign-in, a practice link, an invite, or as it was left. */
-function boot() {
-  // Fragments are read once and removed: nothing secret stays in the address bar.
-  const fragment = new URLSearchParams(location.hash.slice(1));
-  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-  appMode = null;
-  if (fragment.get("app_challenge")) {     // opened by the AskRelay app, to sign in
-    appMode = { challenge: fragment.get("app_challenge"), state: fragment.get("app_state") || "" };
-    return openForApp();
+/**
+ * Opens the page where its address says: back from Google, Apple or a mail, the app's sign-in, a practice link, an
+ * invite, or as it was left.
+ *
+ * It runs as the last line of the script, and again when a link with a `#` is opened in a tab that shows the page
+ * already. It reads what the app's sheet sent, from the address or from `sessionStorage`, and starts `loadWays`, which
+ * goes on beside everything else. A sign-in on its way back goes to `cameBack` first, then a practice link to
+ * `connect`, after a question when it belongs to another user than the one signed in. A token kept from the last visit
+ * opens practice at once, unless the app or an invite has opened the page. Only the card waits, at most a second and a
+ * half, so that it is drawn once with the project's buttons.
+ */
+async function boot() {
+  // Both are read once and removed: nothing secret stays in the address bar.
+  const fragment = new URLSearchParams(location.hash.slice(1)), query = new URLSearchParams(location.search);
+  if (location.hash || location.search) history.replaceState(null, "", location.pathname);
+  // The app's sheet says so in its address, and remembers it: after a reload, and back from Google.
+  const waiting = JSON.parse(sessionStorage.getItem(APP) || "null");
+  appMode = fragment.get("app_challenge") ? { challenge: fragment.get("app_challenge"), state: fragment.get("app_state") || "" } : waiting;
+  const ready = loadWays();
+  if (query.has("code") || query.has("error")) return cameBack(query);
+  if (fragment.has("error") || ["signup", "invite", "magiclink", "recovery"].includes(fragment.get("type")) && fragment.has("access_token"))
+    return cameBack(fragment);             // the link of a mail
+  const given = fragment.get("t");         // the practice link of app.pair
+  if (given) {                             // the first 32 digits are the user: a stranger's link changes nobody's account unasked
+    if (token && given.slice(0, 32) !== token.slice(0, 32) && !confirm(t("other_account"))) return connect(token);
+    appMode = null; sessionStorage.removeItem(APP);
+    return connect(given, true);
   }
-  if (fragment.get("t")) return connect(fragment.get("t"), true);   // the practice link of app.pair
+  if (token && !appMode && !fragment.get("invite")) return connect(token);
+  // The card is drawn once, with its buttons. A slow project holds nobody up.
+  await Promise.race([ready.then(() => buttons), new Promise(resolve => setTimeout(resolve, 1500))]);
+  if (appMode) return openForApp();        // opened by the AskRelay app, to sign in
   if (fragment.get("invite")) {            // the link app.account invite prints
     $("ca-invite").value = fragment.get("invite");
+    own = !ways.code;                      // beside a project that lets everyone in, only the relay's own form asks for a code
     return showCard("create");
   }
-  if (token) return connect(token);
   showCard("signin");
 }
 applyLanguage();

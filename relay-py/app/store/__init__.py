@@ -19,11 +19,21 @@ async def start() -> None:
     """Make the storage ready: migrations applied, connection pool open, photo bucket there.
 
     No error is caught: without the database and the photo store, neither the relay nor a command starts.
+
+    `lifespan` calls this when the relay starts, after `config.check`, and so does the `main` of `app.account`, of
+    `app.pair` and of `app.purge`, each in its own process. `db.start` applies the migrations before it opens the pool,
+    so a command can be the first to build the tables; `ensure_bucket` runs on a thread afterwards. On a new database
+    the Rust relay waits for this: it checks the migrations and refuses to start without them.
     """
     await db.start()
     await asyncio.to_thread(photos.ensure_bucket)
 
 
 async def stop() -> None:
-    """Close the connection pool."""
+    """Close the connection pool.
+
+    `lifespan` calls this as the last step of a shutdown, after the task of `embed_missing` is cancelled, and every
+    command of `app.account`, `app.pair` and `app.purge` calls it in its `finally`, so the connections close even after
+    a `SystemExit`. It hands over to `db.stop`, which closes the pool if it was ever opened.
+    """
     await db.stop()

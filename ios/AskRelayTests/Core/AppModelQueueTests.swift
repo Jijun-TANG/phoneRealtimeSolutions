@@ -20,12 +20,24 @@ struct AppModelQueueTests {
     let rest = Array(Samples.askStreamLines.suffix(4))
 
     /// Every ask request the relay has received, retries included.
+    ///
+    /// Each question goes out in a task of its own, so the tests wait with `until` until this list has grown, and later
+    /// check that it has not grown any further. It is `Bench.sent` for the ask route of the one session the bench
+    /// knows.
     private var asksSent: [URLRequest] { bench.sent("POST", Bench.asksPath) }
 
     /// The asks these requests were for, in the order they came in.
+    ///
+    /// The `Idempotency-Key` of a request is the id of its card, in lower case. So the list shows in which order the
+    /// line was served, and for a question that was tried again it shows that all its requests are one ask for the
+    /// relay.
     private var keysSent: [String?] { asksSent.map { $0.value(forHTTPHeaderField: "Idempotency-Key") } }
 
     /// A signed-in phone with an open session, and no warm-up calls.
+    ///
+    /// Nearly every test of this suite begins with this. It takes a phone from `Bench.signedIn`, scripts the replies to
+    /// the asks, and lets `AppModel.prepare` open the session, so that a question sent later only has to make its own
+    /// request. `pause` stops the warm-up loop straight away, before the test begins to count.
     ///
     /// - Parameter replies: `FakeTransport.Reply...`, what the relay answers to the asks, in order.
     /// - Returns: `AppModel`.
@@ -38,6 +50,10 @@ struct AppModelQueueTests {
     }
 
     /// Sends a question of one photo, the way the buttons do.
+    ///
+    /// It goes through `AppModel.shutter`, `photoTaken` and `sendPages`, and it does not wait for the ask. When it
+    /// returns, the card is on top of the list, and the question is on its way or in line. The tests keep the id to
+    /// look for it in `asking`, in `queue` and in `keysSent`.
     ///
     /// - Parameters:
     ///   - text: `String`, in place of the photo.
@@ -55,6 +71,10 @@ struct AppModelQueueTests {
 
     /// Waits for something the model does in a task of its own.
     ///
+    /// The test and the model share the main actor, which runs one piece of code at a time, so the model only gets on
+    /// while the test sleeps. That is why there is a pause of a millisecond after every look. A condition that never
+    /// comes true ends the test with a failure instead of letting it hang.
+    ///
     /// - Parameter condition: `() -> Bool`.
     /// - Throws: when it is not true after two seconds.
     private func until(_ condition: () -> Bool) async throws {
@@ -63,6 +83,9 @@ struct AppModelQueueTests {
     }
 
     /// One ask of the list.
+    ///
+    /// An `AskItem` is a value, so what a test holds is a copy from one moment. It calls this again after a step to see
+    /// the card as it is now, and can then compare it with the copy from before.
     ///
     /// - Parameters:
     ///   - id: `UUID`.
@@ -74,6 +97,10 @@ struct AppModelQueueTests {
     }
 
     /// The lines of a `done` event.
+    ///
+    /// The captured stream always ends well, so a test puts these lines in its place when a question has to fail, to be
+    /// refused or to lose its photos. `phone` scripts them as part of a stream, and in the app `AskItem.apply` reads
+    /// them as the end of the ask. The one issue, "cut", is what a failed card then says.
     ///
     /// - Parameters:
     ///   - status: `String`.
@@ -87,6 +114,12 @@ struct AppModelQueueTests {
 
     /// The camera and Send are never blocked. The relay gets one question at a time, in the order of sending, the next
     /// one the moment an answer is there.
+    ///
+    /// The scripted relay accepts the first question and then keeps its stream open, so this question holds the slot,
+    /// the one place for a question that waits for its answer, as long as the test likes. Two more are sent meanwhile,
+    /// the last one straight from the shutter, and both must stand in line. Then the test lets the answers arrive one
+    /// after the other with `resume`. Each time `AppModel.apply` calls `free`, which takes the next id from the line
+    /// and sends it. At the end the keys and the photos of the three requests must come in the order of the taps.
     @Test func questionsGoOutOneByOneInTheOrderTheyWereSent() async throws {
         let model = await phone(.stream(accepted, then: .hang))
         let first = try send("A", with: model)
@@ -113,6 +146,11 @@ struct AppModelQueueTests {
     }
 
     /// The slot belongs to the question that waits: the end of an earlier one's review is not its answer.
+    ///
+    /// Two streams are open at once here. The first question has its answer, so the second has gone out, while the
+    /// review of the first is still on its way. Then the test ends the first stream: its `done` reaches `AppModel.free`
+    /// too, which must see that the slot belongs to another question by now. The third one has to stay in line, and the
+    /// 20 milliseconds give a wrong request the time to show. Only the answer to the second lets it go.
     @Test func theEndOfAReviewMakesNoRoomWhileANewerQuestionWaits() async throws {
         let model = await phone(.stream(accepted + answer, then: .hang), .stream(accepted, then: .hang))
         let first = try send("A", with: model)
@@ -133,6 +171,10 @@ struct AppModelQueueTests {
 
     /// Whatever ends a question without an answer, the next one goes out.
     ///
+    /// It runs once for each ending in the list. They leave `AppModel.run` by different doors: a `done` that reports a
+    /// failure goes through `apply`, a refusal of the relay through `fail`, and a cancelled request straight to `free`.
+    /// The second question stands in line from the start, and that it is answered proves that each door makes room.
+    ///
     /// - Parameter ending: `FakeTransport.Reply`.
     @Test(arguments: [
         FakeTransport.Reply.stream(done("failed")), .stream(done("refused")), .status(500, detail: "broken"),
@@ -148,6 +190,11 @@ struct AppModelQueueTests {
     }
 
     /// The stream of a cancelled task ends without an error, and the question must not keep the others waiting.
+    ///
+    /// The first question goes straight to `AppModel.ask`, because the test needs its task. Its stream hangs after
+    /// `accepted`, the second question stands in line, and then the test cancels the task. The loop in `AppModel.run`
+    /// just ends, so `run` has to look for the cancel itself before it calls `free`. That the second question is
+    /// answered is the proof.
     @Test func aCancelledQuestionLetsTheNextOneGo() async throws {
         let model = await phone(.stream(accepted, then: .hang), .stream(accepted + answer + rest))
         let task = model.ask(jpegs: [Data("A".utf8)], tapped: .now)
@@ -160,6 +207,11 @@ struct AppModelQueueTests {
 
     /// The relay counts from the moment it gets the question, so the phone does too: the wait in line is not on the
     /// clock. A question that did not wait keeps the clock of its tap.
+    ///
+    /// Both questions are given a tap that lies 20 seconds back, twice the time limit. The first goes out at once and
+    /// keeps that tap, so its answer counts as late. The second stands in line until the test lets the first answer
+    /// arrive with `resume`; then `AppModel.free` sets its start to now and sends it, and its answer is in time. The
+    /// countdown on the card runs from the same start.
     @Test func theClockOfAQuestionInLineStartsWhenItGoesOut() async throws {
         let model = await phone(.stream(accepted, then: .hang), .stream(accepted + answer + rest))
         let tapped = ContinuousClock.now - .seconds(20)
@@ -175,6 +227,11 @@ struct AppModelQueueTests {
     }
 
     /// The list is cut at 50 cards, oldest first, but never by a question that has no answer yet.
+    ///
+    /// First the test asks 51 questions and waits for each answer, and 50 cards are left. Then the relay is scripted to
+    /// keep its stream open, and 60 more questions are sent without waiting: one is on its way, the others stand in
+    /// line. For each of them `AppModel.ask` drops a card that has its answer, and when there is none left the list
+    /// simply grows. At the end it holds the 60 questions that wait and nothing else.
     @Test func theListNeverDropsAQuestionThatStillWaits() async throws {
         let model = await phone(.stream(accepted + answer + rest))
         for _ in 0..<51 { await model.ask(jpegs: [Data("done".utf8)], tapped: .now).value }
@@ -190,6 +247,12 @@ struct AppModelQueueTests {
     }
 
     /// Nothing of the old session is left, and what it still has on the wire can neither make room nor take the slot.
+    ///
+    /// It runs once for each way an old stream can end: well, with a 404, with a 401. Question A is still under way
+    /// when `AppModel.newSession` clears the list, and nobody cancels its task, so it goes on beside the new session. C
+    /// is sent and D stands in line before the test lets the old stream end. `AppModel.apply` and `AppModel.run` must
+    /// then see that their question is gone, and neither give the slot to D, nor open another session, nor ask `/v1/me`
+    /// about the token.
     ///
     /// - Parameter ending: `RelayError?`, how the old stream breaks, nil for an answer and an end in good order.
     @Test(arguments: [nil, RelayError.http(404, "unknown session"), RelayError.http(401, "")] as [RelayError?])
@@ -218,6 +281,11 @@ struct AppModelQueueTests {
     }
 
     /// The other two ways to leave a session empty the line as well.
+    ///
+    /// A second relay is saved on the phone before `phone` signs in to the usual one. The loop fills the slot and the
+    /// line twice, and leaves once through `AppModel.select` and once through `AppModel.signOut`. Both end in
+    /// `AppModel.resetSession`, which empties the slot, the line and the list in one go on the main actor, so no
+    /// question can slip in between.
     @Test func anotherRelayAndSigningOutEmptyTheLine() async throws {
         let other = bench.save(RelayProfile(name: "Other", kind: "mac", baseURL: Bench.secure), token: "tok-2")
         let model = await phone(.stream(accepted, then: .hang))
@@ -231,6 +299,12 @@ struct AppModelQueueTests {
     }
 
     /// The first question was still opening its session when another relay was chosen: that session is not for it.
+    ///
+    /// Three replies are scripted for `POST /v1/sessions`: a quick one for `prepare`, a slow one, and one with another
+    /// id for the other relay. The new subject makes the ask open a session of its own, and while that takes its 60
+    /// milliseconds the test selects the other relay. When the slow reply arrives, `AppModel.ensureSession` sees that
+    /// its relay is no longer the active one and gives up as if it had been cancelled. The session of the other relay
+    /// stays, and the question is never sent.
     @Test func aSessionOpenedOnTheRelayLeftBehindIsNotUsed() async throws {
         let other = bench.save(RelayProfile(name: "Other", kind: "mac", baseURL: Bench.secure), token: "tok-2")
         let (model, _) = bench.signedIn()
@@ -253,6 +327,10 @@ struct AppModelQueueTests {
     }
 
     /// A relay's number is compared, never converted: `Int(1e300)` stops the app.
+    ///
+    /// The captured reply is changed before it is scripted: its default is far too large, and some of its limits make
+    /// no sense. `AppModel.ensureSession` keeps the limits between a second and an hour. Neither the 45 seconds stored
+    /// on the phone nor the relay's default is among them, so the first limit that is left becomes the setting.
     @Test func aDefaultTimeLimitThatIsNoWholeNumberDoesNotStopTheApp() async {
         bench.defaults.set(45, forKey: "deadline")
         bench.save(RelayProfile(name: "Studio", kind: "mac", baseURL: Bench.mac))
@@ -269,6 +347,12 @@ struct AppModelQueueTests {
     // MARK: Try again
 
     /// The answer of the first try may be wrong or late: nothing of it is left, and the countdown starts again.
+    ///
+    /// The first stream brings an answer, a timeout and then a failure, so that the card has something to lose.
+    /// `AppModel.retry` puts a new `AskItem` under the same id and sends it; called a second time it finds the card
+    /// waiting and does nothing. The instruction in the settings was changed in between, and still both requests carry
+    /// the old one, because the card keeps its own note. The second stream stays open until the test has compared the
+    /// fresh card, and then its answer arrives in time.
     @Test func aRetryStartsAfreshWithTheSameKeyAndPhotos() async throws {
         let model = await phone(
             .stream(accepted + answer + ["event: timeout", "data: {}"] + Self.done("failed")),
@@ -299,6 +383,12 @@ struct AppModelQueueTests {
     }
 
     /// A question tried again waits for its turn like a new one.
+    ///
+    /// The first question fails, and the second takes the slot with a stream that stays open. `AppModel.retry` can now
+    /// only put the first one in line, with the words typed for the model; called again with other words it changes
+    /// nothing. When the test lets the answer to the second arrive, `AppModel.free` sends the first question again. Its
+    /// card keeps its place below the newer one, and in the request the words stand behind the sentence that every note
+    /// begins with.
     @Test func aRetryStandsInLine() async throws {
         let model = await phone(
             .stream(Self.done("failed")), .stream(accepted, then: .hang), .stream(accepted + answer + rest))
@@ -317,6 +407,12 @@ struct AppModelQueueTests {
 
     /// What is typed on Try again goes out behind the note, trimmed. The next words take its place, and nothing typed
     /// means the ask as it was. The field shows what went out last.
+    ///
+    /// The one scripted stream ends in a failure and stays for every request, so the same card can be tried again as
+    /// often as the test likes. After each `AppModel.retry` the test compares the words and the note on the card with
+    /// the note in the request. `AskItem.sentNote` joins the two only when the ask goes out, and so the words of one
+    /// try never pile up behind those of another. The last try is longer than allowed and comes out cut by
+    /// `AppSettings.clean`.
     @Test func theWordsOfATryTakeThePlaceOfTheEarlierOnes() async throws {
         let model = await phone(.stream(Self.done("failed")))
         model.setInstruction("Be brief.")
@@ -338,6 +434,10 @@ struct AppModelQueueTests {
     }
 
     /// The pop-up of Try again may still be open when its question has left the list: Send then does nothing.
+    ///
+    /// The question fails, then `AppModel.newSession` clears the list, while the test still holds the id as the open
+    /// sheet would. `AppModel.retry` looks for the card, finds none and returns a task with nothing to do. The count of
+    /// requests shows that only the first try ever went out.
     @Test func tryAgainOfAQuestionThatIsGoneSendsNothing() async throws {
         let model = await phone(.stream(Self.done("failed")))
         let id = try send("A", with: model)
@@ -350,6 +450,11 @@ struct AppModelQueueTests {
 
     /// The first try is over for the relay, not yet for the phone, when Try again is tapped: the end of the one must
     /// not make room in the name of the other.
+    ///
+    /// The first stream says `done` and then stays open, so its `AppModel.run` is still reading when `AppModel.retry`
+    /// starts a second one for the same id. B stands in line behind it. When the test closes the first stream, the
+    /// first `run` ends and must not call `free`: the slot carries the same id, and B would go out although the second
+    /// try still waits for its answer. The 20 milliseconds are there for such a mistake to show.
     @Test func theEndOfTheFirstTryMakesNoRoomForTheSecond() async throws {
         let model = await phone(
             .stream(Self.done("failed"), then: .hang), .stream(accepted, then: .hang))
@@ -364,6 +469,10 @@ struct AppModelQueueTests {
     }
 
     /// The relay keeps a refusal and would send it back as it is: there is nothing to try again.
+    ///
+    /// When `done` says that the model refused, `AskItem.apply` drops the photos at once. `AppModel.retry` sends
+    /// nothing without photos, and `AskCard` shows no Try again for the same reason. The test calls it all the same and
+    /// finds the card as it was and a single request.
     @Test func aRefusalOfTheModelIsFinal() async throws {
         let model = await phone(.stream(Self.done("refused")))
         let id = try send("A", with: model)
@@ -376,6 +485,13 @@ struct AppModelQueueTests {
 
     /// The answer stays and is not spoken again, the same ask goes out beside the question asked now, and the prompt
     /// goes once the relay has the photos.
+    ///
+    /// The first question is answered, but its `done` says that the photos were not stored. B then holds the slot with
+    /// an open stream and C stands in line, so everything after this happens beside a question that waits.
+    /// `AppModel.resendPhotos` sends A three times without going through the line: the request fails, then the store
+    /// fails again, then it works. While the third one is on its way the test calls it once more, which must send
+    /// nothing. Only the `done` of such a replay is looked at, so the answer on the card, the slot, the line and the
+    /// loudspeaker stay as they were.
     @Test func thePhotosAreSentAgainBesideTheQuestionAskedNow() async throws {
         let model = await phone(
             .stream(accepted + answer + rest.prefix(2) + Self.done("answered", #","photos_stored":false"#)),
@@ -416,6 +532,10 @@ struct AppModelQueueTests {
     }
 
     /// Quit: the prompt goes, the answer stays. An ask that is not answered keeps its photos for Try again.
+    ///
+    /// The first question is answered late and its photos are not stored. `AppModel.dropPhotos`, the button Quit on the
+    /// card, lets them go and leaves the answer. The second question fails, and there `dropPhotos` and `resendPhotos`
+    /// must both do nothing: `AskItem.photosMissing` is only true for an ask that has its answer.
     @Test func quitDropsThePhotosAndKeepsTheAnswer() async throws {
         let model = await phone(
             .stream(accepted + answer + rest.prefix(2) + Self.done("late", #","photos_stored":false"#)),

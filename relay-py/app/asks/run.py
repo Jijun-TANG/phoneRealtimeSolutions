@@ -25,6 +25,11 @@ def _outcome(
     The end of the call decides: after a timeout or an error in the reviews the ask is `failed`, even when its
     answer went out in time.
 
+    The model call has ended and `build_questions` has read the reply when `run_ask` asks this. Only after `answered`
+    and `late` does it send the `review` event. `finish_ask` then writes the status into the row, and there `precheck`
+    finds it when the same key comes again: a failed ask is run once more, any other is replayed. The `outcome` in
+    `relay-rs/src/ask/run.rs` follows the same rules.
+
     Args:
         final (llm.Final): The model's reply.
         questions (list[dict]): What was read in it.
@@ -46,6 +51,11 @@ def _outcome(
 
 def _call_row(profile: Profile, final: llm.Final, ttfa_ms: int | None, latency_ms: int) -> dict:
     """Build the llm_calls row of one model call.
+
+    `run_ask` makes this row after every call of the model, whatever became of it, and hands it to `finish_ask`. There
+    it goes into `llm_calls`, in one transaction (all of it or nothing) with the questions and the final state of the
+    ask. An ask that failed and is run again gets a second row beside the first. From these rows `session_summary`, a
+    query stored in the database, adds up what a session has cost.
 
     Args:
         profile (Profile): What was asked for: the model and its effort.
@@ -89,6 +99,16 @@ async def run_ask(
 
     Runs as its own task: a phone that disconnects doesn't cancel it.
 
+    `create_ask` starts this with `spawn` once the key and the session are checked, and streams the flight to the phone
+    meanwhile. After `accepted`, the pending row (`insert_ask`) and `watch_deadline` start as tasks of their own, and
+    the model call waits for neither. When `stream_answer` brings the answers, `answer` goes out, and `put_images`
+    uploads the photos while the model still writes the review. When the call has ended, `build_questions` and
+    `_outcome` say what became of it, and `review` follows a good reply. Only now does it wait for the photos and for
+    the pending row, which `finish_ask` completes; then `leave` frees the key and `done` is the last event, while
+    `embed_questions` goes on in the background. Many asks run side by side like this on one event loop, the thread they
+    all share. The Rust relay has its own `run_ask`: this one works for `ASKS_VIA=python` and for providers that have
+    only a Python client.
+
     Args:
         flight (flights.Flight): Where the events go. Always finished at the end, and no longer in INFLIGHT.
         key (UUID): The Idempotency-Key of the ask.
@@ -107,6 +127,11 @@ async def run_ask(
 
     def ms() -> int:
         """Read the clock of this ask.
+
+        `run_ask` reads this at each step it reports: just before the model call for `overhead_ms`, when the answer is
+        there for `ttfa_ms`, and when the call has ended for `total_ms`. The clock was started by `create_ask`, and the
+        deadline counts from the same moment. The app subtracts `ttfa_ms` from the time it has measured itself, and
+        shows the rest as everything that was not the model.
 
         Returns:
             int: Milliseconds since the handler started.
@@ -131,7 +156,12 @@ async def run_ask(
         answered = False
 
         async def watch_deadline() -> None:
-            """Send `timeout` when the deadline passes without an answer. The model call goes on."""
+            """Send `timeout` when the deadline passes without an answer. The model call goes on.
+
+            `run_ask` starts this as a task of its own just before the model call, so it counts down beside the call and
+            never holds it up. Whichever comes first wins: when the answer is out, or the call has ended, `run_ask`
+            cancels it. If it does fire, the phone shows that time is up and keeps listening for the late answer.
+            """
             await asyncio.sleep(max(0.0, deadline_s - (time.perf_counter() - t0)))
             if not answered:
                 await flight.emit("timeout", {"deadline_s": deadline_s})
@@ -233,6 +263,12 @@ async def replay(flight: flights.Flight, *, key: UUID, ask_id: UUID, images: lis
     answer and the review are out, and before `done`. A `timeout` is not stored, so not sent again. Runs as its own
     task, like run_ask().
 
+    A settled ask under the key is what brings `create_ask` here: a phone has lost its connection and asks again, or the
+    app sends photos once more that were not stored (`resendPhotos`). `ask_results` reads the ask, and the events go out
+    one right after the other, because only the photo store at the end has to be waited for. Meanwhile the flight is in
+    `INFLIGHT`, so further requests with the key read it too and start no second replay. If the row cannot be read,
+    `done` says `failed`, and the key is free for the next try.
+
     Args:
         flight (flights.Flight): Where the events go. Always finished at the end, and no longer in INFLIGHT.
         key (UUID): The Idempotency-Key of the ask.
@@ -269,6 +305,12 @@ async def replay(flight: flights.Flight, *, key: UUID, ask_id: UUID, images: lis
 
 async def _store_missing_photos(ask_id: UUID, images: list[bytes]) -> bool:
     """Store the photos of a finished ask that its row does not have, under the names they would have had.
+
+    When `replay` calls this, the phone has its answer and its review again, so a slow photo store delays nothing but
+    `done`. `ask_photos` tells what the row has; only when pages are missing does `put_images` send those, and
+    `add_photos` notes them in the row. The folder is that of the session in the row, because the app may have opened
+    another session since. The result is `photos_stored` in `done`: as long as it is false, the app keeps its photos and
+    offers to try again.
 
     Args:
         ask_id (UUID): The ask.

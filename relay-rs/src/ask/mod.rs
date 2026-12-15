@@ -44,6 +44,11 @@ enum Decision {
  *
  * A key belongs to the user who sent it first: nobody else may join, replay or run its ask.
  *
+ * `decide` asks it at the beginning, where a key that runs or is settled ends the matter at once. It asks again just
+ * before it makes a new flight, because another request may have taken the key in between. Both times the lock on the
+ * keys is held while it looks. It changes nothing and waits for nothing: `create_ask` acts on what it says. The session
+ * named in the path plays no part, so a settled ask is replayed even after its session has ended.
+ *
  * Args:
  * - `state` (`Option<&KeyState>`): what memory holds under the key.
  * - `user` (`Uuid`): who asks.
@@ -68,6 +73,13 @@ fn settled(state: Option<&KeyState>, user: Uuid) -> Option<Decision> {
  * No database round trip before the model call: this relay is the only writer of asks (a lock
  * enforces it) and it loaded every key at startup, so its memory is the authority. The one exception is a session
  * it does not know.
+ *
+ * `create_ask` calls it when the token and the form are good, and acts on the decision that comes back. Many requests
+ * are decided at the same time, on several threads. The keys therefore have a lock that only one request can hold, from
+ * the last look until the new flight is in its place. Without it two requests with one key could both start a model
+ * call, and both would be paid for. The sessions have another kind of lock, which many requests can read at once. The
+ * Python relay comes to the same decisions with `running` and, for a request that joins nothing, with one query to the
+ * database (`precheck`).
  *
  * Args:
  * - `app` (`&Shared`): the keys and the sessions in memory.
@@ -128,6 +140,13 @@ async fn decide(app: &Shared, key: Uuid, user: &User, session: Uuid, db_calls: &
  * POST /v1/sessions/{id}/asks: checks the request, then answers with the events of its ask.
  *
  * Every step ends a lap of the stopwatch, up to the hand-over to `run_ask`.
+ *
+ * Every photo that the app sends to this relay arrives here, through `RelayClient.ask`. Before the first line runs,
+ * `stamp` has noted the time and the upload is complete. The steps always come in the same order: `current_user`,
+ * `parse_multipart`, `Form.check`, `decide`. A new ask then gets `run_ask` and a settled one `replay`, each as a task,
+ * a piece of work that runs beside this request. `sse` goes back to the phone without waiting for either. That is why
+ * an ask goes on when the phone hangs up, and why a retry of a running ask only has to read along. With
+ * `ASKS_VIA=python` this route does not exist, and `create_ask` of the Python relay answers.
  *
  * Args:
  * - `app` (`State<Shared>`): the state of the relay.

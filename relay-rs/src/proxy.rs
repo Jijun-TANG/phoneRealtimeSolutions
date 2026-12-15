@@ -12,6 +12,11 @@ use crate::app::{error, Shared};
 /**
  * Recognises the headers that belong to one connection, not to the message: a proxy never forwards them.
  *
+ * `proxy` asks it about the headers of the request on their way to the Python relay, and about those of the reply on
+ * their way back. The phone and the Python relay never share a connection, because this relay stands between them and
+ * has one with each. A header about the connection itself would therefore tell the other side something untrue. `Host`
+ * and `Content-Length` are left to `proxy`, which drops them from the request only.
+ *
  * Args:
  * - `name` (`&HeaderName`): always lower case in this type.
  *
@@ -37,6 +42,13 @@ fn hop_by_hop(name: &HeaderName) -> bool {
  * Passes a request this relay does not answer itself to the Python relay, unchanged.
  *
  * The reply comes back as a stream: a proxied ask is a Server-Sent Events stream like any other.
+ *
+ * `router` sends everything here that has no route in this relay: sign-in, history, search, practice, the web page, and
+ * all asks when `ASKS_VIA=python`. The token is not looked at: the Python relay checks it and sends its own 401. The
+ * request waits here until its body has arrived, but the reply does not. Every piece of it goes on to the phone as it
+ * comes, so even an ask that is passed on shows its answer early. Requests are passed on side by side, and a slow one
+ * holds up no other. While the Python relay is down these routes give a 502, but the asks that this relay answers
+ * itself go on.
  *
  * Args:
  * - `app` (`State<Shared>`): the HTTP client and the address of the Python relay.

@@ -8,6 +8,11 @@ enum AnswerScanner {
     /// Reads the "answers" array as soon as it is complete in a partial JSON reply. Brackets inside a text do not
     /// count.
     ///
+    /// Each time the model has sent a piece of text, `LLMClient.consume` asks here with everything so far, until it has
+    /// the answers. The prompt has the model write this array first, so it closes long before the reviews are done.
+    /// What is found goes through `ReplyBuilder.quickAnswers` and leaves as the `answer` event, which the phone shows
+    /// at once. Both Mac relays do the same with `scan_answers`.
+    ///
     /// - Parameter text: `String`, the reply so far.
     /// - Returns: `[QuickAnswer]?`, nil: not complete yet, or not readable.
     static func answers(in text: String) -> [QuickAnswer]? {
@@ -53,6 +58,10 @@ enum AnswerScanner {
 enum ReplyBuilder {
     /// Finds the JSON object of a reply. Code fences or a sentence around it do no harm.
     ///
+    /// `LLMClient.consume` calls this once, when the reply is over and was neither refused nor cut off. The object goes
+    /// on to `questions`. Without one the ask ends as failed, even when the answers went out before: the phone then
+    /// keeps them on the card, with the reason under them.
+    ///
     /// - Parameter text: `String`, the whole reply.
     /// - Returns: `[String: Any]?`, nil when there is none or it is malformed.
     static func parse(_ text: String) -> [String: Any]? {
@@ -61,6 +70,10 @@ enum ReplyBuilder {
     }
 
     /// Numbers the answers from 1, as the `answer` event carries them.
+    ///
+    /// The answers of one reply pass through here twice: early, when `AnswerScanner.answers` has found their array, and
+    /// at the end, when `questions` reads the whole reply. The numbers and the trimmed texts come out the same both
+    /// times, so the card and the review under it agree.
     ///
     /// - Parameter array: `[Any]`, objects with `answer` and `confidence`, or bare texts.
     /// - Returns: `[QuickAnswer]`, one for each entry. An answer that is no text becomes an empty one.
@@ -77,6 +90,11 @@ enum ReplyBuilder {
     /// Pairs answers[i] with reviews[i] into the Question shape of the contract.
     ///
     /// The answers decide how many questions there are: one without a review has empty texts.
+    ///
+    /// This is the last step of `LLMClient.consume`, which takes the object `parse` has found and puts the result into
+    /// its `LLMFinal`. `RelayCore.run` sends the questions to the phone in the `review` event, and they are kept with
+    /// the ask for a replay and for the History tab. If the answers were missed while the reply streamed,
+    /// `RelayCore.run` takes them from here. The Mac relays have `build_questions` for this.
     ///
     /// - Parameter reply: `[String: Any]`, the model's object.
     /// - Returns: `(questions: [Question], issues: [String])`, the issues being what the model says of the photo.
@@ -105,6 +123,10 @@ enum ReplyBuilder {
     }
 
     /// Reads a confidence and keeps it between 0 and 1.
+    ///
+    /// `quickAnswers` asks this for each answer. The number travels with the question to the phone, where
+    /// `QuestionReview` warns the user when it is below 0.6. An answer that came without a number gets that warning
+    /// too.
     ///
     /// - Parameter value: `Any?`.
     /// - Returns: `Double`, 0.5 when it is not a number.

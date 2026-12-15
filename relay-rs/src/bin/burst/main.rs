@@ -49,6 +49,11 @@ const PRECHECK: &str = "select (select row_to_json(s) from (select id, subject, 
  * Runs the mode named first on the command line, or prints the usage.
  *
  * It builds the runtime itself, because `--threads` decides how many threads send the load.
+ *
+ * Somebody starts it by hand, in a terminal. `opts` reads the command line first, because the number of threads must be
+ * known before the runtime is built, the engine that runs all the tasks. For `burst` and `retry` it opens a few
+ * connections to the test database, with which they make users and read results, while `dbhop` opens its own. The relay
+ * that is measured is another process: this program sends it requests and reads what it has stored.
  */
 fn main() {
     let o = opts();
@@ -83,6 +88,12 @@ struct Fired {
 /**
  * Sends every round of a run: all phones at the same instant, then a pause. Two rounds come first to warm up, and
  * do not count.
+ *
+ * `burst` calls it once in each run, when `start_relay` has a relay ready and `phones` has given everybody a token and
+ * a session. In every round each phone is a task that connects and then waits at a barrier, a gate that opens when the
+ * last one has arrived. So all requests start at the same instant, like a class that taps together. The pause after a
+ * round leaves the relay idle, as it is between two questions of a quiz. Afterwards the keys lead `stored_times` to the
+ * rows, and the ids lead `add_stages` to the lines of the log.
  *
  * Args:
  * - `o` (`&Opts`): how many rounds, and the pause between them.
@@ -127,6 +138,10 @@ async fn fire_rounds(o: &Opts, who: &[(String, Uuid)], photo: &[u8]) -> Fired {
 /**
  * What the relay stored about the asks of a run.
  *
+ * After the last round and a short pause, `burst` asks here for the results of the run. The relay under test has
+ * measured these times itself and stored them with the pending row of each ask, so the clock of this program plays no
+ * part. Both relays fill the same two columns, which makes them comparable. `burst` then passes the lists to `pct`.
+ *
  * Args:
  * - `pool` (`&PgPool`): the test database.
  * - `keys` (`&[Uuid]`): the Idempotency-Keys of the asks.
@@ -149,6 +164,11 @@ async fn stored_times(pool: &PgPool, keys: &[Uuid]) -> (Vec<f64>, Vec<f64>) {
 /**
  * N phones at once, round after round, run after run: the time from request in to model call. Each run has a relay
  * of its own.
+ *
+ * `main` calls it for the mode of the same name. A run always takes the same steps: `start_relay`, `phones`,
+ * `fire_rounds`, `stored_times`, and then `stop`. After a run of the Rust relay it also gives the log to `add_stages`,
+ * whose list grows from run to run. Runs never overlap, only the phones inside one round work at the same time. The
+ * last lines hold the runs against each other, with `median` and the range, because a single run can be an accident.
  *
  * Args:
  * - `o` (`&Opts`): phones, rounds, runs, and the relay under test.
@@ -218,6 +238,12 @@ async fn burst(o: &Opts, pool: &PgPool) {
 /**
  * Every tap sent twice with one key, the second while the first still runs: one model call, one ask id.
  *
+ * `main` calls it for the mode of the same name, which puts one promise under load: a key never costs two model calls.
+ * After `start_relay` and `phones` it starts one task for each tap, and a semaphore, a counter of free places, lets
+ * only as many work at once as there are phones. In each of them the first request goes out in a task of its own, and
+ * after the gap the same bytes follow on a second connection. The relay should let the second one join the flight of
+ * the first. At the end the rows in `llm_calls` are counted for each key: two rows would mean two model calls.
+ *
  * Args:
  * - `o` (`&Opts`): taps, the gap between the two requests, how long the model takes.
  * - `pool` (`&PgPool`): the test database.
@@ -281,6 +307,11 @@ async fn retry(o: &Opts, pool: &PgPool) {
 /**
  * The pre-model check, several at the same instant.
  *
+ * `dbhop` calls it in every round, the first few times only to warm the connections. Each check is a task of its own
+ * and borrows its own connection, so thirty of them are really under way together. The query stands for the one that
+ * the Python relay waits for before a model call (`precheck`), here with ids that do not exist. The Rust relay never
+ * sends it, because it finds the answer in memory, and numbers like these are the reason.
+ *
  * Args:
  * - `pool` (`&PgPool`): its connections are open already.
  * - `at_once` (`usize`): how many.
@@ -311,7 +342,14 @@ async fn prechecks(pool: &PgPool, at_once: usize) -> Vec<f64> {
     each
 }
 
-/** The pre-model check on its own, from a fast client: what one database round trip costs. */
+/**
+ * The pre-model check on its own, from a fast client: what one database round trip costs.
+ *
+ * `main` calls it for the mode of the same name, the only one that needs no relay. It goes through several situations
+ * in turn: one check or thirty at once, without a pause or after a second of rest. For each of them it opens a pool of
+ * connections, warms them with `prechecks`, measures, and closes the pool, so that no situation profits from the one
+ * before. The difference between the busy and the rested numbers is what a test without pauses never shows.
+ */
 async fn dbhop() {
     for (at_once, idle_ms, rounds) in [(1usize, 0u64, 300usize), (1, 1000, 25), (30, 0, 40), (30, 1000, 20)] {
         let pool = PgPoolOptions::new()

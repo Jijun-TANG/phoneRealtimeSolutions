@@ -39,6 +39,11 @@ class NoQueryInAccessLog(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         """Cut every text argument of a log line at its first `?`.
 
+        Nobody here calls it by name. The filter is hung on uvicorn's logger while `main.py` is imported, before the
+        first request, and from then on Python's logging runs it for every line, ahead of the handlers that print. Such
+        a line is written when a reply begins, so for an ask it comes long before the stream has ended. The line with
+        the status and the times of an ask is written by `run_ask` to another logger, `relay`, and does not pass here.
+
         Args:
             record (logging.LogRecord): One access line, changed in place.
 
@@ -64,6 +69,10 @@ class Arrival:
     def __init__(self, inner: ASGIApp) -> None:
         """Wrap the next layer of the application.
 
+        `app.add_middleware(Arrival)` only registers the class. Starlette, the library under FastAPI, makes the one
+        object of it at the first message that reaches the application, and that is the start of the relay. What it gets
+        as `inner` leads on to the routers, and `__call__` hands every request over to it.
+
         Args:
             inner (ASGIApp): What answers the request.
         """
@@ -71,6 +80,12 @@ class Arrival:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Stamp an HTTP request and pass it on.
+
+        Every request comes through here before FastAPI has read a byte of its body and before `current_user` looks at
+        the token. Later `create_ask` takes the stamp out of the scope, the dictionary that describes the request, and
+        `run_ask` measures `pre_model_us` from it up to the model call. Each request has a scope of its own, so asks
+        that arrive together cannot mix up their clocks. The messages about the start and the stop of the relay pass
+        here too, without a stamp.
 
         Args:
             scope (Scope): The request. `askrelay.t_in` (time.perf_counter(), in seconds) is added for the ask route.
@@ -87,6 +102,11 @@ async def embed_missing() -> None:
 
     Questions stored by the Rust relay arrive without an embedding: this relay fills them in. A pass that
     fails is logged, and the next one tries again.
+
+    `lifespan` starts this as a task of its own once the database is open, and cancels it when the relay stops. Each
+    round is one call of `backfill_embeddings`, which also takes up the questions that `embed_questions` failed on after
+    an ask. Asks and searches run on beside it: between two rounds it only sleeps, and the model works on a thread. The
+    pause decides how soon the route `search` can find a question that the Rust relay has stored.
     """
     # ponytail: polls. Have the Rust relay tell this one (LISTEN/NOTIFY) if half a minute between
     # an ask and its search hit is ever too long.
@@ -101,6 +121,14 @@ async def embed_missing() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Open the storage and start the background work, then close both when the relay stops.
+
+    The first half of this runs before uvicorn opens the port, the second half when the relay is told to stop. The order
+    matters: `config.check` ends a start that cannot work, `store.start` applies the migrations, opens the connections
+    and looks after the photo bucket, and only then may `embed_missing` use the database. The warm-up of the model
+    connection is a task of its own, so a slow provider does not delay the start. On a new database the Rust relay can
+    only start after this, because it looks for the migrations that are applied here. At the end the embedding task is
+    cancelled before `store.stop` closes the connections it uses. The tests that run in one process go through both
+    halves once, by way of `TestClient` in `tests/conftest.py`.
 
     Args:
         _ (FastAPI): The application, not used.
@@ -136,6 +164,12 @@ for subject in (asks, accounts, system, sessions, questions, practice):
 @app.get("/", include_in_schema=False)
 async def index() -> FileResponse:
     """Serve the web page: sign-in, account, practice.
+
+    Browsers ask for this at port 8000. The Rust relay has no such route, so its `proxy` passes the request on to here.
+    The app opens the same page in the system's sign-in sheet when somebody signs in with a passkey, or with Google,
+    Apple or an email that a mail confirms (`PageSignIn`). No token is needed yet: the page's own script signs the
+    person in, and then calls the other routes with the token it got. The file is read again for each request, so a
+    changed `index.html` shows at the next reload, without a restart.
 
     Returns:
         FileResponse: The page, which no site may frame.

@@ -24,6 +24,10 @@ struct RelaysView: View {
     }
 
     /// The relays this iPhone knows. A tap picks one, a swipe removes it.
+    ///
+    /// It is the first part of `body`, above `addSection`. A tap on a row calls `pick`. A swipe calls
+    /// `AppModel.remove`, which forgets the relay and its token on this phone and sends nothing to the relay. The
+    /// status beside the active relay is what `AppModel` saw last; the other relays are not asked.
     private var savedSection: some View {
         Section {
             if model.relays.isEmpty {
@@ -52,6 +56,10 @@ struct RelaysView: View {
     }
 
     /// The address of one more.
+    ///
+    /// `RelayAddressForm` does the work, as on the welcome screen. The text is kept here in `address`, because
+    /// `TroubleConnecting` under it tests the same address. When a relay answers at that address, the sign-in screen
+    /// appears by itself.
     private var addSection: some View {
         Section {
             RelayAddressForm(model: model, address: $address)
@@ -65,6 +73,11 @@ struct RelaysView: View {
     }
 
     /// Makes a relay the active one and says so to the screen that opened the list.
+    ///
+    /// A tap on a row of `savedSection` calls it. `AppModel.select` drops what belonged to the relay before, its
+    /// session, its cards and its account, and gets the new one ready in a task of its own. `picked` follows at once,
+    /// without waiting for that task: it closes the list when the sign-in screen has opened it, and does nothing when
+    /// Settings has. If this phone has no token for the chosen relay, the sign-in screen comes up.
     ///
     /// - Parameter relay: `RelayProfile`.
     private func pick(_ relay: RelayProfile) {

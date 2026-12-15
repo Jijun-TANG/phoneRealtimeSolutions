@@ -39,6 +39,10 @@ class ProviderUnavailable(Exception):
 def _fetch_keys(url: str) -> dict[str, rsa.RSAPublicKey]:
     """Download a provider's RSA keys of 2048 bits and more. Blocking.
 
+    In the relay only `KeySet._fetch` runs this, through `asyncio.to_thread`, while it holds the lock of the provider's
+    set; the event loop serves other requests meanwhile. `JWKS_TIMEOUT_S` keeps a provider that does not answer from
+    holding the thread for long. In the tests the address leads to `KeyServer` on this machine, which counts each visit.
+
     Args:
         url (str): Where the provider publishes its key set (JWKS).
 
@@ -83,6 +87,11 @@ class KeySet:
     async def key(self, url: str, kid: str) -> rsa.RSAPublicKey | None:
         """Look a key up. A set that is older than 6 h, or does not hold the key, is fetched again first (see _fetch).
 
+        `verify_id_token` calls it for the `kid` that the token's header names, once the shape of the token has passed.
+        Mostly the key is in memory and nothing is waited for; when a fetch is due, the requests that need this provider
+        wait for one lock, and those after the first find the set fetched a moment ago. Apple and Google have a `KeySet`
+        each in `_key_sets`, so they never wait for each other.
+
         Args:
             url (str): Where the provider publishes its key set.
             kid (str): The key id a token names.
@@ -109,6 +118,9 @@ class KeySet:
         An unknown `kid` costs the provider nothing: whoever asks inside the gap gets the set as it is. So does whoever
         waited for the lock while someone else fetched.
 
+        Only `key` calls it, under the lock, so one fetch at a time runs for each provider. The download itself goes to
+        a thread with `asyncio.to_thread`, and a failure only leaves a warning in the log.
+
         Args:
             url (str): Where the provider publishes its key set.
         """
@@ -134,6 +146,10 @@ _key_sets = {provider: KeySet() for provider in _ISSUERS}
 def provider_audience(provider: str) -> str:
     """Return the `aud` this relay accepts in a provider's tokens.
 
+    `auth_config` asks it to list Apple and Google among the providers, `_provider_sign_in` to answer 404 for a provider
+    that is off, and `verify_id_token` to compare with the `aud` of a token. It reads the settings at every call, so a
+    test that switches a provider on with `monkeypatch` is heard at once.
+
     Args:
         provider (str): 'apple' or 'google'.
 
@@ -154,6 +170,10 @@ class TokenRefused(Exception):
     def __init__(self, code: str) -> None:
         """Keep the code for the reply.
 
+        `verify_id_token` and `verify_access_token` raise it, and `_provider_sign_in` and `supabase` catch it and send
+        its `code` on in a 401. The app shows one sentence for both codes (`notVerified`), and the page one for
+        `invalid_token`.
+
         Args:
             code (str): invalid_token | nonce_invalid.
         """
@@ -169,10 +189,15 @@ class Identity:
     subject: str  # the provider's stable user id
     email: str | None  # only an address the provider says it verified
     name: str | None  # the `name` claim (Google). Apple's token carries none.
+    recovery: bool = False  # signed in with the link of a mail: whoever has the mailbox has the account (Supabase only)
 
 
 def _json_object(part: str) -> dict | None:
     """Decode one part of a token.
+
+    `verify_id_token` reads the header with it before the signature is checked, and the claims only after;
+    `verify_access_token` reads the claims before the project has vouched, and believes nothing in them until then. A
+    part that is not a JSON object ends as `invalid_token`, never as an error of the relay.
 
     Args:
         part (str): The base64url text between two dots.
@@ -190,6 +215,10 @@ def _json_object(part: str) -> dict | None:
 
 def _not_expired(exp: object) -> bool:
     """Say whether an expiry is still ahead.
+
+    `verify_id_token` asks this once the signature, the issuer and the audience have held.
+    `test_exp_has_a_minute_of_leeway` signs in with a token that ended 30 seconds before. A Supabase token is not looked
+    at here: the project checks its expiry when the relay asks it.
 
     Args:
         exp (object): The `exp` claim as it came: anything but a finite number has expired.
@@ -209,6 +238,13 @@ async def verify_id_token(provider: str, token: str, nonce: str) -> Identity:
 
     The order matters: nothing in the token is believed before the signature, and the nonce is
     spent last, once everything else has held.
+
+    `_provider_sign_in` calls this for `apple` and `google`, after it has read the body. Everything cheap comes first,
+    then `KeySet.key`, which may wait for the provider's key set to be fetched on a thread; the signature next, and only
+    then the claims, the nonce last. The nonce is compared before it is spent, so a token asked for with another nonce
+    burns nothing; spending it makes the token good once, and the app needs a new nonce for its next try. An email
+    counts only when the provider says it is verified, and `_identity_sign_in` never joins it to an account that has the
+    address already.
 
     Args:
         provider (str): 'apple' or 'google'.

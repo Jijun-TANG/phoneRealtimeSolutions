@@ -40,10 +40,13 @@ RELAY_ENV = {
     "PROFILE_60": "",
     "FAKE_TTFA_S": "",
     "FAKE_REVIEW_S": "",
+    "SIGN_UP": "invite",  # what most tests are about. test_open_sign_up.py opens the door.
     "GOOGLE_CLIENT_ID": "",
     "APPLE_BUNDLE_ID": "",
     "GOOGLE_JWKS_URL": "",
     "APPLE_JWKS_URL": "",
+    "SUPABASE_AUTH_URL": "",
+    "SUPABASE_KEY": "",
 }
 os.environ.update(RELAY_ENV)  # for the app in this process, and for what a test starts: it inherits this environment
 
@@ -79,14 +82,26 @@ ONLY_FOR_THE_RELAY = {
 
 
 def _create_database() -> None:
-    """Create the test database if the server does not have it."""
+    """Create the test database if the server does not have it.
+
+    `fresh_database` and `ensure_schema` both start with this, so a server that `docker compose up -d` has just started
+    is enough to run the tests. It goes in through the everyday database `askrelay`, because nobody can connect to one
+    that does not exist yet. The tests touch that database nowhere else: everything after this happens in
+    `askrelay_test`.
+    """
     with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
         if not conn.execute("select 1 from pg_database where datname = 'askrelay_test'").fetchone():
             conn.execute("create database askrelay_test")
 
 
 def fresh_database() -> None:
-    """Empty the test database: the app that starts next applies every migration."""
+    """Empty the test database: the app that starts next applies every migration.
+
+    The `client` fixture of `conftest.py` calls this once, just before it opens the app. The table `schema_migrations`
+    goes with all the others, so `migrate`, which the app runs at its start, finds nothing applied and builds everything
+    anew. The tests that start a relay as a process never empty the database: where the tables must be there first they
+    call `ensure_schema`, which keeps what is in them.
+    """
     _create_database()
     with psycopg.connect(config.DATABASE_URL, autocommit=True) as conn:
         conn.execute("drop schema public cascade; create schema public;")
@@ -96,6 +111,11 @@ def ensure_schema() -> None:
     """Apply the migrations that are missing, as the Python relay does when it starts.
 
     The Rust relay expects them to be there.
+
+    The fixtures of `test_contract.py` and `test_claude.py` call this before they start a relay, and so does everything
+    in `test_relay_rs.py` that starts one. It runs the app's own `migrate`, in an event loop made for this one call.
+    Without it a Rust relay that starts first would miss a migration in `open_database` and stop at once. When the tests
+    inside this process have run before, nothing is left to apply.
     """
     _create_database()
     asyncio.run(store.db.migrate())
@@ -105,6 +125,11 @@ def db(sql: str, params: tuple = ()) -> list[tuple]:
     """Run one statement on the test database.
 
     Every statement must give rows: an update or an insert that returns nothing ends with `returning 1`.
+
+    The tests of the relays as processes use this to read what a relay has stored, and sometimes to change a row behind
+    its back. `token`, `model_calls` and `stored_photos` are built on it. Each call opens a connection of its own, apart
+    from the pool of any relay, so it sees what has been committed even while an ask is still running. A change is
+    committed at once and is there for the relay's next query.
 
     Args:
         sql (str): The statement, with %s where a parameter goes.
@@ -134,6 +159,10 @@ class Relay:
 def free_port() -> int:
     """Find a port nobody uses. It is only free, not kept: use it at once.
 
+    `start_relay` calls this for every relay, and so do the places in `test_relay_rs.py` that run the Rust program
+    themselves. The number goes to the relay as `PORT`. With a new one each time several relays can run side by side,
+    and those that a developer has open on 8000 and 8001 are left alone.
+
     Returns:
         int: The port, on 127.0.0.1.
     """
@@ -146,6 +175,13 @@ def start_relay(kind: str, extra: dict | None = None) -> Relay:
     """Start a relay as a process and wait until /healthz answers.
 
     What it prints goes to a file under .pytest_cache, which the tests of the logs read.
+
+    The fixtures of the relay tests call this, and so do the tests that stop one relay and start the next. The Python
+    relay is `app.main:app` under uvicorn, its web server, run by the same interpreter as the tests; the Rust one is the
+    program that `cargo build --release` has left in `relay-rs/target`. Neither of them listens before its own start is
+    complete. So when this comes back, the Python relay has applied the migrations, and the Rust relay holds the writer
+    lock, which allows one writer per database, and has read every stored key. From then on the relay runs beside the
+    test, which talks to it over HTTP, until `stop_relay` ends it.
 
     Args:
         kind (str): python or rust.
@@ -183,6 +219,11 @@ def start_relay(kind: str, extra: dict | None = None) -> Relay:
 def stop_relay(relay: Relay) -> None:
     """Stop a relay, and the one behind it. Killed if it is still there 5 seconds after being asked.
 
+    Every fixture or test that has started a relay ends with this, also when one of its checks has failed. The relay in
+    front goes first, then it calls itself for the one behind. Once a Rust relay is gone, Postgres releases its writer
+    lock, so the next one can start on the same database: the tests of a restart depend on that. `start_relay` and
+    `start_pair` call it too, when a start has gone wrong.
+
     Args:
         relay (Relay): The one to stop. It may be dead already.
     """
@@ -202,6 +243,10 @@ def start_pair(rust_extra: dict | None = None, python_extra: dict | None = None)
 
     Python first: it applies the migrations, and the Rust relay must be given its address. When the Rust
     relay does not start, the Python one is stopped too.
+
+    The tests that need both relays call this, `test_contract.py` and `test_web.py` among them. It calls `start_relay`
+    twice, first for the Python relay and then for the Rust one, and each call comes back only when `/healthz` answers.
+    The two run as processes of their own beside the test, until `stop_relay` ends them.
 
     Args:
         rust_extra (dict | None): Environment variables for the Rust relay only.
@@ -233,7 +278,13 @@ class Gate:
     """
 
     def __init__(self) -> None:
-        """Open the gate on a port of its own, for as long as the tests run."""
+        """Open the gate on a port of its own, for as long as the tests run.
+
+        The `gate` fixture of `test_contract.py` makes one for the whole file, before the first relay starts, and each
+        relay gets its `url` as `S3_ENDPOINT`. The port is open from here on; `_accept` takes the callers on a thread
+        beside the tests, which ends with them. The queue of the listener is kept short because `stop_accepting` has to
+        fill it later.
+        """
         self.photos_left: float = math.inf  # how many uploads still get through
         self._deaf = False
         self._opened = threading.Event()  # what is held back waits for it, then is thrown away
@@ -243,12 +294,25 @@ class Gate:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def open(self) -> None:
-        """Let everything through again."""
+        """Let everything through again.
+
+        The `photo_store` fixture calls this after each test that takes it, so the next one finds a store that answers.
+        Tests also call it themselves halfway, to show that the photos are stored once the store is back. The two values
+        change before `_opened` is set, so that whatever goes on from there finds the gate open: `_accept`, which this
+        wakes up, and every new upload. An upload that was held back is not sent on: its connection ends, and the relay
+        has given it up by then.
+        """
         self.photos_left, self._deaf = math.inf, False
         self._opened.set()
 
     def close(self, after: int = 0) -> None:
         """Go silent: an upload is accepted and never answered. Everything but uploads still gets through.
+
+        The tests of a silent photo store call this, through the `photo_store` fixture, before they send their ask. No
+        connection is cut: `_pass_on`, on the thread of each connection, looks at the count when the next upload comes.
+        The event is cleared before the count changes, so an upload that finds no place left really waits instead of
+        being thrown away at once. The relay then reaches its own time limit for the photos and sends `done` without
+        them.
 
         Args:
             after (int): How many uploads are let through first.
@@ -257,7 +321,14 @@ class Gate:
         self.photos_left = after
 
     def stop_accepting(self) -> None:
-        """Take no connection any more: those that are open end, and the queue of the listener is filled up."""
+        """Take no connection any more: those that are open end, and the queue of the listener is filled up.
+
+        `test_a_photo_store_that_hangs_costs_three_seconds_and_no_answer` calls this in the run named `not accepting`;
+        the one named `silent` uses `close`. With `close` the relay has a connection and gets no reply, here it does not
+        even get the connection. Those that are open must be cut first, with `_hang_up`, since both relays keep theirs
+        for the next upload. `_accept` may take one last caller meanwhile and then waits with it, on its own thread,
+        until `open`.
+        """
         self._opened.clear()
         self._deaf = True
         for sock in self._sockets:
@@ -274,7 +345,14 @@ class Gate:
         self._sockets = waiting  # kept: a socket that is collected is closed, and leaves the queue
 
     def _accept(self) -> None:
-        """Connect every caller to the photo store, one thread for each direction."""
+        """Connect every caller to the photo store, one thread for each direction.
+
+        `Gate.__init__` starts this on a thread, where it goes round until the tests end. For each connection of a relay
+        it opens one to the real photo store, whose address `config.S3_ENDPOINT` still has in this process, and leaves
+        the rest to two threads of `_pass_on`. So a connection that is held back does not keep the others waiting. After
+        `stop_accepting` it is the other way round: the one caller it still takes holds it up until `open`, and those
+        behind it stay in the queue.
+        """
         while True:
             near, _ = self._listener.accept()
             if self._deaf:
@@ -287,6 +365,11 @@ class Gate:
 
     def _pass_on(self, source: socket.socket, sink: socket.socket) -> None:
         """Copy one direction of a connection until either end hangs up, or until an upload meets a closed gate.
+
+        `_accept` starts two threads of this for each connection, one for what the relay sends and one for what the
+        store answers. Each piece is looked at before it goes on, so an upload that is held back never reaches the
+        store. Whichever thread sees the end first hangs up both sockets, and that wakes the other one out of its
+        `recv`. The relay sends the photos of an ask one after the other, so the count needs no lock.
 
         Args:
             source (socket.socket): Read from.
@@ -309,6 +392,10 @@ class Gate:
 def _hang_up(sock: socket.socket) -> None:
     """End a connection, also for a thread that waits on it.
 
+    `Gate.stop_accepting` calls this for every connection that is open, and `Gate._pass_on` for its two sockets when it
+    ends. A thread that sits in `recv` on the same connection then wakes up, does the same and ends too. So one socket
+    can be hung up twice, which is why an error is no reason to stop here.
+
     Args:
         sock (socket.socket): It may have ended already.
     """
@@ -323,6 +410,11 @@ def _hang_up(sock: socket.socket) -> None:
 
 def token(name: str) -> dict:
     """Create a user, or enable them again, and sign their token.
+
+    Nearly every test against a relay as a process begins with this, then goes on to `new_session` and `ask` with the
+    header it returns. No relay takes part: the user is written into Postgres with `db`, and the token is signed in this
+    process. Both relays accept it all the same, because `start_relay` has given them the same `RELAY_SECRET`. It does
+    for a test what `app.pair` does for a person.
 
     Args:
         name (str): The user's name.
@@ -340,6 +432,11 @@ def token(name: str) -> dict:
 
 def new_session(relay: Relay, headers: dict) -> str:
     """Open a session.
+
+    It stands between `token` and `ask` in most tests of a relay, as it does in the app. `create_session` answers, in
+    whichever relay the test has started; a Rust relay that is only a proxy passes the request on to Python. A Rust
+    relay that answers itself also keeps the session in memory, so the first ask in it waits for no query.
+    `test_claude.py` has a `new_session` of its own, which checks the models as well.
 
     Args:
         relay (Relay): The relay to open it on.
@@ -366,6 +463,11 @@ def ask(
     send_key=True,
 ) -> httpx.Response:
     """Send one ask, as the app does, and read the whole reply.
+
+    Tests call this after `new_session` and mostly hand the reply to `events`. The request goes to `create_ask`, in
+    whichever relay is running. The call comes back only when the relay has closed the stream, after `done`. A test that
+    needs two asks at once, or wants to do something meanwhile, therefore sends it from a thread of its own. One that
+    needs the moment of each event reads the stream itself, as `watch` and `ask_and_watch` do.
 
     Args:
         relay (Relay): The relay to ask.
@@ -396,6 +498,11 @@ def ask(
 def events(response: httpx.Response) -> list[tuple[str, dict]]:
     """Check that a reply is an event stream, and read it.
 
+    Most tests put the reply of `ask` straight into this, be it the `ask` of this file or that of `in_process.py`. What
+    comes out is what the relay has put into its `Flight`, the list of events of a running ask: the names tell the
+    order, and the last entry, `done`, tells the result. When the relay has refused the request, the test stops here and
+    shows the relay's own sentence. All events have arrived by now, so this shows their order and not their moments.
+
     Args:
         response (httpx.Response): The reply to an ask.
 
@@ -415,6 +522,11 @@ def events(response: httpx.Response) -> list[tuple[str, dict]]:
 
 def model_calls(ask_id: str) -> list[str]:
     """Read how the model calls of an ask ended.
+
+    The tests of `test_contract.py` and `test_relay_rs.py` use this to see how often the model was asked for one
+    question. `finish_ask` in the relay writes one row for each call, together with the result and before `done` goes
+    out, so the rows are there once the stream has been read. A replay, which sends the stored result again, adds none.
+    The rows come in no fixed order: a test that expects different ones sorts them.
 
     Args:
         ask_id (str): The ask.

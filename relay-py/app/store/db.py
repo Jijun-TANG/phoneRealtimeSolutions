@@ -23,6 +23,12 @@ async def migrate(dsn: str | None = None) -> None:
 
     A file and the row that records it are one transaction: a migration that fails leaves neither.
 
+    `start` calls this before it opens the pool (the set of connections that all requests share), so it runs at each
+    start of the relay and of a command, and usually finds nothing to do. `ensure_schema` in `tests/harness.py` calls it
+    alone, for tests that start a relay as a process. It works on a connection of its own, which is closed at the end.
+    The Rust relay never changes the tables: it looks into `schema_migrations` and does not start when the file it needs
+    is missing there.
+
     Args:
         dsn (str | None): The database. None: config.DATABASE_URL.
 
@@ -50,6 +56,11 @@ async def start() -> None:
 
     In this order: every pooled connection registers the `vector` type, which the first migration creates. A pooled
     connection commits each statement by itself, returns rows as dicts, and gives a statement 5 s at most.
+
+    `store.start` calls this first and looks after the photo bucket next. Once it has returned, `_all`, `_one`, `_run`
+    and the transactions of the other modules can borrow a connection from `pool`, ten at the same time at most; the
+    eleventh waits until one comes back. Until then `pool` is None, and `lifespan` sees to it that no request comes in
+    so early. The Rust relay has a pool of its own on the same database.
     """
     global pool
     await migrate()
@@ -65,13 +76,23 @@ async def start() -> None:
 
 
 async def stop() -> None:
-    """Close the pool, if it was opened."""
+    """Close the pool, if it was opened.
+
+    `store.stop` calls this when the relay shuts down, or when a command has done its work or failed. In the relay
+    `lifespan` has cancelled `embed_missing` just before, the one task that uses the pool for as long as the relay runs.
+    From then on no statement can run in this process any more.
+    """
     if pool is not None:
         await pool.close()
 
 
 async def _all(sql: str, params: tuple = ()) -> list[dict]:
     """Run a statement and return all its rows.
+
+    The modules beside this one use it for everything that is a list: the history, the search, the asks of a session. It
+    borrows a connection from the pool for this one statement and gives it back at once, so two calls in a row are two
+    round trips and never one transaction. What must happen as a whole, such as `finish_ask`, borrows a connection
+    itself and keeps it to the end.
 
     Args:
         sql (str): The statement, with `%s` or `%(name)s` placeholders.
@@ -88,6 +109,11 @@ async def _all(sql: str, params: tuple = ()) -> list[dict]:
 async def _one(sql: str, params: tuple = ()) -> dict | None:
     """Run a statement and return its first row: a query for one row, or a write with `returning`.
 
+    Most of what concerns a single row goes through here, from `get_user` for the token check to `precheck` for an ask.
+    After a write with `returning`, None means that the condition of the statement did not hold. `consume_code` relies
+    on that: of two requests with one code at the same moment, only one gets a row. The connection is back in the pool
+    before the caller goes on, so nothing stays locked.
+
     Args:
         sql (str): The statement, with `%s` or `%(name)s` placeholders.
         params (tuple): Their values in order, or a dict for named ones.
@@ -102,6 +128,10 @@ async def _one(sql: str, params: tuple = ()) -> dict | None:
 
 async def _run(sql: str, params: tuple = ()) -> None:
     """Run a statement that returns nothing.
+
+    Writes that have nothing to tell end here, such as `insert_ask` and `insert_attempt`. When it returns the change is
+    there for everybody, because each statement is committed by itself. An error goes up to the caller; that of
+    `insert_ask`, which runs as a task of its own, waits until `run_ask` comes back to that task.
 
     Args:
         sql (str): The statement, with `%s` placeholders.

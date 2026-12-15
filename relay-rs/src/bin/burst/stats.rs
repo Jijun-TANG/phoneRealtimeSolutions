@@ -5,6 +5,11 @@ use std::collections::HashSet;
 /**
  * Picks a percentile: the measured value nearest to it, nothing in between.
  *
+ * `burst` asks it for three percentiles of each run and of each stage, `dbhop` for those of its round trips, and
+ * `median` for the middle of a few runs. The 95th percentile is the time within which 95 of 100 asks are done. Unlike
+ * an average, it shows what the slow ones had to wait. It is called when the asks are over, so sorting takes no time
+ * away from any of them.
+ *
  * Args:
  * - `xs` (`&mut [f64]`): the measures, left sorted.
  * - `p` (`f64`): from 0 to 100.
@@ -23,6 +28,10 @@ pub(crate) fn pct(xs: &mut [f64], p: f64) -> f64 {
 /**
  * The middle one of a few values, here one per run.
  *
+ * Once all runs are over, `burst` calls it for each percentile and writes the one line that stands for the whole
+ * measurement. It is given a copy, because the same values are printed as a range beside it. One run that was disturbed
+ * moves the range, but hardly the middle.
+ *
  * Args:
  * - `xs` (`Vec<f64>`): in any order.
  *
@@ -38,6 +47,11 @@ pub(crate) fn median(mut xs: Vec<f64>) -> f64 {
  *
  * A log line holds `stages=body:1834,auth:3,…` in microseconds (relay-rs/src/timing.rs). The Python relay
  * logs no stages: nothing is added.
+ *
+ * After each run of the Rust relay `burst` reads the log and passes it here. `stop` has ended the relay before that, so
+ * the log is complete. The lines were written by `run_ask`, whose `Stopwatch` prints all its stages as one word. The
+ * list grows with every run, and at the end `burst` prints the percentiles of each stage. A new stage in the relay
+ * needs no change here, it simply gets a line of its own.
  *
  * Args:
  * - `log` (`&str`): the whole log of one run.
@@ -65,7 +79,13 @@ pub(crate) fn add_stages(log: &str, asks: &HashSet<String>, stages: &mut Vec<(St
 mod tests {
     use super::*;
 
-    /** Warm-up asks and the other lines of the log leave no trace in the percentiles. */
+    /**
+     * Warm-up asks and the other lines of the log leave no trace in the percentiles.
+     *
+     * The log is a few lines written in the test: the start of a relay, an ask of the warm-up, two that count, and a
+     * note about a photo. `add_stages` gets it together with the ids of those two, as `burst` does after a run. The
+     * last check compares the whole list, so a time from the warm-up, a wrong unit or a mixed-up stage would show.
+     */
     #[test]
     fn stages_are_read_from_the_log_for_the_measured_asks_only() {
         let log = "relay-rs: single-writer lock held\n\

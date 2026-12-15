@@ -39,6 +39,12 @@ def held_hashes(monkeypatch):
 
     Lets requests pile up in the queue, or line up behind a check they have all passed.
 
+    The tests of this file in which two requests have to meet, and the one with the full queue, send their requests from
+    other threads inside this block. scrypt, the slow hash for passwords, runs on threads of its own in the relay. There
+    `held` keeps each hash waiting, while the event loop, the thread that serves all the requests in turn, goes on with
+    everything else. The test watches `signin.passwords._hashing` until enough requests have come that far, and then
+    sets the release.
+
     Args:
         monkeypatch (pytest.MonkeyPatch): Wraps `_scrypt` for the length of the block.
 
@@ -49,6 +55,11 @@ def held_hashes(monkeypatch):
 
     def held(*args):
         """Wait for the release, 20 s at most, then compute the real hash.
+
+        While the block of `held_hashes` is open, `_hash_password` and `_check_password` both end up here, on one of the
+        relay's hash threads. Two waiting hashes take all these threads, and further ones line up behind them. The limit
+        of 20 seconds matters when a check fails inside the block: Python then waits for the test's own threads before
+        it comes to the release, and only this limit lets their replies come.
 
         Args:
             *args (object): What `_scrypt` takes.
@@ -72,6 +83,11 @@ def held_hashes(monkeypatch):
 
 def test_signup_makes_an_account_whose_token_is_the_relays_ordinary_token(client):
     """One sign-up from all sides: the reply, the row, the token on an older route, the log line.
+
+    Other tests get their users from `signup`; this one writes the request itself, with capitals and spaces that the
+    relay has to tidy up. `signed_in` checks the reply, and the test then looks at the row behind it in the database.
+    After that the new token opens a session and sends an ask, on routes that are older than accounts. The fake model
+    answers, and the line in the log names the user by `users.name`, never by the email.
 
     Args:
         client (TestClient): The relay, in process.
@@ -137,6 +153,10 @@ def test_signup_makes_an_account_whose_token_is_the_relays_ordinary_token(client
 def test_signup_says_what_is_wrong_and_keeps_the_invite(client, field, value, code):
     """A mistake in the form costs nothing: corrected, it goes through with the same invite.
 
+    pytest runs this once for every line of the table above it. `signup_body` writes a form that would work, and one
+    field of it is replaced. The route checks the email, the password and the name before it looks at the code, and
+    hashes the password only after that. The corrected form is then sent with the same code and makes the account.
+
     Args:
         client (TestClient): The relay, in process.
         field (str): The field that is wrong.
@@ -152,6 +172,11 @@ def test_signup_says_what_is_wrong_and_keeps_the_invite(client, field, value, co
 
 def test_an_invite_makes_one_account(client):
     """Unknown, expired, used, or a reset code: one refusal for all. The table holds only hashes.
+
+    The codes that cannot work are tried first, each in a form that is otherwise good. The relay looks a code up by its
+    hash in `find_code`, and one that is unknown, too old or made for a reset is not found there. The good code works
+    once: `create_account` marks it as used in the transaction that writes the account, so that both happen or neither.
+    In the last sign-up the code is typed with letters that look like digits, and `normalize_code` turns them back.
 
     Args:
         client (TestClient): The relay, in process.
@@ -180,6 +205,11 @@ def test_an_invite_makes_one_account(client):
 def test_a_signup_that_fails_does_not_burn_the_invite(client):
     """A taken email undoes the use of the invite, and is only admitted to someone who holds a good one.
 
+    `signup` takes an address, and `signup_body` writes a second form with a code of its own. Sent with the taken
+    address, it gets as far as `create_account`, which uses the code up, finds the email in use, and takes the whole
+    transaction back. `code_row` shows the code unused, and the same form then works with its own address. The last
+    requests come without a usable code and hear about the code alone.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -203,6 +233,11 @@ def test_a_signup_that_fails_does_not_burn_the_invite(client):
 def test_one_invite_used_twice_at_the_same_moment_makes_one_account(client, monkeypatch):
     """Two sign-ups that both found the invite good still make one account: the write decides.
 
+    Two threads send a sign-up with the same code for two different people. Both requests have passed `find_code` when
+    `held_hashes` stops them at the hashing of the password. Let go, both reach `create_account`, each in a transaction
+    of its own. There one statement marks the code as used and gives it to one of them; the other finds it gone, and its
+    account is not written.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Holds both between the look at the invite and the write.
@@ -222,6 +257,12 @@ def test_one_invite_used_twice_at_the_same_moment_makes_one_account(client, monk
 
 def test_login_and_the_one_answer_to_every_wrong_guess(client, providers, monkeypatch):
     """Neither the reply nor the hashing it costs tells an unknown email from a wrong password.
+
+    `signup` makes an account with a password, and a Google sign-in through `providers` one without. Then `_scrypt` is
+    wrapped, so that each hash the relay computes leaves a note of its cost. `login` is tried with the right password
+    first, then come the wrong tries one after the other. The relay computes one hash each time, even when there is no
+    account to compare with, and the list of costs at the end proves it. So the time a reply takes does not betray
+    whether an address is known.
 
     Args:
         client (TestClient): The relay, in process.
@@ -263,6 +304,11 @@ def test_login_and_the_one_answer_to_every_wrong_guess(client, providers, monkey
 def test_a_password_is_normalised_the_same_way_when_set_and_when_typed(client):
     """Two keyboards that spell one password in different characters open the same account.
 
+    `signup` sets the password in full-width characters, and the logins type it in plain ones and as it was. The relay
+    brings both to one form with `nfkc`: in `signin.validation.new_password` before the hash is stored, and in
+    `check_password` of `common.py` before it is compared. The last login shows the limit of this: a small letter in
+    place of a capital makes another password.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -274,6 +320,11 @@ def test_a_password_is_normalised_the_same_way_when_set_and_when_typed(client):
 
 def test_five_wrong_passwords_lock_that_email_and_only_that_email(client):
     """The count hangs on the email alone: no spelling, no caller address and no missing account escapes it.
+
+    Two users sign up, and the guesses for the first go through `login` one after the other. `email_login` lets `gate`
+    count each of them in `signin.throttle` before the password is checked, so the sixth try is refused without a look
+    at it. Nobody waits a quarter of an hour here: the test moves the time of the first guess into the past. The good
+    login after it sets the count back to nothing, which the loop at the end confirms.
 
     Args:
         client (TestClient): The relay, in process.
@@ -311,6 +362,12 @@ def test_five_wrong_passwords_lock_that_email_and_only_that_email(client):
 def test_a_full_hash_queue_answers_busy_instead_of_queueing(client, monkeypatch):
     """Whoever is turned away loses nothing by it: no counted guess, no burned invite.
 
+    A user and the form for a second one are prepared while hashing still works. Inside `held_hashes` ten threads then
+    send logins, until every place on the hash threads and in the queue before them is taken. Then a login, a sign-up, a
+    new password and a deletion are tried, and each is told at once that the relay is busy; these replies can come
+    because the event loop itself is free. After the release the ten logins end as ordinary refusals. The user and the
+    form get in at last, so being sent away has cost them nothing.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Holds ten hashes, as many as may run or wait.
@@ -347,6 +404,11 @@ def test_a_full_hash_queue_answers_busy_instead_of_queueing(client, monkeypatch)
 def test_a_login_rehashes_a_password_stored_below_todays_cost(client, monkeypatch):
     """Raising the cost reaches each account at its next good login, and signs nobody out.
 
+    `cheap_and_clean` has lowered the cost, so `signup` stores a cheap hash, and the test then raises the cost by one
+    step. `email_login` asks `needs_rehash` once the password has proved right, and replaces the hash with
+    `set_password`. The token version, the number that is signed into every token, stays as it is this time. The test
+    reads the hash with `stored` around each login, and the last login finds nothing more to change.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Raises the cost of a new hash.
@@ -355,6 +417,10 @@ def test_a_login_rehashes_a_password_stored_below_todays_cost(client, monkeypatc
 
     def stored() -> str:
         """Read the password hash the account has now.
+
+        The test reads it before the cost goes up, after a wrong password, and after each good login. No route of the
+        relay ever sends the hash out, so it comes straight from the database, through `one`. The numbers at its start
+        are the cost, and they tell whether the hash was made anew.
 
         Returns:
             str: Its cost included.
@@ -375,6 +441,11 @@ def test_a_login_rehashes_a_password_stored_below_todays_cost(client, monkeypatc
 
 def test_a_disabled_account_is_told_so_only_with_the_right_password(client):
     """A stranger learns nothing about the account, and enabling it revives no old token.
+
+    The first `me` makes the token check remember the user. `set_disabled` then switches the account off in the
+    database, as `app.account` would. A login reads the row afresh, and with the right password it comes as far as
+    `signed_in` in `common.py`, which drops the remembered row before it refuses. That is why the old token is dead
+    right after it. Enabled again, the user gets a token of the new version, which works on its first request.
 
     Args:
         client (TestClient): The relay, in process.
@@ -397,6 +468,12 @@ def test_a_disabled_account_is_told_so_only_with_the_right_password(client):
 
 def test_a_reset_code_sets_a_new_password_and_kills_every_token(client):
     """A code works for one email, once. Refused, it changes nothing; accepted, it ends all that came before.
+
+    `signup` and `stored_code` prepare two users, with two codes for the first and one for the second. The requests that
+    have to fail come first, and after them the code is still unused and the old token still good. The real reset goes
+    through `store.accounts.reset_password`, which does all its work in one transaction, and then the route calls
+    `users.forget`, so the old token dies without delay. What follows shows who else was hit: the spare code for the
+    same email is dead, the code of the other user works.
 
     Args:
         client (TestClient): The relay, in process.
@@ -436,6 +513,11 @@ def test_a_reset_code_sets_a_new_password_and_kills_every_token(client):
 def test_one_reset_code_used_twice_at_the_same_moment_resets_once(client, monkeypatch):
     """Of two resets that both found the code good, one sets its password and the version moves once.
 
+    Two threads bring the same code, each with a password of its own. `held_hashes` stops them after both have found the
+    code good and before either has written anything. Then both go into `reset_password`, where the statement that uses
+    the code up serves only one of them. Nobody can say beforehand which one, so the test reads the winner from the
+    replies and logs in with both passwords.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Holds both between the look at the code and the write.
@@ -460,6 +542,11 @@ def test_a_locked_email_is_still_reset_with_its_code_and_wrong_codes_lock_nothin
 
     The page and the app send the user here ("…or reset the password with a code from the Mac"), and
     anyone who knows an address can lock it.
+
+    Wrong logins lock the address first. The route `email_reset` never calls `gate`, which does the counting, so a wrong
+    code is refused and leaves no trace, however many come. The good code, made by `stored_code`, therefore works in
+    spite of the lock, and the route then clears the count for this email. The second user shows the same from the other
+    side: after a row of wrong codes the password still opens the account.
 
     Args:
         client (TestClient): The relay, in process.
@@ -486,6 +573,10 @@ def test_a_locked_email_is_still_reset_with_its_code_and_wrong_codes_lock_nothin
 def test_a_reset_meets_a_full_hash_queue_with_busy(client, monkeypatch):
     """Turned away, the reset keeps its code for the next try.
 
+    Nothing is really queued: the test writes the number of a full queue into `_hashing`, and `hash_queue_full` goes by
+    that number. The route asks it before it looks for the code, so `code_row` finds the code unused. With the number
+    back at zero the same code sets a password.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Makes the queue look full.
@@ -501,6 +592,11 @@ def test_a_reset_meets_a_full_hash_queue_with_busy(client, monkeypatch):
 
 def test_a_reset_code_does_not_open_a_disabled_account(client):
     """The refusal writes nothing: the code is still good once the account is enabled.
+
+    First comes `signup`, then `stored_code`, then `set_disabled`: the code is good and the account is off.
+    `reset_password` writes the new password first and learns from that very statement that the account is disabled, so
+    it takes the whole transaction back. The row read through `one` shows that nothing stayed. Once the account is
+    enabled the test sends the same code again, and now the password changes.
 
     Args:
         client (TestClient): The relay, in process.
@@ -523,6 +619,11 @@ def test_a_reset_code_does_not_open_a_disabled_account(client):
 def test_the_first_password_of_a_google_account_comes_from_a_reset_code(client, providers):
     """The token alone cannot set it, and once it is set both ways open the same account.
 
+    `google` makes the account with the help of `providers`, so its row has no password. The route that changes a
+    password wants the current one, and can only answer 409. A reset code from `stored_code` sets the first password
+    instead. Two sign-ins follow, one with the password and one with Google: both lead to the same account, and the
+    second gives out the very token that came with the reset.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -531,6 +632,10 @@ def test_the_first_password_of_a_google_account_comes_from_a_reset_code(client, 
 
     def google(**extra):
         """Sign in as the same Google user, with a new nonce each time.
+
+        The test calls it first to make the account, and at the end to see that Google still opens it. Each call is a
+        whole sign-in, from `fresh_nonce` through `make_claims` and `id_token` to `sign_in_with`. The subject, Google's
+        id for the user, is the same in both, and by it the relay finds the account again.
 
         Args:
             **extra (str): `invite_code`, the first time.

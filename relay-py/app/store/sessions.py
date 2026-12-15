@@ -12,6 +12,10 @@ from .db import _all, _one, _run
 async def create_session(user_id: UUID, device_label: str, subject: str | None, locale: str | None, meta: dict) -> dict:
     """Open a session for a user.
 
+    The route `create_session` waits for this, because its reply carries the new id. For every ask `precheck` reads the
+    row again: whose session it is, whether it has ended, and its subject. As long as the Rust relay answers the asks,
+    it writes this row itself, with the `create_session` of `relay-rs/src/store.rs`.
+
     Args:
         user_id (UUID): Its owner.
         device_label (str): The device that opened it, as the history shows it.
@@ -32,6 +36,9 @@ async def create_session(user_id: UUID, device_label: str, subject: str | None, 
 async def get_session(session_id: UUID, user_id: UUID) -> dict | None:
     """Read one session of a user.
 
+    The route `get_session` calls this before it reads the asks: when nothing comes back it answers 404, and
+    `ask_results` is never called. The owner is part of the condition here, and nobody looks at it again afterwards.
+
     Args:
         session_id (UUID): The session.
         user_id (UUID): Who asks for it.
@@ -50,6 +57,11 @@ async def list_sessions(user_id: UUID, limit: int = 50) -> list[dict]:
 
     The app opens a session at every launch; one that was opened and never used is not history.
 
+    The route `list_sessions` calls this for the History tab of the app. The numbers come from the view
+    `session_summary`, a query stored in the database, which Postgres works out afresh for each call from `asks`,
+    `questions` and `llm_calls`. Both relays write those tables, so the list is complete whichever of them has answered.
+    An ask counts from its pending row on, before the model has answered it.
+
     Args:
         user_id (UUID): Whose history.
         limit (int): The most sessions to return.
@@ -67,6 +79,11 @@ async def list_sessions(user_id: UUID, limit: int = 50) -> list[dict]:
 
 async def end_session(session_id: UUID, user_id: UUID) -> dict | None:
     """End a session and sum it up. Ending it again keeps the first end time.
+
+    The route `end_session` calls this. Two statements follow each other: the first closes the session, the second reads
+    its totals from the view `session_summary`. From then on `create_ask` learns of the end through `precheck` and
+    refuses a new ask. One that is running at that moment is still finished and stored, so the totals can grow
+    afterwards.
 
     Args:
         session_id (UUID): The session.

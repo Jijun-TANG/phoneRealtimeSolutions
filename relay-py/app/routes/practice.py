@@ -17,6 +17,10 @@ router = APIRouter()
 def _stats(row: dict) -> dict:
     """Add the accuracy to the practice counts.
 
+    `practice_next` and `practice_attempt` both end with this: `practice_stats` has read the counts, and the result goes
+    into the reply as `stats`. On the page `showStats` writes it beside the Start button, as a number of answers and a
+    percentage, and writes nothing before the first answer.
+
     Args:
         row (dict): From store.questions.practice_stats(): `attempts`, `correct`, `questions`.
 
@@ -34,6 +38,12 @@ async def practice_next(
     user: User = Depends(current_user),
 ) -> dict:
     """Pick the next question to practise.
+
+    The page calls this when Start or Next is pressed (`nextQuestion`). `connect` on the page calls it too, to find out
+    whether a token still works. The request comes in at the Rust relay and is passed on by its `proxy`; `current_user`
+    checks the token here. Then `next_question` picks, the route takes the key errors out of the choices, and
+    `practice_stats` counts. A question that was only shown leaves no trace: it counts when `practice_attempt` gets an
+    answer to it.
 
     Args:
         lang (str): fr | en | other, or any.
@@ -65,6 +75,12 @@ class AttemptIn(BaseModel):
 @router.post("/v1/practice/attempts")
 async def practice_attempt(body: AttemptIn, user: User = Depends(current_user)) -> dict:
     """Grade a practice answer, store the attempt, and say what the right answer was.
+
+    The page sends this when a choice is clicked, a word is entered, or its clock has run out (`submit`). One step
+    follows the other: `get_question` reads the question with its answer, `grade` decides, `insert_attempt` stores, and
+    only then does `practice_stats` count, so the new answer is included. When no reply comes, the page sends the same
+    request again by itself (`insist`), and the answer is still stored only once. What is stored here decides what
+    `next_question` picks later.
 
     Args:
         body (AttemptIn): The question and what was answered.

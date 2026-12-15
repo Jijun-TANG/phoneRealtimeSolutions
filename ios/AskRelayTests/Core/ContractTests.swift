@@ -8,6 +8,12 @@ import Testing
 /// The shapes as the plan writes them, not as a relay happened to send them (those are in AccountWireTests).
 struct ContractTests {
     /// URLSession's line sequence drops the empty lines between events, so the reader cannot wait for one.
+    ///
+    /// The lines are written by hand, and neither a transport nor a relay takes part. Each line goes through
+    /// `SSEParser.feed`, and what comes back goes through `AskEvent.decode`: the same two steps that `RelayClient.ask`
+    /// makes with every line of a real reply. A comment line stands between two events on purpose, because a server may
+    /// send one at any time and it must give nothing. At the end the four events are there in their order, and the
+    /// numbers of `done` were found under their snake_case names.
     @Test func sseReaderWorksWithoutBlankLines() {
         var parser = SSEParser()
         let lines = [
@@ -35,6 +41,11 @@ struct ContractTests {
 
     /// `photos_stored` is a word of its own: a relay that leaves it out (Relay mode) says nothing about the photos.
     ///
+    /// It runs once for each end a `done` can have: true, false, or no word about the photos. First `AskEvent.decode`
+    /// reads the event, then `Wire.encoder` writes it again, as `RelayCore` does in Relay mode. The difference matters
+    /// in `AskItem.apply`: only a clear false makes the card keep its photos and offer to send them again, and no word
+    /// about it counts as stored.
+    ///
     /// - Parameter field: `(json: String, stored: Bool?)`, the end of the JSON, and what the phone must read in it.
     @Test(arguments: [(#", "photos_stored": true"#, true), (#", "photos_stored": false"#, false), ("", nil)])
     func doneSaysWhetherThePhotosAreStored(field: (json: String, stored: Bool?)) throws {
@@ -49,6 +60,11 @@ struct ContractTests {
     }
 
     /// One review read and written again, because the iPad relay sends these same types.
+    ///
+    /// The first half is the phone's: `RelayClient.ask` decodes a `review` in this way, and `AskItem.apply` puts its
+    /// questions on the card. The second half is the iPad's: `RelayCore.run` encodes the same types with `Wire.encoder`
+    /// before it sends the event. The last check proves that the names on the wire are those of the plan,
+    /// `question_text` and not `questionText`.
     @Test func reviewDecodesTheQuestionShapeOfThePlan() throws {
         let json = #"""
             {"questions": [{"id": "0B9D0000-0000-4000-8000-000000000002", "index": 1, "kind": "mcq", "lang": "fr",
@@ -75,6 +91,11 @@ struct ContractTests {
     }
 
     /// The body of an ask, down to its line ends: the pages are numbered and their bytes untouched.
+    ///
+    /// `RelayClient.ask` calls `multipartBody` once and sends the same bytes on each of its attempts. Here it is called
+    /// alone, with a short boundary and the same small JPEG as both pages, and nothing is sent. On the other side the
+    /// form is taken apart by FastAPI in the Python relay, by `parse_multipart` in the Rust relay and by
+    /// `HTTPParser.multipart` in Relay mode. The way back through the last of them is checked in `RelayModeTests`.
     @Test func multipartBodyHasFieldsThenImages() {
         let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02])
         let body = multipartBody(boundary: "B", images: [jpeg, jpeg], fields: ["deadline_s": "10"])
@@ -87,6 +108,11 @@ struct ContractTests {
     }
 
     /// What opens answer mode: the time limits, and the model behind each.
+    ///
+    /// The reply of `POST /v1/sessions` is written by hand, as the plan gives it, and goes through the decoder that
+    /// `RelayClient.createSession` uses. In the app `ensureSession` then copies its limits into `AppModel.deadlines`
+    /// and its models into `AppModel.profiles`, where the settings screens read them. The last check asks for the model
+    /// of the 10 second limit by its name as a text, the way `LLMSettingsView` does.
     @Test func sessionInfoDecodes() throws {
         let json =
             #"{"session_id": "8162BC77-A7C2-480D-B7C1-D59BD1ECE6EA", "provider": "anthropic", "deadlines": [5, 10, 30, 60], "default_deadline_s": 10.0, "profiles": {"5": "claude-haiku-5-5@off", "10": "claude-opus-5-5@low"}}"#

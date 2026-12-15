@@ -35,6 +35,11 @@ struct QuestionPhoto: View {
     }
 
     /// Fetches the photo. When there is none to show, the button comes back with a sentence under it.
+    ///
+    /// It runs when the user taps "Show the photo" under a past question, in `PastAskSection` or in `SearchHitView`.
+    /// Before that tap nothing is fetched. While the request is on its way `body` shows a spinner in the place of the
+    /// button, so it cannot be tapped twice. `AppModel.photo` asks the relay for `GET /v1/questions/{id}/image`, and
+    /// the Python relay takes the JPEG out of the photo store.
     private func load() {
         isLoading = true
         hasFailed = false

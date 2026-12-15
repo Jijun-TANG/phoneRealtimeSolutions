@@ -1,11 +1,11 @@
-//  LLMClient.swift — Relay mode's model calls, straight to the provider over HTTPS.
+//  LLMClient.swift — the model calls of Relay mode and of direct mode, straight to the provider over HTTPS.
 //  Same prompt and schema as the Mac relays (the folder shared/), same default deadline profiles as
 //  relay-py/app/config.py. The reply is read in LLMReply.swift.
 //  Swift has no official Anthropic SDK, so this is the Messages API over URLSession.
 
 import Foundation
 
-/// Who answers and how it is asked: what the screen of Relay mode sets.
+/// Who answers and how it is asked: what `ModelSection` sets, in Relay mode and in direct mode.
 struct LLMSettings: Codable, Equatable, Sendable {
     var provider = "anthropic"  // anthropic | openai | fake
     var baseURL = "https://api.openai.com/v1"  // OpenAI-compatible providers only
@@ -19,6 +19,12 @@ enum Shared {
     static let schemaJSON = text("answer_schema", "json")
 
     /// Reads a file that was built into the app.
+    ///
+    /// Swift runs this once for each of the two files, when the first ask goes to a real provider, and keeps the text
+    /// as long as the app runs. Xcode copies the files of the folder `shared/` into the app, so this relay and the Mac
+    /// relays work with the same words. `LLMClient.anthropicBody` and `LLMClient.openAIRequest` put them into their
+    /// requests. A missing file would not stop an ask, only spoil its answer, which is why `RelayModeTests` looks for
+    /// both texts in a request.
     ///
     /// - Parameters:
     ///   - name: `String`.
@@ -38,12 +44,21 @@ struct DeadlineProfile: Equatable, Sendable {
     var effort: String?  // nil: send none. "off": thinking disabled.
 
     /// As the Mac relays write a profile: `claude-opus-5-5@low`.
+    ///
+    /// `RelayCore.createSession` sends it to the phone, which lists it for each time limit in its LLM settings, and
+    /// `RelayModeView.profileSummary` shows the same on the screen of the relay. It is only there to be read by people:
+    /// the request to the model is built from `model` and `effort`.
     var text: String { model + (effort.map { "@\($0)" } ?? "") }
 
     /// Chooses the model and the effort for a deadline.
     ///
     /// Claude's effort grows with the time there is, also when one model is set for every deadline. A model of another
     /// provider gets none.
+    ///
+    /// `RelayCore.createSession` asks this for every time limit on offer, to tell the phone what answers it. When an
+    /// ask comes in, `RelayCore.run` asks for the name that goes into the `accepted` event, and `LLMClient.stream` asks
+    /// again for the call itself. Both use the settings the ask has started with, so the name is the right one. On the
+    /// Mac `profile_for` has this place, and there the settings `PROFILE_5` to `PROFILE_60` can name other models.
     ///
     /// - Parameters:
     ///   - deadline: `Int`, in seconds.
@@ -84,10 +99,70 @@ enum LLMEvent: Sendable {
 
 /// Sends an ask to the chosen provider, as a single turn: nothing of an earlier ask goes with it.
 struct LLMClient: Sendable {
+    /// What the card says when Claude is chosen and no key was typed: no call is made then.
+    static let missingKey = "No API key is set for Claude. Enter it next to the provider, then try again."
+    /// What the card says when the provider answers 401: the key is not one of its own, or no longer.
+    static let refusedKey = "The provider refused the API key. Check it next to the provider, then try again."
+
     let settings: LLMSettings
     let apiKey: String
 
+    /// Takes the choice of the moment. `RelayCore` makes one client for each ask, and one for each warm-up.
+    ///
+    /// - Parameters:
+    ///   - settings: `LLMSettings`.
+    ///   - apiKey: `String`, as typed. It is mostly pasted: the space or line break around it, which would make the
+    ///     provider refuse it, is dropped here for every call.
+    init(settings: LLMSettings, apiKey: String) {
+        self.settings = settings
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Opens or refreshes the connection to the provider with a free request, the list of its models.
+    ///
+    /// Called by `RelayCore.warm` while a phone is in answer mode. The ask that follows (`stream`) uses the same
+    /// `URLSession.shared`, and with it the connection left open here. The reply is not read and a failure doesn't
+    /// matter: the ask then opens its own. The demo model, and Claude without a key, have nobody to call.
+    func warm() async {
+        let address: String
+        switch settings.provider {
+        case "fake": return
+        case "anthropic":
+            guard !apiKey.isEmpty else { return }
+            address = "https://api.anthropic.com/v1/models?limit=1"
+        default: address = settings.baseURL.trimmingCharacters(in: .whitespaces) + "/models"
+        }
+        guard let url = URL(string: address) else { return }
+        // The cache would answer in place of the provider, and open no connection.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        authorize(&request)
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    /// Adds the headers that say who pays: Claude's two, or a bearer token for a provider that wants one.
+    ///
+    /// Called last by the two request builders and by `warm`, so that the three can't differ.
+    ///
+    /// - Parameter request: `inout URLRequest`, to the provider of `settings`.
+    private func authorize(_ request: inout URLRequest) {
+        if settings.provider == "anthropic" {
+            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        } else if !apiKey.isEmpty {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+    }
+
     /// Asks the model and passes its answers on before the reviews are written. Ending the stream ends the call.
+    ///
+    /// Called by `RelayCore.run`, once for each try of an ask. Claude without a key ends at once, in a `.final` that says
+    /// so: its refusal of an empty key would take a photo's upload to arrive.
+    ///
+    /// `RelayCore.run` calls this once the `accepted` event is on its way to the phone, and reads what comes back in a
+    /// task of its own. The call returns at once, and a second task does the work: it builds the request and gives it
+    /// to `consume`, or plays the demo model with `fake`. When the hard limit in `RelayCore.run` cuts the reader off,
+    /// the stream ends, the second task is cancelled, and the connection to the provider closes with it. `run_ask` in
+    /// the Rust relay starts `stream_answer` at the same point.
     ///
     /// - Parameters:
     ///   - images: `[Data]`, JPEGs, first page first.
@@ -103,6 +178,9 @@ struct LLMClient: Sendable {
                     switch settings.provider {
                     case "fake":
                         try await fake(continuation)
+                    case "anthropic" where apiKey.isEmpty:
+                        continuation.yield(
+                            .final(LLMFinal(status: "error", model: profile.model, error: Self.missingKey)))
                     case "anthropic":
                         try await consume(
                             try anthropicRequest(images: images, profile: profile, note: note), anthropic: true,
@@ -126,6 +204,11 @@ struct LLMClient: Sendable {
     /// Chooses what the model reads beside the photos: the note in place of the relay's own sentence, as on the Mac
     /// relays.
     ///
+    /// `anthropicBody` and `openAIRequest` both ask this, so a note means the same to every provider. The note was
+    /// written on the phone: `AskNote.compose` puts the language and the user's instruction into it, and
+    /// `AskItem.sentNote` adds the words typed on Try again. `RelayCore.ask` has read it from the form and passes it on
+    /// unchanged.
+    ///
     /// - Parameter note: `String?`, empty counts as none.
     /// - Returns: `String`.
     private static func userText(_ note: String?) -> String {
@@ -134,6 +217,10 @@ struct LLMClient: Sendable {
 
     /// Says whether a Claude model has server-side fallbacks: the API then has another model answer what this one
     /// declines.
+    ///
+    /// One request asks this twice: `anthropicRequest` for the address and the header, `anthropicBody` for the field
+    /// `fallbacks`. They belong together, so one rule decides about all of them. The Mac relays keep the same list of
+    /// models in `supports_fallbacks`.
     ///
     /// - Parameter model: `String`, its id.
     /// - Returns: `Bool`.
@@ -144,6 +231,11 @@ struct LLMClient: Sendable {
     /// Builds the Messages API body. Pure, so that tests can check its shape.
     ///
     /// Never temperature/top_p/top_k, no prefill, no budget_tokens: the current models refuse them.
+    ///
+    /// `anthropicRequest` calls this for each ask that goes to Claude, while the clock of the ask already runs. The
+    /// photos become text here, because they travel inside the JSON, and they come before the words. On the Mac
+    /// `claude_body` and `anthropic_request` do this work. They also number the pages when there are several, and add
+    /// the subject of the session, which this relay does not know.
     ///
     /// - Parameters:
     ///   - images: `[Data]`, JPEGs, first page first.
@@ -178,6 +270,12 @@ struct LLMClient: Sendable {
 
     /// Builds the request to Claude. The fallbacks are a beta, which the address and a header both name.
     ///
+    /// For Claude with a key, `stream` comes here in its task and passes the result straight on to `consume`. Nothing
+    /// has been sent yet, so the time it takes counts against the limit of the ask. The API key was typed on this
+    /// device and reaches `RelayCore` through `RelayHost` in Relay mode, or through `DirectTransport` in direct mode,
+    /// and `authorize` puts it into the request last. In Relay mode a phone never gets to see it. The time limit of the
+    /// request is only a last resort, because `RelayCore.run` cuts every ask earlier.
+    ///
     /// - Parameters:
     ///   - images: `[Data]`, JPEGs, first page first.
     ///   - profile: `DeadlineProfile`.
@@ -190,16 +288,21 @@ struct LLMClient: Sendable {
             url: URL(string: "https://api.anthropic.com/v1/messages" + (fallbacks ? "?beta=true" : ""))!)
         request.httpMethod = "POST"
         request.timeoutInterval = 100
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         if fallbacks { request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta") }
         request.httpBody = try JSONSerialization.data(
             withJSONObject: anthropicBody(images: images, profile: profile, note: note))
+        authorize(&request)
         return request
     }
 
     /// Builds a chat completions request, for OpenAI and every server that speaks like it.
+    ///
+    /// Every provider that is neither Claude nor the demo model gets its request from here: `stream` calls it, and
+    /// `consume` sends the result. The address, the model and the switch for the schema come from `ModelSection`, on
+    /// the screen of Relay mode or under Direct mode in Settings, and `authorize` adds the key last, when there is one.
+    /// An error here ends the stream before anything was sent, and `RelayCore.run` reports the ask as failed. On the
+    /// Mac only the Python relay talks to such providers, with `openai_request`.
     ///
     /// - Parameters:
     ///   - images: `[Data]`, JPEGs, first page first.
@@ -232,8 +335,8 @@ struct LLMClient: Sendable {
         request.httpMethod = "POST"
         request.timeoutInterval = 100
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        authorize(&request)
         return request
     }
 
@@ -243,6 +346,13 @@ struct LLMClient: Sendable {
     /// the end.
     ///
     /// Whatever the provider says, a refusal or an error too, ends in one `.final`.
+    ///
+    /// `stream` calls this with a finished request, in the task that feeds `RelayCore.run`. For every piece of text
+    /// that arrives it asks `AnswerScanner.answers`, until the answers are complete. They go out at once, so
+    /// `RelayCore.run` can send them to the phone while the model is still writing the reviews. Only when the reply has
+    /// ended, and ended well, do `ReplyBuilder.parse` and `ReplyBuilder.questions` read the whole of it. Between two
+    /// pieces nothing is blocked, so the calls of several asks run side by side. In the Rust relay this is `Reply.feed`
+    /// for each event and `Reply.finish` at the end.
     ///
     /// - Parameters:
     ///   - request: `URLRequest`.
@@ -260,11 +370,9 @@ struct LLMClient: Sendable {
             var data = Data()
             for try await byte in bytes where data.count < 2048 { data.append(byte) }
             let message = String(decoding: data, as: UTF8.self).prefix(300)
-            continuation.yield(
-                .final(
-                    LLMFinal(
-                        status: "error", model: profile.model,
-                        error: "provider error \(http.statusCode): \(message)")))
+            let error =
+                http.statusCode == 401 ? Self.refusedKey : "provider error \(http.statusCode): \(message)"
+            continuation.yield(.final(LLMFinal(status: "error", model: profile.model, error: error)))
             return
         }
         var buffer = ""
@@ -331,6 +439,11 @@ struct LLMClient: Sendable {
 
     /// Plays the demo model: the same question each time, without a call. The answer after 60 ms, the review 60 ms
     /// later.
+    ///
+    /// `stream` comes here when the demo is chosen on the screen of Relay mode. No key is needed, so a phone can be
+    /// tried with this relay at no cost, and several tests in `RelayServerTests` run on it. `RelayCore.run` gets the
+    /// same kind of events as from `consume` and cannot tell the two apart. The fake model of the Mac relays has
+    /// several questions and obeys a note such as `fake:fail`, and this one does neither.
     ///
     /// - Parameter continuation: `AsyncThrowingStream<LLMEvent, Error>.Continuation`, gets the events.
     /// - Throws: `CancellationError` when the ask is cut off.

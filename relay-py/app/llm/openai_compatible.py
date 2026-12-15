@@ -20,6 +20,11 @@ _openai_client: AsyncOpenAI | None = None
 def openai_client() -> AsyncOpenAI:
     """Return the one SDK client, made at the first call: a relay on another provider never loads the SDK.
 
+    `openai_stream` takes the client from here for every ask, and `warm` uses the same one to list the models, which
+    opens a connection. Nothing is awaited while it is made, so on the one event loop (the thread on which all requests
+    take turns) two calls can never make two. With the provider `agent` it talks to a program on this Mac, unless
+    `LLM_BASE_URL` names another address.
+
     Returns:
         AsyncOpenAI: A client for config.BASE_URL, which may be an agent on this machine that wants no key. It retries
             once.
@@ -40,6 +45,11 @@ def openai_client() -> AsyncOpenAI:
 
 def openai_request(images: list[bytes], profile: Profile, note: str | None, subject: str | None) -> dict:
     """Build the keyword arguments for chat.completions.create(). Pure, so tests can check the shape.
+
+    `openai_stream` calls this when an ask begins. An agent gets the schema as a part of the text from `system_prompt`,
+    the other providers get it in `response_format`, unless `LLM_STRUCTURED` says otherwise. The prompt and the schema
+    are those of `anthropic_request`, so the same `scan_answers` and `parse_reply` can read the reply. The Rust relay
+    has nothing like this, and passes every ask for these providers on to this relay.
 
     Args:
         images (list[bytes]): The JPEGs, in page order.
@@ -82,6 +92,12 @@ async def openai_stream(
 
     The errors named below end in a Final. Any other is raised, such as an error event in the middle of the stream
     (a bare openai.APIError).
+
+    For every provider but `anthropic` and `fake`, `stream_answer` hands this generator (a function that delivers its
+    results one by one) to `run_ask`. The Rust relay has no client for these providers, so their asks all end up here,
+    although the phones send them to port 8000. The steps are those of `anthropic_stream`: `scan_answers` watches the
+    growing text, and `parse_reply` reads the whole of it at the end. `run_ask` holds the time limit and cancels the
+    wait in here when it is over. What the call cost is known only if the provider says so, as OpenRouter does.
 
     Args:
         images (list[bytes]): The JPEGs, in page order.

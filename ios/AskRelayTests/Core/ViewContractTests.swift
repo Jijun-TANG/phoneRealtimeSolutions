@@ -30,23 +30,46 @@ struct ViewContractTests {
 
     /// Compiles for a `ForEach(_:)` and a `.sheet(item:)`.
     ///
+    /// Its body is empty, and nothing happens when it runs. The compiler refuses a type that does not fit, and that is
+    /// the whole check. `theConformancesSwiftUINeeds` calls it for each type that a screen puts into a list or a sheet.
+    /// `AskItem` is needed for both: the cards of answer mode and the sheet of Try again.
+    ///
     /// - Parameter _: `T.Type`, a type some screen hands over.
     private func identifiable<T: Identifiable>(_: T.Type) {}
     /// Compiles for a `navigationDestination(for:)`, a `NavigationLink(value:)`, a Picker tag, a
     /// `ForEach(id: \.self)`.
     ///
+    /// It works like `identifiable`: the demand on the type is met when the file compiles, and the call does nothing.
+    /// The types are those SwiftUI keeps as a value, such as the tab that is chosen, the session a row of the history
+    /// leads to, or the search hit that opens a review.
+    ///
     /// - Parameter _: `T.Type`, a type some screen hands over.
     private func hashable<T: Hashable>(_: T.Type) {}
     /// Compiles for an `.onChange(of:)`, a `.task(id:)`, a `.sensoryFeedback(trigger:)`, an `.animation(value:)`.
+    ///
+    /// SwiftUI compares the old value with the new one and acts only when they differ, so these types need `==`.
+    /// `RootView` watches the notice in this way, to have VoiceOver read it. `SignInView` does it with the address of
+    /// the relay, to ask another one what it offers. Nothing is compared here: the call has done its work when it
+    /// compiles.
     ///
     /// - Parameter _: `T.Type`, a type some screen hands over.
     private func equatable<T: Equatable>(_: T.Type) {}
     /// Compiles for a `@Bindable var model: AppModel` and a `@State private var model`.
     ///
+    /// `AppModel` is the only type it is called for, because all screens share this one object. A class that can be
+    /// observed is what `@Bindable` asks for: a switch in Settings then writes straight into the model, and each view
+    /// that has read the value is drawn again. `RelayModeContractTests` has the same helper for the screen of Relay
+    /// mode.
+    ///
     /// - Parameter _: `T.Type`, the app model.
     private func bindable<T: AnyObject & Observable>(_: T.Type) {}
 
     /// Every screen: each Core type that is handed to SwiftUI, with the conformance this needs.
+    ///
+    /// The helpers `bindable`, `identifiable`, `hashable` and `equatable` do nothing at run time, so the test has
+    /// passed as soon as it compiles. If a type of Core loses one of these abilities, the tests of the Swift package
+    /// stop here, on Linux too. Without this test the mistake would only show where the views themselves are compiled.
+    /// The notes beside the lines say what in SwiftUI needs them.
     @Test func theConformancesSwiftUINeeds() {
         bindable(AppModel.self)
 
@@ -87,6 +110,12 @@ struct ViewContractTests {
     /// `SettingsView` and `LLMSettingsView`: the settings a control changes directly.
     ///
     /// `$model.…` in a Toggle or a Picker: `@Bindable` needs a writable key path of exactly this type.
+    ///
+    /// Each line asks the compiler for the key path of one control, and only the fixed lists at the end are looked at
+    /// when the test runs. When a control writes through such a path, `AppModel.settings` changes and its `didSet`
+    /// stores all settings at once. The subject and the instruction are only read here: `LLMSettingsView` hands them
+    /// over with `setSubject` and `setInstruction` when the typing has ended, because a new subject costs a new
+    /// session.
     @Test func theBindings() {
         let _: ReferenceWritableKeyPath<AppModel, Bool> = \.settings.confirmBeforeSending
         let _: ReferenceWritableKeyPath<AppModel, Bool> = \.settings.haptics
@@ -109,6 +138,12 @@ struct ViewContractTests {
 
     /// `RootView`: the switch over the route, a link and its question, the scene becoming active. And
     /// `NoticeBanner`, which every screen shares.
+    ///
+    /// The model is made as `AskRelayApp` makes it, but over the scripted relay and the fakes of its `Bench`. The calls
+    /// then follow in the order in which a user would cause them: a pairing link is opened and dismissed, opened again
+    /// and accepted, and then the buttons of the banner. Most of them start a task that this test does not wait for,
+    /// because it only has to show that each call exists in this form. The `switch` over `model.route` is there without
+    /// a `default`, as in `RootView`: a new route does not compile until it has a screen.
     @Test func theRootView() {
         // @State private var model = AppModel(environment: .live())   (`live()` is in Platform/)
         let environment = AppEnvironment(
@@ -135,6 +170,7 @@ struct ViewContractTests {
         // The question for a link to an unknown relay: .alert(…, isPresented:, presenting: model.pendingLink).
         let asking: Bool = model.pendingLink != nil
         if let pending = model.pendingLink {
+            let _: String = pending.title  // .alert(model.pendingLink?.title ?? "", …)
             let title: String = pending.question
             let host: String = pending.host
             #expect(title.contains(host) && asking)
@@ -169,6 +205,13 @@ struct ViewContractTests {
     // MARK: WelcomeView, and the pieces it shares with RelaysView and SettingsView (Views/Shared)
 
     /// `WelcomeView`, with `RelayAddressForm`, `TroubleConnecting` and `RelayModeSection`.
+    ///
+    /// It calls what the parts of the screen call: Continue, the link "Test in Safari", the button that makes this
+    /// device a relay, and the one that asks the model without a relay. `connect` starts a first contact in a task of
+    /// its own. `answerDirectly` gives it up before that task has had its turn, so that contact sends nothing.
+    /// `cancelSignIn` comes last: no button calls it here today, but it is allowed while the relay has not answered
+    /// yet. The one value that is checked is the address for Safari, which `TroubleConnecting` puts together in the
+    /// same two steps.
     @Test func theWelcomeScreen() {
         let model = bench.model()
         let address = "my-mac.local"
@@ -179,12 +222,20 @@ struct ViewContractTests {
         let _: Bool = model.isConnecting
         model.role = .relay  // "Use this device as a relay"
         model.role = .scanner
+        model.answerDirectly(true)  // "Ask without a relay"
+        model.pause()
         model.cancelSignIn()  // no button here today: allowed while the relay has not answered yet
     }
 
     // MARK: SignInView
 
     /// `SignInView`: what the relay offers, the three forms, the Apple button and the web sign-in sheet.
+    ///
+    /// The state of the sign-in is put into the model by hand, and the scripted relay knows no account route, so
+    /// `signInAppeared` finds a relay without accounts. Then come the values the screen reads, the calls of its
+    /// buttons, and Cancel at the end. The model allows one attempt at a time, so most of these calls come back without
+    /// having done anything. That does not matter here: it counts that they compile in this form, without an `await`.
+    /// The closures for the web sheet throw `CancellationError`, as `openWebSheet` does when the user closes the sheet.
     @Test func theSignInScreen() async {
         let model = bench.model()
         model.signIn = SignInState(relayURL: Bench.mac, name: "Studio", kind: "mac")
@@ -210,6 +261,8 @@ struct ViewContractTests {
             let _: Bool = state.offersApple
             let _: Bool = state.offersGoogle
             let _: String? = state.missingProvidersNote  // under "Why is there no Apple or Google button?"
+            let _: Bool = state.offersOnline  // the button to the relay's page, for everyone
+            let _: Bool = state.needsInvite  // whether Create account has a field for the code
             let _: String? = state.error?.text
             // What a link filled in: copied once into the screen's own @State fields.
             let _: SignInMode = state.mode
@@ -248,7 +301,7 @@ struct ViewContractTests {
             throw CancellationError()
         }
         model.signInWithGoogle(inviteCode: code) { _, _ in throw CancellationError() }  // from Create account
-        model.signInWithPasskey { _, _ in throw CancellationError() }
+        model.signInOnPage { _, _ in throw CancellationError() }
 
         // Cancel only for a relay this phone has not saved yet.
         if let url = model.signIn?.relayURL { let _: Bool = model.relay(at: url) == nil }
@@ -259,6 +312,10 @@ struct ViewContractTests {
     // MARK: MainTabs
 
     /// `MainTabs`: the selected tab, which also tells the camera when to run.
+    ///
+    /// No model is needed, because the chosen tab belongs to the view: `MainTabs` keeps it as its own state, the test
+    /// in a variable. `MainTabs` gives the comparison with the first tab to `AnswerView` as `isActive`. There it starts
+    /// the camera and the warm-up calls, and stops them when another tab is chosen.
     @Test func theTabs() {
         // @State private var tab: MainTab = .answer ; Tab("Answer", systemImage: …, value: MainTab.answer) { … }
         var tab: MainTab = .answer
@@ -272,6 +329,11 @@ struct ViewContractTests {
 
     /// `AnswerView` and its parts: `RelayStatusBar`, `CameraArea`, `AnswerControls`, `PhotoTaker`, and the cards'
     /// list.
+    ///
+    /// `Bench.signedIn` gives a phone whose relay answers, and `prepare` runs to its end, as it does when the screen
+    /// appears. Then the test reads what the views read and calls what their buttons call. The photo is taken back
+    /// before Send is called, so no ask goes out and the list of cards stays empty. What stands inside that loop is
+    /// therefore only compiled, and that is enough for it.
     @Test func answerMode() async {
         let (model, _) = bench.signedIn()
 
@@ -344,6 +406,11 @@ struct ViewContractTests {
     }
 
     /// `AskCard`, `QuestionReview` and `CountdownView` (Views/Answer): what they read from an ask and a question.
+    ///
+    /// The question and the ask are made by hand, and neither a model nor a relay takes part. The `switch` over
+    /// `item.phase` is the one of `AskCard`, word for word. It has no `default`, so a new phase in Core stops the build
+    /// here and in the view until somebody has decided what the card shows then. The other lines read the same values
+    /// as the views, each with the type it has there.
     @Test func theAnswerCards() {
         let question = Question(
             id: UUID(), index: 1, kind: "mcq", lang: "fr", questionText: "Capitale de l'Australie ?",
@@ -392,6 +459,11 @@ struct ViewContractTests {
     // MARK: HistoryView, SessionDetailView
 
     /// `HistoryView`, `SearchHitView`, `SessionDetailView` and `QuestionPhoto`: sessions, search, one session, photos.
+    ///
+    /// The list is loaded twice in a row, as happens when somebody pulls it down while it is still loading:
+    /// `reloadHistory` cancels the first load, and the second one counts. The scripted relay has no history routes and
+    /// answers 404, which the model takes for a relay that keeps none. So the loops over sessions and hits run over
+    /// nothing, and their lines are there for the compiler.
     @Test func theHistoryScreens() async {
         let (model, _) = bench.signedIn()
 
@@ -466,6 +538,11 @@ struct ViewContractTests {
     // MARK: SettingsView, AccountView, RelaysView, LLMSettingsView
 
     /// `AccountView`, and the account's row in `SettingsView`.
+    ///
+    /// `refreshAccount` is called in the two ways the screens use: without waiting when Settings appears, and awaited
+    /// on a pull to refresh. After the new name the test looks at `model.notice`, as `AccountView` does after a new
+    /// password: nil means that the change went through. The calls at the end are not waited for. Only `signOut` is
+    /// done when it returns, because this phone just forgets its token.
     @Test func theAccountScreen() async {
         let (model, _) = bench.signedIn()
 
@@ -502,6 +579,11 @@ struct ViewContractTests {
     }
 
     /// `RelaysView`, and the relay and About sections of `SettingsView`.
+    ///
+    /// `Bench.signedIn` has saved one relay, so the list has a row to read. After that the test does what the buttons
+    /// do: it picks this relay and removes it, types the address of another one, asks for a new session and turns the
+    /// device into a relay. Each call that needs a relay leaves that to a task and returns at once, because the action
+    /// of a button cannot wait.
     @Test func theRelaysScreen() {
         let (model, _) = bench.signedIn()
         let _: String? = model.activeRelay?.name
@@ -523,12 +605,29 @@ struct ViewContractTests {
         model.role = .relay  // "Use this device as a relay"
     }
 
+    /// `DirectModeSection`, and what `SettingsView` and `RelayStatusBar` leave out while the mode is on.
+    @Test func theDirectModeSection() {
+        let model = bench.model()
+        // Toggle(isOn: Binding(get: { model.isDirect }, set: { model.answerDirectly($0) })): not `$model.isDirect`,
+        // which would leave the session of the relay open.
+        model.answerDirectly(true)
+        let _: Bool = model.isDirect
+        model.modelSettingsChanged()  // .onChange(of: settings), .onChange(of: apiKey)
+        model.pause()
+    }
+
     /// `LLMSettingsView`, and the time limit in `SettingsView`.
+    ///
+    /// The two drafts are variables here and state of the view in `LLMSettingsView`: they are filled from the model
+    /// once and handed back when the typing has ended. A blank at the end is cut off again, so this time nothing
+    /// changes and no session would be lost. The provider and the models of each time limit are still unknown, because
+    /// only `ensureSession` learns them when it opens a session.
     @Test func theLLMSettingsScreen() {
         let (model, _) = bench.signedIn()
         let _: String? = model.llmNote  // the banner: the demo model, or an iPad relay
         let _: Bool = model.isDemoModel
         let _: Bool = model.usesSubject  // .disabled(!model.usesSubject), the subject only
+        let _: String = model.modelChoiceNote  // the footer of "Model (read only)"
 
         // @State drafts, filled from the model once, committed from .onSubmit and .onDisappear.
         var subject: String = model.settings.subject

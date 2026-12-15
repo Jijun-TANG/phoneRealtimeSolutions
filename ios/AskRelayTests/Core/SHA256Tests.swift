@@ -9,6 +9,9 @@ import Testing
 struct SHA256Tests {
     /// Hashes a text's UTF-8 bytes.
     ///
+    /// `nistVectors` compares what it returns with published values. It takes the same two steps as
+    /// `SignInSupport.nonceHash`, whose result the app gives to Apple and Google: first `SHA256.digest`, then `hex`.
+    ///
     /// - Parameter text: `String`.
     /// - Returns: `String`, the digest in hex.
     private func hash(_ text: String) -> String {
@@ -16,6 +19,10 @@ struct SHA256Tests {
     }
 
     /// The FIPS 180-4 examples: the empty message, one block, two blocks (448 and 896 bits).
+    ///
+    /// Each text goes through `hash`, and nothing else of the app takes part. A sign-in with Apple or Google depends on
+    /// this being right to the last bit. The Python relay hashes the same nonce with Python's own library, and refuses
+    /// the sign-in when the two results differ.
     @Test func nistVectors() {
         #expect(hash("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         #expect(hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
@@ -30,6 +37,9 @@ struct SHA256Tests {
     }
 
     /// The long NIST vector: the state is carried over more than 15,000 blocks.
+    ///
+    /// What the app hashes is short, a nonce or the secret of one sign-in, and fits into one block or two. A mistake in
+    /// what one block hands on to the next can stay hidden there. It cannot stay hidden here, after so many of them.
     @Test func oneMillionTimesTheLetterA() {
         #expect(
             SHA256.digest([UInt8](repeating: 0x61, count: 1_000_000)).hex
@@ -37,6 +47,10 @@ struct SHA256Tests {
     }
 
     /// Lengths on both sides of the block edges, 56 and 64 bytes modulo 64: where an error in the padding shows.
+    ///
+    /// It runs once for each length, and all bytes of a message are different, so one that is left out or read twice
+    /// changes the result. The expected values come from another implementation. It is also the one the Python relay
+    /// uses, so the test compares the two sides of a sign-in as well.
     ///
     /// - Parameters:
     ///   - length: `Int`, how many bytes are hashed; they are 0, 1, 2, …
@@ -59,6 +73,9 @@ struct SHA256Tests {
     }
 
     /// `Data`, an array and a string's UTF-8 view of the same text hash alike, to 32 bytes.
+    ///
+    /// `SHA256.digest` first copies whatever it gets into an array, so nobody has to convert anything before the call.
+    /// In the app `SignInSupport.pkceChallenge` and `SignInSupport.nonceHash` give it the UTF-8 view of a text.
     @Test func digestTakesAnySequenceOfBytes() {
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         #expect(SHA256.digest(Data("abc".utf8)).hex == expected)
@@ -67,12 +84,20 @@ struct SHA256Tests {
     }
 
     /// A byte below 0x10 keeps its leading zero, and no bytes give the empty string.
+    ///
+    /// `SignInSupport.nonceHash` ends with `hex`. What Apple or Google writes into its token is later compared with the
+    /// hash of the relay, as two texts. A zero that is lost, or a capital letter, would make all these sign-ins fail.
     @Test func hexIsLowercaseWithTwoCharactersPerByte() {
         #expect([UInt8]([0x00, 0x0f, 0xa0, 0xff]).hex == "000fa0ff")
         #expect([UInt8]().hex == "")
     }
 
     /// The three differences from plain base64: `-` for `+`, `_` for `/`, no `=` at the end.
+    ///
+    /// `SignInSupport.randomToken` writes its random bytes in this alphabet, and `SignInSupport.pkceChallenge` the hash
+    /// of them. The `state` and the challenge made in this way travel in the address of a web page, where some
+    /// characters of plain base64 would have to be encoded. The relay is strict about it too: `pkce_challenge_ok`
+    /// refuses a challenge that is spelled in any other way.
     @Test func base64URLHasNoPaddingAndTheURLAlphabet() {
         #expect([UInt8]([0xfb, 0xff]).base64URL == "-_8")  // "+/8=" in plain base64
         #expect([UInt8]([0xfb, 0xff, 0xfe]).base64URL == "-__-")

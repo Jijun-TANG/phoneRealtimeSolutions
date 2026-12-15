@@ -32,6 +32,12 @@ struct CameraArea: View {
     }
 
     /// The photo under review, the live picture, or what stands in for it.
+    ///
+    /// `body` puts it at the back, with `RelayStatusBar` over its upper edge and `pageCaption` over the lower one. Two
+    /// values decide what it is: the step in `AppModel.capture`, and the state of the camera, which
+    /// `AnswerView.activate` has found out. When `AppModel.photoTaken` puts a photo under review, that photo takes the
+    /// place of the live picture, and after the check mark, "Retake" or "Add page" the camera is back. `CameraPreview`
+    /// and `PhotoTaker` use the same `CameraController`, so what is seen here is what the next photo shows.
     @ViewBuilder private var picture: some View {
         if model.capture.phase == .reviewing, let reviewImage {
             Image(uiImage: reviewImage)
@@ -56,6 +62,10 @@ struct CameraArea: View {
     }
 
     /// "Page 2 of 4": which page of the question the picture is, once there is more than one.
+    ///
+    /// `body` lays it over the lower edge of the picture, on a `plate`, so that it can be read on any photo. The number
+    /// comes from `pageNumber`, and without one there is no caption. With each round of photo button and "Add page" the
+    /// number goes up, as far as `CaptureFlow.maxPages`.
     @ViewBuilder private var pageCaption: some View {
         if let page = pageNumber {
             Text("Page \(page) of \(CaptureFlow.maxPages)")
@@ -66,6 +76,9 @@ struct CameraArea: View {
     }
 
     /// The number of the page on screen (under review) or about to be taken; nil for a one-page question.
+    ///
+    /// Only `pageCaption` reads it. It counts the photos that `AppModel.capture` keeps for the next question.
+    /// `AppModel.sendPages` and `AppModel.discardPages` both leave none behind, and the caption disappears with them.
     private var pageNumber: Int? {
         let kept = model.capture.pages.count
         if model.capture.phase == .reviewing { return kept > 1 ? kept : nil }

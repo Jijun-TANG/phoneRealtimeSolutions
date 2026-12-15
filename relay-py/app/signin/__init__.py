@@ -7,6 +7,6 @@ Nothing here logs what passes through: emails, passwords, codes, nonces and ID t
 of the logs.
 """
 
-from . import challenges, codes, id_tokens, passkeys, passwords, throttle, validation
+from . import challenges, codes, id_tokens, passkeys, passwords, supabase, throttle, validation
 
-__all__ = ["challenges", "codes", "id_tokens", "passkeys", "passwords", "throttle", "validation"]
+__all__ = ["challenges", "codes", "id_tokens", "passkeys", "passwords", "supabase", "throttle", "validation"]

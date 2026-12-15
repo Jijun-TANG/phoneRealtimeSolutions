@@ -57,6 +57,10 @@ RSA_PASSKEY = rsa.generate_private_key(65537, 2048)
 def passkey_row(client, key: Authenticator) -> dict | None:
     """Read a device's passkey as the relay stored it.
 
+    The replies of the relay never show the counter of a passkey, so the tests read it here, from the database. After a
+    sign-in it has to have moved, and after a refused one it must not. No row at all means that the passkey was not let
+    in, or that a reset or a deletion has removed it.
+
     Args:
         client (TestClient): The relay, in process.
         key (Authenticator): The device.
@@ -69,6 +73,11 @@ def passkey_row(client, key: Authenticator) -> dict | None:
 
 def test_passkeys_work_at_public_url_and_at_localhost_and_nowhere_else(client, monkeypatch):
     """Two addresses are allowed, and a page open anywhere else is told which one to use.
+
+    No user and no device are needed, because anybody may ask for the options of a sign-in. The test sends the `Origin`
+    header that a browser adds by itself: the address of the page. In the relay `passkey_host` gives it to
+    `passkey_rp_id`, which compares it with `PUBLIC_URL` and with localhost. The sentence in the refusal is checked word
+    for word, because the person at the page has to follow it.
 
     Args:
         client (TestClient): The relay, in process.
@@ -150,6 +159,11 @@ def test_passkeys_work_at_public_url_and_at_localhost_and_nowhere_else(client, m
 def test_a_passkey_is_added_with_the_password_and_then_signs_in_alone(client, kind):
     """A good passkey from its options to its row, then sign-ins that move its counter.
 
+    The requests follow the order of the page: `signup`, the options, the new passkey, and then a challenge (a random
+    text to be signed) and a sign-in with it. `Authenticator` plays the browser and the device in between. Along the way
+    `passkey_row` shows what the relay has stored: the public key, and a counter that moves with every sign-in. The
+    token is the one that the password gave, so a passkey is a second way into the same account.
+
     Args:
         client (TestClient): The relay, in process.
         kind (str): The key the device makes.
@@ -210,6 +224,11 @@ def test_a_passkey_is_added_with_the_password_and_then_signs_in_alone(client, ki
 def other_key(kind: str) -> bytes:
     """Make a public key for a registration that must fail: of a wrong kind, too small, or sent under a wrong `alg`.
 
+    The table of cases in the test below takes its wrong keys from here, and `Authenticator.create` puts them in the
+    body in place of the device's own. In the relay `_load_key` has to turn them away: for their kind, for their size,
+    or because they do not fit the number sent along. The two RSA keys are not made here: they are made once, when the
+    test files are loaded.
+
     Args:
         kind (str): `P-384`, `Ed25519`, `RSA 1024` or `RSA 2048`.
 
@@ -227,6 +246,12 @@ def other_key(kind: str) -> bytes:
 
 def test_a_registration_that_does_not_verify_adds_nothing_and_burns_nothing(client, monkeypatch):
     """One thing wrong is enough, why is never told, and the challenge stays good for the real thing.
+
+    Two users sign up, and the options for the first one serve all the cases. Each time `Authenticator.create` writes a
+    good registration with one part replaced, `send_passkey` offers it, and the account is read again to see that no
+    passkey came of it. In the relay `new_passkey` refuses before the route spends the challenge, so the real
+    registration still goes through at the end with the same options. After it the same device is offered again, to this
+    account and to the other one, and is refused by both: a credential belongs to one account.
 
     Args:
         client (TestClient): The relay, in process.
@@ -312,6 +337,12 @@ def test_a_registration_that_does_not_verify_adds_nothing_and_burns_nothing(clie
 def test_adding_a_passkey_needs_the_current_password_an_allowed_page_and_a_name(client, providers):
     """A stolen token must not become a way to sign in for good.
 
+    The test takes away one condition after the other, from a user who has everything else. Without a token every route
+    refuses, from a wrong page the password is not even looked at, and wrong passwords are counted by `signin.throttle`
+    together with those of a password change. Then a good passkey goes through, so the conditions can be met. The last
+    users have no password at all, one made through `providers` and one as `app.pair` makes them, and nothing they send
+    in its place helps.
+
     Args:
         client (TestClient): The relay, in process.
         providers (KeyServer): Apple and Google, switched on and played by a local server.
@@ -374,6 +405,12 @@ def test_adding_a_passkey_needs_the_current_password_an_allowed_page_and_a_name(
 def test_ten_passkeys_and_not_one_more(client):
     """The limit holds at the options, at the registration and in the transaction that writes the row.
 
+    One challenge is fetched while there is still room, then `with_passkey` adds ten devices to the account. After that
+    the relay says no in three places: when options are asked for, when a passkey for the early challenge is offered,
+    and in `insert_passkey`, which the test calls itself through `run`. That function locks the user's row before it
+    counts, so of two devices added at the same moment only one can take the last place. Once a passkey has been
+    removed, the registration that was refused goes through unchanged.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -417,6 +454,12 @@ def test_ten_passkeys_and_not_one_more(client):
 def test_a_sign_in_that_does_not_verify_is_refused_and_burns_nothing(client, monkeypatch):
     """One thing wrong is enough, and a counter that does not grow means a copy of the device.
 
+    Two users get a passkey with `with_passkey`, and one challenge serves nearly all the cases. Each case is a good
+    sign-in of `Authenticator.get` with one part replaced, and after it `passkey_row` has to show the counter and the
+    last use untouched. The relay spends the challenge only after `passkey_assertion` has agreed, so the real sign-in
+    still works at the end, and the same one sent again does not. The last tries are signed properly, each for a new
+    challenge: there the counter alone tells the relay that something is wrong.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Sets PUBLIC_URL. Makes a challenge of another relay, and an expired one.
@@ -437,6 +480,10 @@ def test_a_sign_in_that_does_not_verify_is_refused_and_burns_nothing(client, mon
 
     def flipped(at: int):
         """Prepare the change of one bit.
+
+        The table of cases uses it for `signature`, and for `after_signing`, which changes the signed data. What it
+        gives back is called later, inside `Authenticator.get`, when the signature is already there. Byte 36 is the end
+        of the counter, so that case tries to show another count than the one that was signed.
 
         Args:
             at (int): The byte it is in, counted from 0. With -1, the last byte, the whole data is also appended
@@ -502,6 +549,11 @@ def test_a_sign_in_that_does_not_verify_is_refused_and_burns_nothing(client, mon
 def test_a_passkey_that_does_not_count_keeps_working(client):
     """Passkeys that sync through iCloud Keychain report a counter of zero, always.
 
+    `with_passkey` makes a device that never counts, so only the spent challenge gives away a sign-in that is sent
+    twice. Each round signs in, then sends the same body again, which has to fail. After that the test calls
+    `passkey_used` directly, without any route, with counters that grow, repeat and fall back. The row has counted by
+    then, and so the device with its zero is refused from there on.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -534,6 +586,12 @@ def test_a_reset_removes_the_passkeys_the_old_password_let_in(client):
     (someone who made the account under another person's address, or read the password on the way)
     must not keep a way in: the reset from the Mac ends every one of them.
 
+    Two users have a passkey each, and the first signs in with it to show that it works. A reset with a wrong code comes
+    first and removes nothing. The good one, with a code from `stored_code`, ends in `reset_password`, which sets the
+    password and deletes the passkeys of this user in one transaction: both happen, or neither. The device still has its
+    key, but the relay does not know it any more. Then the owner adds another one with the new password, and the account
+    has both ways in again.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -558,6 +616,11 @@ def test_a_passkey_id_no_database_holds_is_refused_like_any_other(client):
 
     It passes every check before the lookup (anyone gets a challenge), and Postgres takes no such text.
 
+    The device has a real key, but no account knows it. In the relay `store.passkeys.passkey` sees the NUL, the
+    character with the value zero, and answers that there is no such passkey without asking the database. The route that
+    removes a passkey gets such ids in its address, and `delete_passkey` does the same there. The user of that part
+    still has the one passkey at the end.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -574,6 +637,12 @@ def test_a_passkey_id_no_database_holds_is_refused_like_any_other(client):
 
 def test_a_passkey_of_a_disabled_account_is_told_so_only_after_it_verified(client):
     """Without the key the answer is the one every bad passkey gets. Enabling brings back no old token.
+
+    `with_passkey` makes the user and the device, then `set_disabled` switches the account off in the database. A
+    signature by another device is refused in `passkey_assertion`, and the reply does not mention the account. The right
+    one passes every check and is refused only in `signed_in` of `common.py`, the last step of every sign-in. That try
+    has spent its challenge, so the sign-in after the enabling fetches a new one, and gets a token other than the one
+    from before.
 
     Args:
         client (TestClient): The relay, in process.
@@ -596,6 +665,11 @@ def test_a_passkey_of_a_disabled_account_is_told_so_only_after_it_verified(clien
 
 def test_removing_a_passkey_needs_only_the_token_and_only_removes_ones_own(client):
     """Someone else's passkey answers like one that does not exist, and a removed one signs nobody in.
+
+    Two users have a passkey each. `delete_passkey` looks for the id and the owner in one statement, so an id of the
+    other user is as unknown as one that was made up. After the removal the account is what it was before the passkey,
+    and the device cannot sign in any more. Then the second account is deleted, and its passkey goes with it, because
+    the database removes whatever hangs on the user's row.
 
     Args:
         client (TestClient): The relay, in process.

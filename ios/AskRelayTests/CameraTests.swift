@@ -26,6 +26,11 @@ struct CameraTests {
 
     /// Held any of the four ways, the photo stands upright and has the shape of the preview.
     ///
+    /// It runs once for each way to hold the phone, with a frame that `frame` has drawn as the sensor would see the
+    /// scene. `cameraTurn` gives the turn, and `CameraController.jpeg`, which needs no camera, makes the photo out of
+    /// both. `redQuarters` then looks for the red corner: top left means that the photo was turned the right way. The
+    /// proportions of the sides show that it was cut to the shape of the preview.
+    ///
     /// - Parameters:
     ///   - held: `UIInterfaceOrientation`, how the screen is held.
     ///   - across: `CGFloat`, where the sensor puts the red quarter: 0 left, 1 right.
@@ -47,6 +52,12 @@ struct CameraTests {
     /// After each real turn of the screen the photo stands upright again.
     ///
     /// From one landscape straight to the other too: that flip changes no size, so no layout pass follows it.
+    ///
+    /// A `PreviewView` hangs in a real window of the running app, watches how the screen is held and tells the
+    /// `CameraController`. The test plays the camera: it hands a drawn frame to `captureOutput`, which the system would
+    /// call for each frame, and then asks iOS to turn the screen. The turn takes a while and reaches the view on the
+    /// main actor, where the test runs too. So the test sleeps in short steps and takes a new photo after each of them,
+    /// until the red corner is where it belongs.
     @MainActor
     @Test(.enabled("an iPad may refuse to turn for an app") { await UIDevice.current.userInterfaceIdiom == .phone })
     func thePhotoFollowsTheScreenWhenItTurns() async throws {
@@ -78,6 +89,12 @@ struct CameraTests {
     /// The shutter in each state of the camera.
     ///
     /// Access denied: nothing happens. No camera: the demo question. Ready, but no frame yet: the reason.
+    ///
+    /// `PhotoTaker.shoot` stands between the button and the app model: it asks `AppModel.shutter` whether a photo may
+    /// be taken now, and brings back the photo or the reason why there is none. The model comes from the `Bench` of the
+    /// other tests and shows the photo for review, because it asks for a confirmation unless somebody has switched that
+    /// off. Only the last case takes time. There the frame is fetched beside the main actor, and the test waits until
+    /// the model has left `capturing`.
     @MainActor
     @Test func theShutterHandsOverThePhotoOrTheReason() async throws {
         let bench = Bench()
@@ -102,6 +119,10 @@ struct CameraTests {
 
     /// A white 400 × 300 frame, one quarter red.
     ///
+    /// The simulator has no camera, so the tests draw what the sensor would deliver. `held` says for each way to hold
+    /// the phone where the top left corner of the scene ends up in it. One test gives the frame straight to
+    /// `CameraController.jpeg`, the other one packs it with `sample` first.
+    ///
     /// - Parameters:
     ///   - across: `CGFloat`, 0 for a quarter on the left, 1 on the right.
     ///   - up: `CGFloat`, 0 for a quarter at the bottom, 1 at the top.
@@ -113,6 +134,10 @@ struct CameraTests {
     }
 
     /// Wraps a frame the way the camera delivers one, so that `captureOutput` can be called by hand.
+    ///
+    /// `thePhotoFollowsTheScreenWhenItTurns` calls it before each turn and gives the result to `captureOutput`. That
+    /// keeps only the newest frame, and `snapshotJPEG` later makes the photo of it, as with a real camera. The time
+    /// stamp stays empty, because nobody on this way reads it.
     ///
     /// - Parameter image: `CIImage`, 400 × 300.
     /// - Returns: `CMSampleBuffer`, with the frame drawn into its pixels.
@@ -135,6 +160,10 @@ struct CameraTests {
     }
 
     /// Looks at the middle pixel of each quarter of a photo.
+    ///
+    /// Both tests that look at a photo end with it. It draws single pixels out of the finished JPEG and calls one red
+    /// when there is much red and little green in it, because a JPEG never gives the colours back exactly. When the
+    /// list does not say "top left" alone, the photo was turned the wrong way.
     ///
     /// - Parameter photo: `CIImage`.
     /// - Returns: `[String]`, the quarters that are red. An upright photo gives "top left" alone.

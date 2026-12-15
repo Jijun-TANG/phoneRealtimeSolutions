@@ -1,4 +1,4 @@
-"""The 19 account routes of BUILD_PLAN §6.5: signing in (auth.py) and the account itself (me.py)."""
+"""The 20 account routes of BUILD_PLAN §6.5: signing in (auth.py) and the account itself (me.py)."""
 
 from fastapi import APIRouter
 

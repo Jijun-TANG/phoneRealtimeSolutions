@@ -16,7 +16,13 @@ from .identity_providers import AUDIENCE
 
 
 def test_nonce_hash_vector_shared_with_the_swift_tests():
-    """The app hands this hash to Apple or Google. The same vector is in the Swift tests."""
+    """The app hands this hash to Apple or Google. The same vector is in the Swift tests.
+
+    Nothing is prepared and no relay runs: `nonce_hash` is a plain calculation. The nonce is a random text of the relay
+    that makes an ID token good for one sign-in. In a sign-in the app computes the hash first, and `verify_id_token` in
+    the relay computes it again, to compare it with the one that the provider has signed. If one side changed its way of
+    hashing, this test or its twin in `SignInSupportTests` would fail, and not somebody's sign-in.
+    """
     assert (
         signin.challenges.nonce_hash("askrelay-test-nonce")
         == "1262ac261efcc698e471521f27927d2976a0d2ebb7abf695381635d5882f39cf"
@@ -24,7 +30,13 @@ def test_nonce_hash_vector_shared_with_the_swift_tests():
 
 
 def test_email_name_and_password_rules():
-    """What is refused, what is tidied up, and the limits from both sides."""
+    """What is refused, what is tidied up, and the limits from both sides.
+
+    The functions of `signin.validation` are called directly, without a relay. The account routes use them on what a
+    person types, and `verify_id_token` uses the rules for emails and names on what Apple and Google say. The form that
+    comes out is the one that is stored and searched for, so a login finds its account however the address was typed.
+    `test_email.py` tries the same limits again through the sign-up.
+    """
     assert signin.validation.clean_email("  Ada@Example.ORG \n") == "ada@example.org"
     assert signin.validation.clean_email("a" * 249 + "@b.co") is not None  # 254 characters
     for bad in (
@@ -71,6 +83,12 @@ def test_email_name_and_password_rules():
 def test_a_password_hash_carries_its_cost_and_is_checked_at_that_cost(monkeypatch):
     """Changing the cost locks nobody out: an old hash still checks, and only a cheaper one is due for renewal.
 
+    `cheap_and_clean` has lowered the cost of scrypt, the slow hash for passwords, as for every account test; this one
+    sets the real cost and takes the time of one hash. `_hash_password` and `_check_password` run here on the test's own
+    thread, while the relay gives them to its hash threads. A login asks `needs_rehash` after a good password, so the
+    answers here decide when it would store a new hash. The texts at the end are no hashes at all, and no password may
+    match them.
+
     Args:
         monkeypatch (pytest.MonkeyPatch): Moves the cost up and down.
     """
@@ -97,7 +115,12 @@ def test_a_password_hash_carries_its_cost_and_is_checked_at_that_cost(monkeypatc
 
 
 def test_codes_are_crockford_and_typing_is_forgiven():
-    """A code has no I, L, O or U, and the look-alikes someone types are read as 1 and 0."""
+    """A code has no I, L, O or U, and the look-alikes someone types are read as 1 and 0.
+
+    `new_code` makes the codes that the command line prints for an invite or a reset. A person reads such a code on one
+    screen and types it on another, so the routes send what arrives through `normalize_code` and then through
+    `hash_code`. The database holds the hash alone, and finds the code only if both sides come to the same text first.
+    """
     codes = {signin.codes.new_code() for _ in range(300)}
     assert len(codes) == 300 and all(CODE.fullmatch(code) for code in codes)
     assert signin.codes.normalize_code(" o1il-abcde \n") == "0111ABCDE"
@@ -107,6 +130,12 @@ def test_codes_are_crockford_and_typing_is_forgiven():
 
 def test_challenges_are_stateless_bound_to_a_purpose_and_spent_once(monkeypatch):
     """The MAC proves who issued a challenge, for what and until when. Only the spent ones are remembered.
+
+    `new_challenge` makes the nonce of an Apple or Google sign-in, and the text that a passkey signs. The MAC is a
+    checksum that only the owner of the secret can make, so the challenge of a relay with another secret is refused
+    without any list. `challenge_ok` only looks, while `spend_challenge` uses a challenge up: the relay calls it when
+    everything else in a sign-in has held. The last line can count the spent ones, because `cheap_and_clean` has emptied
+    the list before the test.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Makes a challenge of another relay, and one that has expired.
@@ -150,6 +179,11 @@ def test_challenges_are_stateless_bound_to_a_purpose_and_spent_once(monkeypatch)
 def test_the_throttle_counts_per_key_slides_and_is_capped(monkeypatch):
     """Five tries in any 15 minutes. A refused one adds no wait, and the table of keys cannot grow without end.
 
+    In the relay `gate` calls `throttled` before a password is checked, and `unthrottle` follows when it was right; here
+    the test calls both itself. `cheap_and_clean` has left the table `_attempts` empty. Nobody waits for the time to
+    pass: the test writes older times into the table. The two lists at the end show which key has to go when the table
+    is full and a new one comes.
+
     Args:
         monkeypatch (pytest.MonkeyPatch): Shrinks the table to three keys.
     """
@@ -182,6 +216,11 @@ def test_the_throttle_counts_per_key_slides_and_is_capped(monkeypatch):
 def test_config_refuses_settings_that_cannot_be_right(monkeypatch):
     """The relay does not start with a malformed Google client id, or keys fetched from elsewhere over plain http.
 
+    The settings were read from the environment when the app was imported, so the test changes them in `config` and
+    calls `config.check` itself. The relay makes the same call when it starts, before it opens the database, and so do
+    the commands `app.account` and `app.pair`. A wrong value ends the start with the name of the setting, long before
+    anybody could sign in with it.
+
     Args:
         monkeypatch (pytest.MonkeyPatch): Sets one wrong value after the other.
     """
@@ -211,6 +250,11 @@ def test_the_account_code_never_reads_the_caller_address():
 
     Behind the Rust relay every caller is 127.0.0.1, Host is rewritten, and X-Forwarded-For / -Proto
     are whatever the caller sent: no request.client, no request.url, no request.base_url.
+
+    Nothing runs here: the test reads the source files and lets `ast`, Python's own parser, take them apart. It looks
+    for names such as `client`, and for the headers in which an address could come. The files are the account routes,
+    all of `app/signin`, and `app/users.py`. That the route files were found at all is checked first, because a test
+    that looks into an empty folder would always pass.
     """
     app = RELAY_DIR / "app"
     routes = list((app / "routes" / "accounts").glob("*.py"))

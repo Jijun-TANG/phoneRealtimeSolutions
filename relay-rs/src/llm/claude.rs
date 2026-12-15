@@ -35,6 +35,11 @@ const PRICES: [(&str, f64, f64); 6] = [
 /**
  * Builds the system prompt: the text of `shared/`, then one line for each thing this ask or relay adds.
  *
+ * `claude_body` calls it for each ask. The shared text has been in memory since `Config.load` read it, so no file is
+ * opened while a phone waits. The subject has come a longer way: the app gave it to `create_session`, `decide` found it
+ * in memory, and `run_ask` put it into the request. The Python relay adds the same lines in the same order, in
+ * `prompt.py`.
+ *
  * Args:
  * - `cfg` (`&Config`): the prompt, the reply language, and the schema when LLM_STRUCTURED=prompt puts it here.
  * - `subject` (`Option<&str>`): the subject of the session. Empty is none.
@@ -61,6 +66,11 @@ fn system_prompt(cfg: &Config, subject: Option<&str>) -> String {
  *
  * These server-side refusal fallbacks exist on these Claude models. Haiku 5.5 has none.
  *
+ * Two places must agree about one request: `claude_body` writes `fallbacks` into the body, and `stream` adds the beta
+ * header that goes with it. If another model does take over, `Reply.feed` sees its name in the stream, and that name is
+ * the one that is stored and sent in `done`. The Python relay keeps the same list of models in a function of the same
+ * name.
+ *
  * Args:
  * - `model` (`&str`): the exact model id.
  *
@@ -75,6 +85,11 @@ fn supports_fallbacks(model: &str) -> bool {
 
 /**
  * Prices a call with the table above.
+ *
+ * `Reply.finish` calls it for every stream that has ended, even when the reply turns out to be useless. The amount
+ * travels in the `Final` to `run_ask`, and `finish_ask` writes it into `llm_calls`. When a session ends, the amounts of
+ * its asks are added up for the summary of `end_session`. The prices stand a second time in `pricing.py`, for the asks
+ * that the Python relay answers itself.
  *
  * Args:
  * - `profile` (`&Profile`): only for its fast mode.
@@ -97,6 +112,11 @@ fn cost_usd(profile: &Profile, model: &str, tokens_in: Option<i32>, tokens_out: 
  *
  * It is the request the Python relay's SDK sends, field for field: change `anthropic_request` in
  * relay-py/app/llm/claude.py with it. With LLM_STRUCTURED=prompt only the spacing of the schema differs.
+ *
+ * `stream` begins with it and sends what it returns, unchanged. The photos become base64 here, letters that JSON can
+ * carry. By then the phone has its `accepted` and `pre_model_us` has been measured, so this time counts as the model's
+ * and not as the relay's. `test_the_rust_relay_sends_what_the_official_sdk_sends` runs both relays against a stand-in
+ * for Claude and compares the two requests.
  *
  * Args:
  * - `cfg` (`&Config`): the prompt, the schema, and how the schema is sent.
@@ -166,6 +186,9 @@ struct Reply {
 /**
  * Reads a token count of the stream.
  *
+ * `Reply.feed` reads the counts with it, when a message opens and again when it ends. If a count is missing at the end,
+ * `feed` keeps the one it had. If none ever came, `cost_usd` gives no price, which is better than a wrong one.
+ *
  * Args:
  * - `count` (`&Value`): a field of `usage`, null when the event has none.
  *
@@ -178,6 +201,11 @@ fn tokens(count: &Value) -> Option<i32> {
 
 /**
  * Keeps the start of a text. It counts characters, not bytes: an accent is never cut in two.
+ *
+ * What is shortened here ends in the column `error` of `llm_calls` and, through `outcome`, in the message that the user
+ * reads. `feed` uses it for an error in the middle of a stream, `finish` for a reply that is no JSON, and `stream` for
+ * a request that the provider has turned down. How long such a text is, the provider or the model decides, so the limit
+ * has to be set here.
  *
  * Args:
  * - `text` (`&str`): an error message, or a reply that cannot be read.
@@ -193,6 +221,11 @@ fn clip(text: &str, max: usize) -> String {
 impl Reply {
     /**
      * Takes in one event of the stream. What cannot be read, or has a type not known here, is skipped.
+     *
+     * `stream` calls it for each `data:` line as it comes off the network, one after the other, within a single task.
+     * The text grows with every call, and `scan_answers` looks at it until the answers are complete. `stream` then
+     * sends them to `run_ask`, while the model is still writing the reviews. The name of the model, the stop reason,
+     * the counts and an error are only remembered here: `Reply.finish` judges them at the end.
      *
      * Args:
      * - `payload` (`&str`): the JSON of its `data:` line.
@@ -250,6 +283,11 @@ impl Reply {
      * The stop reason is read before the content: a refusal or a cut reply is never parsed. Only a reply
      * that cannot be parsed leaves its first 300 characters in the error.
      *
+     * When the provider's reply has ended, `stream` calls it after the last `feed`. It uses the `Reply` up, so nothing
+     * can be added afterwards. The `Final` goes back through `stream_answer` to `run_ask`, which makes the questions,
+     * the status and the row in `llm_calls` out of it. Answers that `feed` has given out before stay on the phone, even
+     * when the verdict here is an error.
+     *
      * Args:
      * - `profile` (`&Profile`): the model asked for, when the stream named none, and the fast mode for the price.
      *
@@ -287,6 +325,10 @@ impl Reply {
 /**
  * A request to the provider with its two headers: the key and the version.
  *
+ * Both kinds of call to Claude begin with it: the paid one of `stream`, and the free one with which `warm` keeps a
+ * connection open. They use the one HTTP client of the relay, and that is the point, because the connection that `warm`
+ * has opened is then still there when an ask comes. The key of the provider is put on a request here and nowhere else.
+ *
  * Args:
  * - `app` (`&App`): the HTTP client, the address and the key.
  * - `method` (`reqwest::Method`): GET or POST.
@@ -304,6 +346,13 @@ pub(super) fn api_call(app: &App, method: reqwest::Method, path: &str) -> reqwes
 
 /**
  * One streaming request, one single turn: no earlier question, no thinking replayed.
+ *
+ * `stream_answer` calls it when Claude is the provider, inside the task that `run_ask` has started for the model. It
+ * sends what `claude_body` has built and reads the reply while it arrives. The network may cut that anywhere, so the
+ * bytes are collected until a line is complete, and only then does `Reply.feed` see it. The answers go to `run_ask`
+ * through the channel, a small queue between two tasks, while the rest is still coming. When the time is up `run_ask`
+ * stops this task wherever it stands, and the connection is closed with it. In the Python relay the official SDK does
+ * most of this, in `anthropic_stream`.
  *
  * Args:
  * - `app` (`&App`): the HTTP client and the configuration.
@@ -371,6 +420,10 @@ mod tests {
     /**
      * The relay's configuration, with the settings a developer's .env could change pinned.
      *
+     * `claude_request_follows_the_api_rules` needs it twice, once as it is and once with the schema moved into the
+     * prompt. `Config.load` reads the real prompt and the real schema from `shared/`, so the test looks at what would
+     * really be sent. The address and the key in these settings are never used, because nothing goes over the network.
+     *
      * Returns:
      * `Config`: schema mode, no reply language.
      */
@@ -380,6 +433,10 @@ mod tests {
 
     /**
      * A profile in the spelling of `.env`.
+     *
+     * The tests of the request and those of the stream name their model with it, in the short form that an operator
+     * writes in `.env`. It leads to `parse_profile`, which also reads the real settings at startup, so no test works
+     * with a profile that the relay would understand differently.
      *
      * Args:
      * - `text` (`&str`): `model@effort+fast`.
@@ -394,6 +451,10 @@ mod tests {
     /**
      * A photo small enough to recognise in base64.
      *
+     * `claude_request_follows_the_api_rules` puts one or two of them into a request. `claude_body` never opens a photo,
+     * so a few bytes are enough to see how it is wrapped. The test then looks for exactly these bytes, in their base64
+     * form.
+     *
      * Returns:
      * `Bytes`: the first bytes of a JPEG, then text.
      */
@@ -405,6 +466,12 @@ mod tests {
      * What the API rejects never goes out, and what it needs always does: one request per kind of profile.
      *
      * Mirrors `test_profiles_and_anthropic_request_shape` (Python) and `claudeRequestFollowsTheApiRules` (Swift).
+     *
+     * `config` and `jpeg` prepare the settings and the photos. `claude_body` then builds one request for Haiku, one for
+     * Opus with two pages, a note and a subject, and one with the schema in the prompt, and nothing is sent. The checks
+     * go through the rules in `CLAUDE.md`, including the fields that must never appear. Then the schema is compared
+     * with the file in `shared/`: `answers` has to stay in front, because the model writes in that order. That the
+     * request also equals the one of the official SDK is proved elsewhere, in `test_claude.py`.
      */
     #[test]
     fn claude_request_follows_the_api_rules() {
@@ -490,6 +557,11 @@ mod tests {
     /**
      * Feeds a whole stream to a new `Reply`.
      *
+     * Every test of the stream hands its list of events to it. They go through `Reply.feed` one by one and end in
+     * `Reply.finish`, as they would in `stream`, only that no connection is involved. So a test sees both things that
+     * matter to `run_ask`: how often answers came out, and what the last word was. The `replay` in `run.rs` is
+     * something else, it sends a stored ask to a phone again.
+     *
      * Args:
      * - `events` (`&[Value]`): the events, in order.
      * - `profile` (`&Profile`): what was asked for.
@@ -506,6 +578,10 @@ mod tests {
     /**
      * A piece of the reply.
      *
+     * The tests of the stream build their replies with it, in one piece or in many, between `start` and `stop`. In
+     * `Reply.feed` every piece is added to the text so far, and `scan_answers` looks at it again until the answers are
+     * complete.
+     *
      * Args:
      * - `delta` (`&str`): its text.
      *
@@ -518,6 +594,9 @@ mod tests {
 
     /**
      * The opening of a stream.
+     *
+     * Every list of events in these tests opens with it, and most go on with `text` and `stop`. `Reply.feed` takes the
+     * name of the model and the input tokens from it. `cost_usd` needs both later, for the price.
      *
      * Args:
      * - `model` (`&str`): the model that serves.
@@ -532,6 +611,10 @@ mod tests {
     /**
      * The end of a message.
      *
+     * It ends a list of events the way Claude ends a message. A list without it plays a stream that broke off, which
+     * the tests need as well. `Reply.feed` keeps the reason and the count, and `Reply.finish` looks at the reason
+     * before it looks at the text.
+     *
      * Args:
      * - `reason` (`&str`): its stop reason.
      * - `output_tokens` (`u32`): the final count.
@@ -545,7 +628,15 @@ mod tests {
 
     const REPLY: &str = r#"{"answers": [{"answer": "B", "confidence": 0.9}], "reviews": [{"kind": "mcq", "question_text": "Capitale ?"}], "issues": []}"#;
 
-    /** The answers leave once, the moment their array closes, and never out of the model's thinking. */
+    /**
+     * The answers leave once, the moment their array closes, and never out of the model's thinking.
+     *
+     * The test writes down a whole stream as Claude would send it: some thinking first, then the reply in pieces of a
+     * few bytes. `replay` feeds it to a `Reply`, without any network. The first check proves that the answers come out
+     * exactly once, and that a trap hidden in the thinking is not taken for them. Then the reply, the counts and the
+     * price are compared. The shorter streams after that show that nothing leaves before the list of answers is closed,
+     * and what fast mode and an unknown model mean for the price.
+     */
     #[test]
     fn stream_gives_the_answers_first_then_the_reply_usage_and_cost() {
         let opus = profile("claude-opus-5-5@low");
@@ -584,7 +675,14 @@ mod tests {
         assert_eq!(replay(&[start("claude-next"), text(REPLY), stop("end_turn", 300)], &opus).1.cost_usd, None);
     }
 
-    /** A complete JSON reply is worth nothing after a refusal, a cut at max_tokens, an error or a broken stream. */
+    /**
+     * A complete JSON reply is worth nothing after a refusal, a cut at max_tokens, an error or a broken stream.
+     *
+     * Each case is a short stream that `replay` plays, and most of them carry the same complete and correct reply. Only
+     * the ending differs: a refusal, a cut at the token limit, no ending at all, an error. The status must follow the
+     * ending every time, although the text could be read. The last case is a text that is no JSON, of which only the
+     * beginning may be kept. It is made of accented letters, so a cut that counts bytes instead of letters would show.
+     */
     #[test]
     fn stop_reason_is_read_before_the_content() {
         let opus = profile("claude-opus-5-5@low");
@@ -619,7 +717,15 @@ mod tests {
         );
     }
 
-    /** Name and price follow the fallback model, whether it opened the stream or took over in the middle. */
+    /**
+     * Name and price follow the fallback model, whether it opened the stream or took over in the middle.
+     *
+     * When the model asked for declines, Claude can hand the question to another one: that is a fallback. `replay`
+     * plays both forms of it, a stream that opens under the other name, and one in which a `fallback` block stands in
+     * the middle of the reply. In both the `Final` must carry the name of the model that wrote the reply, because
+     * `run_ask` stores it and `cost_usd` takes the price from it. The answers still come out only once, although the
+     * change cuts the text in two.
+     */
     #[test]
     fn the_model_that_served_is_stored_after_a_fallback() {
         let opus = profile("claude-opus-5-5@low");

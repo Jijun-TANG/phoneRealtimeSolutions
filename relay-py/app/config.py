@@ -23,6 +23,12 @@ load_dotenv(ROOT / ".env")  # variables already in the environment win
 def _env(name: str, default: Any, cast: Callable[[str], Any] = str) -> Any:
     """Read one setting from the environment.
 
+    While `config.py` is imported, this runs once for each setting at the top level, after `load_dotenv` has put the
+    lines of `.env` into the environment, and `_resolve` uses it for each `PROFILE_*`. Nothing reads the environment
+    again later, so a change in `.env` needs a restart; the tests set the environment before the app is imported
+    (`RELAY_ENV` in `tests/harness.py`), and afterwards patch the constants of the module themselves. A number that
+    cannot be read stops the Python relay here, where `number` in `relay-rs/src/config.rs` takes the default instead.
+
     Args:
         name (str): The variable.
         default (Any): The value when the variable is unset or empty. Used as it is, never cast.
@@ -40,6 +46,11 @@ def _env(name: str, default: Any, cast: Callable[[str], Any] = str) -> Any:
 
 def _mac(key: str, fallback: str) -> str:
     """Ask macOS for one of the names of this computer.
+
+    Only the two lines that fill `RELAY_NAME` and `PUBLIC_URL` call this, and only when `.env` leaves them empty, while
+    `config.py` is imported and before any request. `scutil` is the program of macOS that knows these names; on another
+    system the call fails and the host name stands in. The relay's name then appears in `/healthz`, where the app reads
+    the name it shows, and `PUBLIC_URL` goes into every link and QR code for a phone and decides where passkeys work.
 
     Args:
         key (str): What `scutil --get` calls it: ComputerName, LocalHostName.
@@ -61,10 +72,13 @@ RELAY_NAME = _env("RELAY_NAME", "") or _mac("ComputerName", socket.gethostname()
 PUBLIC_URL = _env("PUBLIC_URL", "") or f"http://{_mac('LocalHostName', socket.gethostname())}.local:8000"
 
 # --- accounts. Email + password always works. Empty = that sign-in is off.
+SIGN_UP = _env("SIGN_UP", "open")  # open: anyone may make an account. invite: only with a code of app.account invite
 GOOGLE_CLIENT_ID = _env("GOOGLE_CLIENT_ID", "")  # the iOS OAuth client id: the audience of Google ID tokens
 APPLE_BUNDLE_ID = _env("APPLE_BUNDLE_ID", "")  # the app's bundle id: the audience of Apple identity tokens
 GOOGLE_JWKS_URL = _env("GOOGLE_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")  # overridden by tests only
 APPLE_JWKS_URL = _env("APPLE_JWKS_URL", "https://appleid.apple.com/auth/keys")
+SUPABASE_AUTH_URL = _env("SUPABASE_AUTH_URL", "").rstrip("/")  # the auth server of a Supabase project
+SUPABASE_KEY = _env("SUPABASE_KEY", "")  # its publishable key: no secret, /v1/auth/config tells it to the page
 
 # --- stores
 DATABASE_URL = _env("DATABASE_URL", "postgresql://askrelay:askrelay@127.0.0.1:5432/askrelay")
@@ -115,6 +129,11 @@ class Profile:
     def __str__(self) -> str:
         """Write the profile the way PROFILE_* spells it.
 
+        Python calls this wherever a profile becomes text: `lifespan` writes the four profiles into the line that says
+        the relay is ready, and `create_session` puts them into its reply as `profiles`. The app keeps that map and
+        shows it on its LLM settings screen, the model of each time limit. The Rust relay writes its profiles the same
+        way with its `Display`, so both relays describe one `.env` in the same words.
+
         Returns:
             str: `model@effort+fast`, without the parts that are not set.
         """
@@ -123,6 +142,12 @@ class Profile:
 
 def parse_profile(text: str) -> Profile:
     """Read a profile as PROFILE_* spells it.
+
+    `_resolve` calls this while `config.py` is imported, for a `PROFILE_*` that is set and for the built-in defaults of
+    Claude, so the four profiles are fixed before the first request. Tests build profiles with it for the request
+    builders, such as `anthropic_request`. `parse_profile` in `relay-rs/src/config.rs` reads the same text the same way,
+    and `test_profiles_and_anthropic_request_shape` and the Rust test `profiles_parse_and_resolve_like_the_python_relay`
+    hold both to the same examples.
 
     Args:
         text (str): `model[@effort[+fast]]`. A `+` before any `@` belongs to the model's name. A flag other than
@@ -148,6 +173,11 @@ _TIER_EFFORT = {5: "low", 10: "low", 30: "medium", 60: "high"}
 def _resolve(tier: int) -> Profile:
     """Choose the profile of one tier: PROFILE_<tier> first, then LLM_MODEL, then the provider's default.
 
+    It runs four times while `config.py` is imported, once for each deadline of `DEADLINES`, and fills `PROFILES`. From
+    then on `profile_for` only looks the profile up, for every ask, and `check` refuses to start when one of them came
+    out without a model. `resolve_profile` in the Rust relay makes the same choice from the same `.env`, so a time limit
+    is answered by the same model whichever relay takes the ask.
+
     Args:
         tier (int): The deadline of the tier, in seconds.
 
@@ -170,6 +200,11 @@ PROFILES: dict[int, Profile] = {int(d): _resolve(int(d)) for d in DEADLINES}
 def profile_for(deadline_s: float) -> Profile:
     """Find the profile of the smallest tier that covers a deadline.
 
+    `run_ask` calls this at the start of each ask, with the time limit that `create_ask` has accepted, and the profile
+    names the model of the `accepted` event and of the call itself. `anthropic_warm` calls it with `DEFAULT_DEADLINE`
+    for the one billed warm-up request that compiles the schema. It only looks into `PROFILES`, so nothing waits here;
+    the Rust relay has its own `Config.profile_for`, which chooses the same way.
+
     Args:
         deadline_s (float): The time limit of an ask, in seconds.
 
@@ -181,6 +216,13 @@ def profile_for(deadline_s: float) -> Profile:
 
 def check() -> None:
     """Fail closed at startup on a configuration that can't work.
+
+    `lifespan` calls this before the database is opened, and so do `main` of `app.account` and of `app.pair`;
+    `app.purge` does not. The tests call it too: `providers` and `project` after they have switched a provider on, and
+    the tests of the settings once for each value that must be refused. `PRACTICE_SCOPE=all` beside an open door is
+    refused because `get_question` and `next_question` would then give every stranger with an account the questions of
+    all users, and `question_image` their photos. The Rust relay has a `check` of its own, which leaves out what only
+    this relay serves: `SIGN_UP`, `PRACTICE_SCOPE`, Apple, Google and Supabase, whose routes it passes on.
 
     Raises:
         SystemExit: Names the setting to correct.
@@ -194,6 +236,10 @@ def check() -> None:
         raise SystemExit(f"LLM_PROVIDER={PROVIDER} needs LLM_MODEL (or {', '.join(missing)})")
     if STRUCTURED not in ("schema", "prompt"):
         raise SystemExit("LLM_STRUCTURED must be schema or prompt")
+    if SIGN_UP not in ("open", "invite"):  # a typing mistake must not open the relay to everyone
+        raise SystemExit("SIGN_UP must be open or invite")
+    if PRACTICE_SCOPE == "all" and SIGN_UP == "open":  # every stranger would read everybody's questions
+        raise SystemExit("PRACTICE_SCOPE=all shows everyone's questions to everyone: set SIGN_UP=invite with it")
     if GOOGLE_CLIENT_ID and not re.fullmatch(r"[0-9]+-[0-9a-z]+\.apps\.googleusercontent\.com", GOOGLE_CLIENT_ID):
         raise SystemExit(
             "GOOGLE_CLIENT_ID must be an OAuth client id: <digits>-<letters and digits>.apps.googleusercontent.com"
@@ -202,10 +248,21 @@ def check() -> None:
         # Whoever answers at this URL decides which ID tokens are genuine: TLS, or this machine itself.
         if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
             raise SystemExit(f"{name} must be an https:// URL")
+    if SUPABASE_AUTH_URL:
+        if not re.fullmatch(r"(https://[^\s/?#@]+|http://(127\.0\.0\.1|localhost):\d+)/auth/v1", SUPABASE_AUTH_URL):
+            raise SystemExit("SUPABASE_AUTH_URL must be https://<project>.supabase.co/auth/v1")
+        if not re.fullmatch(r"sb_publishable_[\w-]+", SUPABASE_KEY):  # a secret key here would be told to everyone
+            raise SystemExit("SUPABASE_KEY must be the project's publishable key (sb_publishable_...)")
 
 
 def make_token(user_id: UUID, version: int) -> str:
     """Sign a user token: <user id hex>.<HMAC-SHA256(RELAY_SECRET, 'user_id:version')>.
+
+    `auth_result` calls this as the last step of every sign-in, `main` of `app.pair` for the token behind its QR code,
+    and `_accepts` in `users.py` to check a token: it signs again and compares, so no token is ever stored. The Rust
+    relay computes the same signature with `Config.signature` from the same `RELAY_SECRET`, which is why a token made
+    here opens the ask path there. After a restart with another `RELAY_SECRET` no earlier token works, and no challenge
+    given out before either, since `_challenge_mac` signs them with the same secret.
 
     Args:
         user_id (UUID): Who the token speaks for.

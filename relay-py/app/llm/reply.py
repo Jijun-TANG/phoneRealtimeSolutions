@@ -22,6 +22,12 @@ class Final:
 def scan_answers(buf: str) -> list | None:
     """Find the "answers" array as soon as it is complete in a partial JSON reply.
 
+    `anthropic_stream` and `openai_stream` call this after every new piece of text until it finds something. Then
+    `run_ask` sends the answers to the phone, while the model still writes the reviews. Nothing is remembered between
+    two calls, so asks that run at the same time cannot disturb each other. If it never finds the array, the answers
+    only come later: `run_ask` takes them from what `parse_reply` has read. The Rust relay has the same scanner, and
+    both are tested with the cases of `shared/scanner_cases.json`.
+
     Args:
         buf (str): The reply so far.
 
@@ -60,6 +66,12 @@ def scan_answers(buf: str) -> list | None:
 
 def parse_reply(text: str) -> dict:
     """Parse the model's JSON reply. Tolerates code fences or prose around the object.
+
+    `anthropic_stream` and `openai_stream` call this once, after the last piece of text, unless the reply ended in a
+    refusal or at the token limit: such a reply is never read. A stream that ends without any stop reason is read all
+    the same, while the Rust relay counts it as an error. The result goes to `run_ask` in the `Final`, and
+    `build_questions` makes questions of it. When it raises, the backend reports an error with the first 300 characters
+    of the reply, which end up in `llm_calls`. No other reply is ever stored as the model wrote it.
 
     Args:
         text (str): The whole reply.

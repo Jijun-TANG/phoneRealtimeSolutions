@@ -42,6 +42,11 @@ from .helpers import (
 def app_code_row(client, code: str) -> dict | None:
     """Look up an app code by its hash. It is hashed as it is: unlike a typed code, its case counts.
 
+    The tests of this file ask for the row around an exchange: an empty `used_at` means that nobody has used the code,
+    and no row at all means that it went with its account. They also read here how long a code lives and which challenge
+    it was made for. The answer comes from the database, through `one`, and not from a reply of the relay, so it shows
+    what was really stored.
+
     Args:
         client (TestClient): The relay, in process.
         code (str): The code.
@@ -57,7 +62,13 @@ def app_code_row(client, code: str) -> dict | None:
 
 
 def test_pkce_vector_shared_with_the_swift_tests():
-    """RFC 7636, appendix B: the same pair is in the app's tests, so relay and app agree on S256."""
+    """RFC 7636, appendix B: the same pair is in the app's tests, so relay and app agree on S256.
+
+    No relay is needed: the functions of `signin.codes` are called directly. PKCE ties a code to the app that asked for
+    it: the app first sends a hash, the challenge, and later the text behind it, the verifier. The route that makes a
+    code asks `pkce_challenge_ok`, the one that exchanges it asks `pkce_ok`, and both are given near misses here. The
+    app's own copy of the pair is in `SignInSupportTests`.
+    """
     assert b64url(hashlib.sha256(RFC7636_VERIFIER.encode()).digest()) == RFC7636_CHALLENGE
     assert signin.codes.pkce_ok(RFC7636_VERIFIER, RFC7636_CHALLENGE) is True
     for verifier in (
@@ -88,6 +99,12 @@ def test_pkce_vector_shared_with_the_swift_tests():
 
 def test_the_qr_code_carries_one_sign_in_to_the_phone(client, monkeypatch):
     """The link names the relay by PUBLIC_URL, the code is stored hashed, and it works once.
+
+    `signup` is the person at the page, `app_code` the button that shows the QR code, and `exchange` the phone that has
+    scanned it. Between the two requests the test checks the link, the picture and the row in the database.
+    `consume_code` marks the code as used in the same statement that finds it, so the second exchange gets nothing. The
+    phone ends up with the same token as the page, because both belong to one account. At the end a user like those of
+    `app.pair` goes the same way, without any email or password.
 
     Args:
         client (TestClient): The relay, in process.
@@ -144,6 +161,11 @@ def test_the_qr_code_carries_one_sign_in_to_the_phone(client, monkeypatch):
 def test_a_code_for_the_apps_sign_in_sheet_needs_its_verifier(client):
     """A code caught on its way to the app is worth nothing without the secret the app kept.
 
+    `signup` comes first, and `sheet_code` then makes a new code for every try, since each try ends its code. The route
+    uses the code up before it looks at the verifier, so a thief with a wrong verifier gets no second chance, and
+    neither does the app itself. Next the route that makes codes is given challenges of the wrong form and refuses them
+    all. The last line counts the codes of this user that could still be exchanged, and finds none.
+
     Args:
         client (TestClient): The relay, in process.
     """
@@ -151,6 +173,10 @@ def test_a_code_for_the_apps_sign_in_sheet_needs_its_verifier(client):
 
     def sheet_code() -> str:
         """Get a code made for the RFC's challenge, and check how it is answered and stored.
+
+        The test takes one for the exchange that works, and one for each wrong verifier. `app_code` asks the relay for
+        it, and `app_code_row` reads what was stored. The code then goes straight to `exchange`, well within the sixty
+        seconds it lives.
 
         Returns:
             str: The code.
@@ -188,6 +214,13 @@ def test_a_code_for_the_apps_sign_in_sheet_needs_its_verifier(client):
 
 def test_an_app_code_dies_with_time_with_the_account_and_with_every_sign_out(client):
     """A code still on some screen is a sign-in too: what ends the tokens ends it.
+
+    One user goes through the events that have to end a code nobody has exchanged yet: its age, a disabled account, a
+    sign-out everywhere, a new password, a reset, the deletion. The pattern is the same each time: `app_code` makes a
+    code, something happens, and `exchange` has to fail. After a sign-out everywhere, a new password or a reset the
+    route calls `expire_app_codes`, once the token version, the number signed into every token, has been raised. When
+    the account is deleted the database removes the rows of its codes as well. Nobody waits for the time to pass: the
+    test moves `expires_at` into the past itself.
 
     Args:
         client (TestClient): The relay, in process.
@@ -240,6 +273,11 @@ def test_an_app_code_dies_with_time_with_the_account_and_with_every_sign_out(cli
 def test_one_app_code_exchanged_twice_at_the_same_moment_signs_in_once(client, monkeypatch):
     """The code is used up in one SQL statement, so only one of two requests gets the row.
 
+    `signup` and `app_code` prepare one code, then `together` takes the place of `consume_code`. Two threads send the
+    same request, and in the relay the two become tasks on one event loop, the thread that serves all the requests in
+    turn. They meet in `together` and go to the database side by side. PostgreSQL gives the row to one of them, and that
+    one signs in; the other is refused.
+
     Args:
         client (TestClient): The relay, in process.
         monkeypatch (pytest.MonkeyPatch): Makes the two requests meet at that statement.
@@ -258,6 +296,10 @@ def test_one_app_code_exchanged_twice_at_the_same_moment_signs_in_once(client, m
         Both requests are at the statement before either runs it, and they start it in the same turn of
         the event loop: a consume made of a select and then an update lets both through (seen with the
         code broken that way; a wait that polls let the first one finish alone).
+
+        Each of the two requests reaches it from the route `exchange`, where `consume_code` would be called. The one
+        that comes first waits for `both_here`, without holding up the event loop, and the one that comes second sets
+        it. From there both go on to the real function, and its answer goes back to the route.
 
         Args:
             *args (str): The hash and the kind, as `consume_code` takes them.
@@ -279,3 +321,27 @@ def test_one_app_code_exchanged_twice_at_the_same_moment_signs_in_once(client, m
     assert len(arrived) == 2  # the two did meet at the statement: without that this test proves nothing
     signed_in(both[0].result())
     refused(both[1].result(), 403, "code_invalid")
+
+
+def test_a_token_replaced_while_its_request_waits_gets_no_code_and_no_new_token(client):
+    """A thief's token, checked a moment before the owner's reset, must not win a code or the newest token.
+
+    The token check keeps a user's row in memory, so the old token still passes it. The two writes that hand out a
+    sign-in look at the version once more, in the database.
+
+    `signup` makes an account through the relay, and one request to `/v1/me` puts its row into the memory of
+    `current_user`. The test then raises the version in the database behind the relay's back, as a reset on another
+    request would. Both writes still pass the token check with the remembered row, so what refuses them is the version
+    check of `insert_app_code` and `bump_token_version`. At the end no code is stored and the version has moved only
+    once.
+
+    Args:
+        client (TestClient): The relay, in process.
+    """
+    user = signup(client)
+    assert me(client, user.token).status_code == 200  # the row is in memory now
+    one(client, "update users set token_version = token_version + 1 where id = %s returning id", (user.id,))
+    assert client.post(APP_CODE, headers=user.headers, json={"challenge": RFC7636_CHALLENGE}).status_code == 401
+    assert client.post(ROTATE, headers=user.headers).status_code == 401
+    assert one(client, "select count(*) as n from auth_codes where user_id = %s", (user.id,))["n"] == 0
+    assert one(client, "select token_version from users where id = %s", (user.id,))["token_version"] == 2

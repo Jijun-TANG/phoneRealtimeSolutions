@@ -19,6 +19,10 @@ use crate::{
 /**
  * The refusal of a session id that cannot be read.
  *
+ * `get_session` and `end_session` return it after the token check and before any query. `create_ask` refuses a bad path
+ * with the same sentence. The three of them read the id by hand, because axum, the library that serves HTTP, would
+ * otherwise answer with a text of its own and not with the JSON that the app reads.
+ *
  * Returns:
  * `Response`: 422.
  */
@@ -28,6 +32,11 @@ fn not_a_uuid() -> Response {
 
 /**
  * GET /healthz: the relay is up, and this is its name. No token needed.
+ *
+ * The app asks this first, through `RelayClient.health`, to see whether the relay is there and how long the way to it
+ * takes. `start_relay`, in the tests and in `burst`, knocks here until a new relay is ready. The port opens only when
+ * the startup is over, so any reply means that the writer lock is held and the memory is loaded. It says nothing about
+ * the Python relay behind, nor about the database at this moment, because neither is asked.
  *
  * Args:
  * - `app` (`State<Shared>`): for the name.
@@ -41,6 +50,11 @@ pub(crate) async fn healthz(State(app): State<Shared>) -> Json<Value> {
 
 /**
  * POST /v1/warm: gets ready for an ask that may come soon. The app calls it every 25 s while answer mode is on screen.
+ *
+ * As long as the answer screen is open, `prepare` in the app makes sure that this is called again and again. It gets
+ * two things ready that could cost the next ask time. The row of the user is read by `Users.refresh` while this request
+ * waits, and then counts as fresh for 30 seconds, longer than the app lets pass between two calls. The connection to
+ * the provider is opened by the `warm` of the model layer, in a task of its own that goes on after the reply.
  *
  * Args:
  * - `app` (`State<Shared>`): the user rows and the provider connection to refresh.
@@ -61,6 +75,12 @@ pub(crate) async fn warm(State(app): State<Shared>, headers: HeaderMap) -> Respo
  * POST /v1/sessions: opens a session and keeps it in memory, so that its first ask looks nothing up.
  *
  * The same limits as `SessionIn` in relay-py/app/routes/sessions.py, checked by hand.
+ *
+ * The app calls it through `ensureSession` when its answer screen opens, so the session exists before the first photo
+ * is taken. `current_user` comes first, then the checks, then `create_session` in `store.rs` writes the row. Only when
+ * Postgres has given the id does the session go into memory, under a lock held for that one entry, and `decide` finds
+ * it there without a query. `warm` starts on the side, because an ask is likely to follow. From the reply the app
+ * learns which deadlines it may offer, and which model stands behind each.
  *
  * Args:
  * - `app` (`State<Shared>`): the database, the sessions in memory, the settings to report.
@@ -115,6 +135,11 @@ pub(crate) async fn create_session(State(app): State<Shared>, headers: HeaderMap
 /**
  * GET /v1/sessions/{id}: one session with its asks and their questions, for its owner only.
  *
+ * The app shows one session of its history with it (`RelayClient.sessionDetail`). The list of all sessions comes from
+ * the Python relay, through `proxy`. `session` and `ask_results` run one after the other, and the first one decides: if
+ * the session is not this user's, what the second one found is thrown away. An ask that is still running appears as
+ * pending, without questions. The session and its asks are read from the database, not from the memory of the relay.
+ *
  * Args:
  * - `app` (`State<Shared>`): the database.
  * - `id` (`Path<String>`): the session id, read here so that a bad one gets our own 422.
@@ -136,6 +161,11 @@ pub(crate) async fn get_session(State(app): State<Shared>, Path(id): Path<String
 /**
  * POST /v1/sessions/{id}/end: closes a session and sums it up. From then on a new ask in it is refused from memory;
  * one that is settled can still be replayed.
+ *
+ * When the user starts a new session or signs out, the app calls it and does not read the reply. `end_session` in
+ * `store.rs` writes first, and only then is the copy in memory marked, under a lock held for that one change. A session
+ * that this relay has never seen has no copy, and `decide` would read its end from the database. An ask that is running
+ * is not touched: its `run_ask` goes on and stores the result in the ended session.
  *
  * Args:
  * - `app` (`State<Shared>`): the database, then the copy in memory.

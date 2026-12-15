@@ -38,6 +38,9 @@ from harness import (
 def gate():
     """The way of every relay of this file to the photo store.
 
+    `relay` takes this first and gives its `url` to every relay it starts, as the address of the photo store. One gate
+    serves all the runs of the file. As long as nobody closes it, the relays do not notice that it is there.
+
     Returns:
         Gate: Open. A test that closes it takes the `photo_store` fixture.
     """
@@ -47,6 +50,11 @@ def gate():
 @pytest.fixture(scope="module", params=["python", "rust", "proxy"])
 def relay(request, gate):
     """The relay under test: Python, then Rust, then Rust passing everything to Python.
+
+    Every test of this file takes this, and all of them run against one relay before the next one starts. For `proxy` it
+    calls `start_pair` with `ASKS_VIA` set to `python`: the Rust relay then answers nothing itself and passes each
+    request on, which is the way back should its own ask path ever fail. `stop_relay` has to end one run before the next
+    begins, because a second Rust relay on the same database would refuse to start.
 
     Args:
         request (pytest.FixtureRequest): Says which one: python, rust or proxy.
@@ -70,6 +78,10 @@ def relay(request, gate):
 def photo_store(gate):
     """The way to the photo store, for one test to close.
 
+    The tests of a store that hangs take this together with `relay`: it is the gate with which that relay was started.
+    All it adds is the opening at the end, which also happens when the test has failed. So the next test finds a store
+    that answers.
+
     Args:
         gate (Gate): The one the relays use.
 
@@ -83,6 +95,10 @@ def photo_store(gate):
 def stored_photos(ask_id: str) -> list[int]:
     """Read which pages of an ask its row says are in the photo store.
 
+    The tests of a store that hangs call this after `watch`. By then `done` has gone out, and the relay writes its list
+    of photos into the row before that. It shows what the row says; a test that wants to know whether the photo is
+    really there asks the store itself.
+
     Args:
         ask_id (str): The ask.
 
@@ -95,6 +111,11 @@ def stored_photos(ask_id: str) -> list[int]:
 
 def watch(relay, headers, session_id, *, key, images=1, note=None) -> tuple[dict, dict]:
     """Send an ask with the default deadline, and note when each event arrives.
+
+    The tests of a store that hangs use this instead of `ask`, because there the moment of each event is the point: the
+    answer must be out at once although `done` waits for the store. It reads the stream line by line as it comes. The
+    clock starts just before the request, so each time holds the upload to the relay as well. Names can serve as keys
+    because an ask sends each event at most once.
 
     Args:
         relay (Relay): The relay to ask.
@@ -132,6 +153,11 @@ def watch(relay, headers, session_id, *, key, images=1, note=None) -> tuple[dict
 def test_auth_fails_closed(relay):
     """401 without a token, with a forged one, with an unknown user's and with nonsense. /healthz needs none.
 
+    `token` makes Alice and signs for her without asking the relay. Each request then meets the relay's own check,
+    `current_user` in `users.py` or in `auth.rs`, and both must refuse the same tries. The good token opens a session
+    afterwards: a refusal does not lock the user out. The last two requests go to `/v1/warm`, a route that sends nothing
+    back, where a missing check would go unnoticed.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -159,6 +185,12 @@ def test_auth_fails_closed(relay):
 def test_session_reports_deadlines_and_profiles(relay):
     """The reply lists the deadlines, the default one and the model of each. A device label is required.
 
+    The request is the one the app sends before its first ask, and `create_session` answers in the relay under test. The
+    app builds its choice of time limits from this reply and shows which model stands behind each, so both relays must
+    name the same fields. Here it is the fake model for every limit, because `start_relay` has set that provider. The
+    session is then read back through a second route to show that the subject is stored, because it goes into the prompt
+    of each ask.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -184,6 +216,11 @@ def test_session_reports_deadlines_and_profiles(relay):
 
 def test_ask_streams_answer_first_and_stores_everything(relay):
     """One ask, field by field: the four events, then what the history, Postgres and S3 hold of it.
+
+    `token`, `new_session` and `ask` go first, as a phone would do it. In the relay `run_ask` calls the fake model,
+    sends the events and ends with `finish_ask`, in Python or in Rust. The fields of a question are compared as a whole
+    set, so one that only one of the relays sends is found here. The photo is fetched from the store by the test itself,
+    past the gate, and must be the very bytes that were sent.
 
     Args:
         relay (Relay): The relay under test.
@@ -231,6 +268,11 @@ def test_ask_streams_answer_first_and_stores_everything(relay):
 def test_events_arrive_as_they_happen(relay):
     """On the wire, not only in order: the answer is useless if it waits for the review.
 
+    The note makes the fake model take its time for the answer and much longer for the review, and the test notes when
+    the name of each event comes in. A relay that gathered the events and sent them all at the end would still have them
+    in the right order, and would fail here. When the Rust relay is only a proxy, the stream also passes through its
+    `proxy`, which must hand on each piece as it comes.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -256,6 +298,11 @@ def test_events_arrive_as_they_happen(relay):
 def test_retry_with_same_key_replays_without_a_second_model_call(relay):
     """The replay gives back the stored answers and ids. The model was called once.
 
+    The first ask has ended when the second comes, so there is nothing to join. The Python relay then looks the key up
+    in the database, the Rust relay in its memory, and both start `replay`, which sends the stored result as the same
+    four events. Answers and ids must be those of the first reply, because the phone may have shown them already.
+    `photos_stored` is true without a new upload: no photo is missing.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -277,6 +324,12 @@ def test_a_failed_ask_is_asked_again_under_its_id(relay):
 
     The first session has ended meanwhile, as when the app was closed: the ask moves to the new one. Once answered
     it is settled, and the next request with the key is a replay.
+
+    The note makes the fake model fail, then the test ends the session. From there one key goes through three requests:
+    it is refused in the old session, runs again in a new one, and is replayed in the end. For the second run
+    `insert_ask` takes over the row of the key, so the ask leaves the history of the old session and appears in that of
+    the new one. Both model calls stay on record. In the last request the note asks for a failure again, and nothing
+    happens: a replay does not call the model.
 
     Args:
         relay (Relay): The relay under test.
@@ -321,6 +374,12 @@ def test_a_failed_ask_is_asked_again_under_its_id(relay):
 def test_the_next_run_of_a_failed_ask_is_joined_and_shows_as_pending(relay):
     """Two requests for a failed ask at once: one model call. Until it ends the row is pending, without old results.
 
+    The first request fails and leaves a row with its reason and its times. Two threads then send the same key again,
+    and the fake model takes long enough for the test to read the row meanwhile. `insert_ask`, which the relay runs
+    beside the model call, must have emptied it by then: whoever opens the history at that moment sees an ask that is
+    running, not the old failure. The later of the two requests has joined the run of the other, so only one more model
+    call is on record.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -347,6 +406,11 @@ def test_a_retry_the_instant_done_arrives_is_a_new_run(relay):
 
     This does not prove that the key is free before `done` goes out: the moment between the two is too short to hit.
     For Python, test_a_key_is_no_longer_running_when_done_goes_out does. For Rust, nothing does.
+
+    The fake model fails without any delay, so one key can run many times in a moment. Each time the test stops reading
+    at `done` and sends the next request at once. What it counts is in the database: every try has its own row in
+    `llm_calls`, all under one ask. If the relay replayed a failure, or let a request join the run that has just ended,
+    the phone would still get a `done`, but a row would be missing.
 
     Args:
         relay (Relay): The relay under test.
@@ -375,6 +439,11 @@ def test_a_retry_the_instant_done_arrives_is_a_new_run(relay):
 def test_two_identical_requests_at_once_share_one_model_call(relay):
     """Both requests get every event, from one call.
 
+    Two threads of the test send the same key, and the note makes the model slow enough for them to meet. In the Python
+    relay both are tasks on one event loop, and `running` finds the flight, the ask that is already under way. The Rust
+    relay works on several threads, so `decide` looks the key up and puts it in under one lock. The later request reads
+    the same events, from the first one on. Without this an impatient phone would cost two model calls.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -396,6 +465,11 @@ def test_two_identical_requests_at_once_share_one_model_call(relay):
 def test_slow_model_times_out_then_answers_late(relay):
     """A model that needs 5.4 s for a 5 s deadline: first the timeout, then the answer, marked late.
 
+    This runs in real time, with the shortest deadline there is: from outside no other can be set. Beside the model call
+    a watcher waits for the deadline and sends `timeout`; the call goes on, and its answer comes within the grace time,
+    the seconds a call may run on after its deadline. The second request gets the stored result. The `timeout` is
+    missing there, because only the result is stored, but the status is still `late`.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -412,6 +486,11 @@ def test_slow_model_times_out_then_answers_late(relay):
 def test_no_reply_before_the_hard_cap_fails(relay):
     """The call is cut at deadline plus grace, and the ask fails with a reason to show.
 
+    The note tells the fake model to take far longer than any relay waits, and `start_relay` has set the grace time to
+    one second. Both relays send `timeout` at the deadline and stop the call a second later, each in its own way: Python
+    with a time limit around it, Rust by ending the task of the model. `finish_ask` then writes the row of the call,
+    although nothing ever came back. Without that row nobody could see afterwards that the provider had been silent.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -425,6 +504,11 @@ def test_no_reply_before_the_hard_cap_fails(relay):
 
 def test_validation_and_session_state(relay):
     """Each mistake has its status, and an ended session takes no more asks.
+
+    None of these asks reaches the model: both relays check the form, the photos and the session before that, in
+    `create_ask`. Python leaves a part of this to FastAPI, Rust does it by hand in `Form.check` and `decide`, and the
+    app must not see a difference. `start_relay` has set a low size limit, so a photo that is too large can still be
+    sent quickly. The session is then ended and counts no ask, since a refused request leaves no row.
 
     Args:
         relay (Relay): The relay under test.
@@ -449,6 +533,12 @@ def test_validation_and_session_state(relay):
 def test_a_deadline_that_is_not_offered_is_refused(relay, deadline):
     """Never a crash, never rounded, and an empty one is not the same as none.
 
+    Each run puts one odd text into the form field, as any client could. Some of them, such as `nan`, are numbers for
+    both languages and still no deadline, so reading a number is not enough: the relay looks for it in the list of those
+    it offers. The empty one is a case of its own, because FastAPI takes an empty field for a missing one and the Python
+    relay has to look into the form again. The second ask leaves the field out, and its first event must name the
+    default.
+
     Args:
         relay (Relay): The relay under test.
         deadline (str): What the phone sends.
@@ -463,6 +553,12 @@ def test_a_deadline_that_is_not_offered_is_refused(relay, deadline):
 def test_a_key_belongs_to_the_user_who_sent_it_first(relay):
     """Another user's request with the key is refused, whatever became of the ask, and its owner notices nothing.
 
+    A second thread sends Alice's ask to a slow model, and while it runs the test plays Bob and then Alice's own retry.
+    Bob tries her key at three moments, through `refused`: while the ask runs, once it is answered, and when another one
+    has failed and waits for its next run. Her two streams must be equal in every field, and Bob's session must stay
+    empty. A key only names an ask, the token says who asks: if the key were enough, anybody who got hold of one could
+    read the answer.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -471,6 +567,9 @@ def test_a_key_belongs_to_the_user_who_sent_it_first(relay):
 
     def refused(key: uuid.UUID) -> bool:
         """Send Bob's request with a key of Alice.
+
+        The test calls this while Alice's ask runs, after it has been answered, and again after a failure. Bob has a
+        good token and a session of his own, so the key is the only thing that can stop him.
 
         Args:
             key (uuid.UUID): The Idempotency-Key.
@@ -505,6 +604,12 @@ def test_a_photo_store_that_hangs_costs_three_seconds_and_no_answer(relay, photo
     """The answer is not delayed, `done` comes 3 s later and says that the photos are missing.
 
     The same request again stores them, under the names they would have had, without a second model call.
+
+    The relay has the gate as its photo store, and the test closes it before the ask. `run_ask` sends the answer first
+    and uploads afterwards, so the wait falls between `review` and `done`, until the relay's time limit for the photos
+    ends it. After `open` the same key leads to `replay`, which sees that a photo is missing and stores the one this
+    request has brought. The third request must not touch the store any more: the gate is closed again, and `done` still
+    comes at once. The app needs all this when it says that the photos were not stored and offers to send them again.
 
     Args:
         relay (Relay): The relay under test.
@@ -542,6 +647,12 @@ def test_pages_stored_before_the_limit_are_kept(relay, photo_store):
 
     Its answer and its review do not wait for the photo store either.
 
+    The gate lets the first of three pages through and holds the second, and one time limit covers them all. Each later
+    request with the key is a `replay`: the answer comes from the database at once, then `put_images` goes on with the
+    pages that are missing. In the last round the gate has room for exactly two uploads: if the first page were sent
+    again, the third would hang. That request comes in another session, yet the names must be those of the session in
+    which the ask was made, because `delete_session` looks for photos there.
+
     Args:
         relay (Relay): The relay under test.
         photo_store (Gate): Its way to the photo store.
@@ -571,6 +682,11 @@ def test_pages_stored_before_the_limit_are_kept(relay, photo_store):
 def test_a_failed_ask_says_so_when_the_photo_store_hangs_too(relay, photo_store):
     """The status is the model's, `photos_stored` is the store's. The next run stores the photos itself.
 
+    Two things go wrong at once: the note makes the fake model fail, and the closed gate holds the upload. Also without
+    an answer `run_ask` uploads the photos before `done`, so the time limit has to pass here too. With the gate open
+    again, the next request with the key is a new run and no replay, since a failure is not final. The app offers a
+    different way on for each of the two, so `done` has to tell them apart.
+
     Args:
         relay (Relay): The relay under test.
         photo_store (Gate): Its way to the photo store.
@@ -590,6 +706,11 @@ def test_a_failed_ask_says_so_when_the_photo_store_hangs_too(relay, photo_store)
 def test_users_cannot_see_each_other(relay):
     """Someone else's session can be neither read, nor asked in, nor ended.
 
+    Alice asks one question in her session, then Bob tries to read it, to ask in it and to end it, with a token that is
+    valid. The relay must compare the owner each time: in the query, or, for an ask in the Rust relay, in its memory of
+    the sessions. The last request is Alice's. Her session is still open, which shows that Bob's try to end it has done
+    nothing, and not only that he got a 404.
+
     Args:
         relay (Relay): The relay under test.
     """
@@ -608,6 +729,10 @@ def test_the_words_of_a_search_are_in_no_log(relay):
 
     They travel in the query of GET /v1/search, which uvicorn's access line would repeat: the Python
     relay drops the query from that line.
+
+    The search is a route of the Python relay. When the Rust relay stands in front, the words pass through both, so both
+    logs are searched. `NoQueryInAccessLog` in `app/main.py` is what cuts them out of uvicorn's line. The test first
+    waits until that line is in the file: a search that came too early would find nothing and prove nothing.
 
     Args:
         relay (Relay): The relay under test. Skipped for Rust alone.

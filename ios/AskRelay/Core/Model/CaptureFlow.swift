@@ -55,11 +55,18 @@ struct CaptureFlow: Equatable, Sendable {
     }
 
     /// Whether the ask has room for one more photo.
+    ///
+    /// `AnswerControls` goes by it to make the Add page button grey and to say why. `addPage` looks at it once more
+    /// before the camera comes back.
     var canAddPage: Bool {
         pages.count < Self.maxPages
     }
 
     /// The shutter tap (or a photo picked from the library): aiming → capturing.
+    ///
+    /// `AppModel.shutter` calls it with the setting of that moment. The setting is kept together with the tap, so
+    /// `photo` goes by it even when the switch is moved before the picture is ready. While a photo is on its way or
+    /// under review no other tap counts, and so there is never more than one picture to wait for.
     ///
     /// - Parameters:
     ///   - confirm: `Bool`, the setting "Confirm before sending". With it off the photo is sent the moment it is taken.
@@ -74,6 +81,11 @@ struct CaptureFlow: Equatable, Sendable {
 
     /// The photo arrived. Confirm on: it is shown for review. Confirm off: it is sent at once, and the deadline clock
     /// started at the shutter tap.
+    ///
+    /// The JPEG is made between `shutter` and this. Meanwhile `discard` may have run, and then nobody waits for the
+    /// picture any more. `shots` goes up here, and `AnswerView` answers that with a short tap in the hand when the
+    /// haptics are on. The result goes back through `AppModel.photoTaken` to `AppModel.perform`, where a `send` becomes
+    /// an ask.
     ///
     /// - Parameter jpeg: `Data`
     /// - Returns: `Effect`, `send`, or `none` when the photo is shown, or was discarded meanwhile.
@@ -91,6 +103,9 @@ struct CaptureFlow: Equatable, Sendable {
 
     /// There was no photo to take: back to where the user was.
     ///
+    /// When `PhotoTaker` has come back without a picture, `AppModel.photoFailed` takes this step. The pages taken
+    /// before stay, so nothing of the question is lost. `AppModel.perform` puts the returned notice on the banner.
+    ///
     /// - Parameter problem: `Problem`, the reason.
     /// - Returns: `Effect`, a `notice` of it, or `none` when no photo was awaited any more.
     mutating func captureFailed(_ problem: Problem = .noFrame) -> Effect {
@@ -102,6 +117,10 @@ struct CaptureFlow: Equatable, Sendable {
 
     /// Send: the pages go out as one ask.
     ///
+    /// The check mark leads here by way of `AppModel.sendPages`. A second tap right behind it finds no photo under
+    /// review any more and sends nothing. `sendPages` does the work, as it does for `photo` when no review is wanted:
+    /// only the moment from which the time limit counts is different.
+    ///
     /// - Parameter instant: `ContinuousClock.Instant`, the tap on Send: the deadline clock starts there.
     /// - Returns: `Effect`, `send`, or `none` when no photo is under review.
     mutating func send(at instant: ContinuousClock.Instant = .now) -> Effect {
@@ -110,6 +129,9 @@ struct CaptureFlow: Equatable, Sendable {
     }
 
     /// Retake: the photo on screen is dropped, the camera is live again. Earlier pages are kept.
+    ///
+    /// The Retake button leads here by way of `AppModel.retakePage`. The next `shutter` starts a new photo in place of
+    /// the dropped one. When earlier pages are left, `review` leads back to them without a new photo.
     mutating func retake() {
         guard phase == .reviewing else { return }
         pages.removeLast()
@@ -120,6 +142,10 @@ struct CaptureFlow: Equatable, Sendable {
     ///
     /// This is the only way to a second page, so refusing here keeps an ask within `maxPages`.
     ///
+    /// `AppModel.addPage` passes the result on to `AppModel.perform`, which shows the notice when there is one. The
+    /// pages stay where they are while the camera aims. The next `photo` is put behind them, and `review` is the way
+    /// back without it.
+    ///
     /// - Returns: `Effect`, a `notice` when the ask is full, else `none`.
     mutating func addPage() -> Effect {
         guard phase == .reviewing else { return .none }
@@ -129,12 +155,20 @@ struct CaptureFlow: Equatable, Sendable {
     }
 
     /// Back to the pages already taken, without taking another.
+    ///
+    /// It takes back what `addPage` or `retake` did to the screen, so the last page that was kept is shown again.
+    /// `AppModel.reviewPages` calls it for a button that `AnswerControls` shows only while pages are kept. From the
+    /// review `send` is possible.
     mutating func review() {
         guard phase == .aiming, !pages.isEmpty else { return }
         phase = .reviewing
     }
 
     /// Forget everything: the camera is live, no page is kept. A photo still on its way is dropped.
+    ///
+    /// `AppModel.discardPages` passes on the wish of the user, and `AppModel.resetSession` does the same when the
+    /// session is left. It may come at any step. The tap is forgotten too, so a picture that is still being made finds
+    /// nobody waiting for it in `photo`.
     mutating func discard() {
         phase = .aiming
         pages = []
@@ -142,6 +176,10 @@ struct CaptureFlow: Equatable, Sendable {
     }
 
     /// Hands the pages over and starts again without any.
+    ///
+    /// `photo` calls it when the picture goes out at once, and `send` after a review. The flow is empty and aims again
+    /// before the pages have gone anywhere: `AppModel.perform` takes them out of the result and gives them to
+    /// `AppModel.ask`. That is why the next photo can be taken right away.
     ///
     /// - Parameter tapped: `ContinuousClock.Instant`, where the deadline clock of the ask starts.
     /// - Returns: `Effect`, always `send`.

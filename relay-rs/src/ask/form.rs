@@ -16,6 +16,12 @@ impl Form {
     /**
      * Checks the form against what this relay accepts.
      *
+     * Between `parse_multipart` and `decide`, `create_ask` asks here whether the form may go on. One that is refused
+     * never gets a key, a flight or a row. Everything it looks at is in memory already, so nothing is awaited. The
+     * deadline it returns has work to do later in `run_ask`: it chooses the model (`Config.profile_for`) and sets the
+     * clock of `spawn_deadline_watcher`. The Python relay turns the same mistakes away with the same status, in its own
+     * `create_ask` and in `_read_photos`.
+     *
      * Args:
      * - `cfg` (`&Config`): the default deadline and the limits of the photos.
      *
@@ -51,6 +57,11 @@ impl Form {
 /**
  * Finds the value of `name="…"` in a part's headers, not the tail of `filename="…"`.
  *
+ * Every part of an upload begins with a few lines that describe it, and `parse_multipart` passes them here, one part
+ * after the other. The name that comes back decides what becomes of the content: the deadline, the note, one of the
+ * photos, or nothing at all. The app writes both names into the line of a photo (`multipartBody`), so they have to be
+ * told apart.
+ *
  * Args:
  * - `head` (`&str`): the headers of one part.
  *
@@ -72,6 +83,11 @@ fn field_name(head: &str) -> &str {
 
 /**
  * Splits a multipart/form-data body in memory. The photos are slices of the body: no copy.
+ *
+ * An ask arrives as one long body, in which a line that the phone has chosen, the boundary, separates the parts.
+ * `create_ask` comes here when the token is good and the key has been read, and hands the result straight on to
+ * `Form.check`. The upload is complete by then, so nothing is awaited. The slices travel on to the model call and, once
+ * the answer is out, to the photo store. In the Python relay FastAPI does this work before its `create_ask` begins.
  *
  * Args:
  * - `content_type` (`&str`): the Content-Type header of the request. It gives the boundary.
@@ -112,6 +128,11 @@ mod tests {
 
     /**
      * A photo may hold dashes and blank lines: its bytes come out as they went in. `filename` before `name` is fine.
+     *
+     * The test writes an upload by hand, with two photos that contain what usually ends a part: two dashes and an empty
+     * line. `parse_multipart` reads it as it would for `create_ask`, but there is no server, and `Form.check` takes no
+     * part. The checks look at the deadline, the note, the number of photos and the bytes of the second one. At the end
+     * comes a request that is no form at all, and nothing must come back for it.
      */
     #[test]
     fn multipart_is_split_without_touching_the_photos() {

@@ -14,6 +14,10 @@ import Testing
 struct NoticeTests {
     /// A refusal as the account routes make it. Its sentence shows only where the app has none of its own.
     ///
+    /// It stands in for `RelayClient.refusal`, which makes the same `RelayError` out of a real reply. The tests hand it
+    /// to `SignInError`, the line under the sign-in form, or to `Notice`, the banner. "The relay's own words" must only
+    /// come back for a code the app has never heard of.
+    ///
     /// - Parameters:
     ///   - status: `Int`, the HTTP status.
     ///   - code: `String`, what the app chooses its sentence by.
@@ -25,6 +29,11 @@ struct NoticeTests {
 
     /// Chosen by the `code`, and by the form: `code_invalid` is a spent reset code in one, a slow sign-in page in
     /// another.
+    ///
+    /// In the app `attemptSignIn` makes a `SignInError` out of what a request has thrown, and the sign-in screen shows
+    /// its `text`. Here the refusals are made by `refusal`, one after the other, and nothing is sent. The codes are
+    /// those the account routes of the Python relay answer with, so this test holds the app's half of that agreement.
+    /// The last one is a code that does not exist: the app then shows the sentence of the relay.
     @Test func eachRefusalOfASignInHasItsSentence() {
         #expect(SignInError(refusal(401, "invalid_credentials")).text == "Wrong email or password.")
         #expect(
@@ -44,6 +53,9 @@ struct NoticeTests {
                 == "This is the first sign-in for this account. Choose Create account, type an invite code, then continue with Google."
         )
         #expect(
+            SignInError(refusal(403, "invite_required"), provider: "").text
+                == "Type an invite code. On the Mac run: uv run python -m app.account invite")  // with an email
+        #expect(
             SignInError(refusal(409, "email_in_use")).text
                 == "An account with this email already exists. Sign in with its password.")
         #expect(SignInError(refusal(422, "weak_password")).text == "Use 8 characters or more, and not your email.")
@@ -57,6 +69,10 @@ struct NoticeTests {
     }
 
     /// `Retry-After` in whole minutes, rounded up, never zero; without it only "later".
+    ///
+    /// On the relay `throttled` counts the wrong passwords and says how many seconds are left; `RelayClient.refusal`
+    /// reads them from the header. The test begins at the next step, with the error ready made, and follows it through
+    /// `SignInError` to the sentence. `LiveRelayTests` goes the whole way, with real wrong passwords.
     @Test func tooManyAttemptsSaysHowManyMinutes() {
         #expect(
             SignInError(refusal(429, "too_many_attempts", retryAfter: 840)).text
@@ -67,6 +83,11 @@ struct NoticeTests {
     }
 
     /// The front door's 502 has no code: to a sign-in the account service is down, elsewhere history is.
+    ///
+    /// The Rust relay writes that 502 in `proxy`, when the Python relay behind it does not answer. The test puts such
+    /// an error into both types: `SignInError` for the sign-in form, `Notice` for what a phone does that is already
+    /// signed in. Errors that arise on the phone are among the cases: no network is `offline` in both, and a failure of
+    /// Google's page brings its own reason along.
     @Test func anAnswerWithoutACodeGoesByItsStatus() {
         #expect(
             SignInError(RelayError.http(502, "the Python relay does not answer at http://127.0.0.1:8001"))
@@ -82,6 +103,11 @@ struct NoticeTests {
     }
 
     /// Six causes, six pieces of advice, and "Open Settings" only where iOS's local-network switch can help.
+    ///
+    /// In the app `attemptContact` calls `Notice.unreachable` when the first request to a relay has failed. Here the
+    /// test makes the `URLError` itself, so no network is needed and every cause can be had. `NoticeBanner` draws four
+    /// things from the notice: `text`, `help`, and the two buttons that come from `testURL` and `offersSettings`. For
+    /// each cause the test looks at those that matter.
     @Test func anUnreachableRelayIsExplainedByTheSystemsErrorCode() throws {
         let mac = try #require(URL(string: "http://my-mac.local:8000"))
         let first = Notice.unreachable(mac, URLError(.notConnectedToInternet))
@@ -129,6 +155,10 @@ struct NoticeTests {
     }
 
     /// The other sentences a user is likely to meet: a change of wording has to pass here.
+    ///
+    /// No model is made and nothing is sent: each case is simply asked for its `text`. On the screen `NoticeBanner`
+    /// shows that text, and `RootView` has VoiceOver read it aloud as soon as it is there. The last sentence belongs to
+    /// `SignInError` and stands under the sign-in form instead.
     @Test func theEverydayNoticesSayWhatToDo() {
         #expect(
             Notice.signedOut(relay: "Studio").text

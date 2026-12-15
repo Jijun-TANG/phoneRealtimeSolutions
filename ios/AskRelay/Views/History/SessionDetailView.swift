@@ -30,6 +30,11 @@ struct SessionDetailView: View {
 
     /// Lists the session: what it was about, then one section for each ask.
     ///
+    /// `body` calls it when `AppModel.loadSession` has put the session into `AppModel.history`. That request runs when
+    /// the screen opens and when the list is pulled down; the rows from before stay on screen until the new ones are
+    /// there. Each ask becomes a `PastAskSection`, in the order the relay sends them. "Photos sent" counts the asks,
+    /// whatever the number of their pages.
+    ///
     /// - Parameter detail: `SessionDetail`.
     /// - Returns: `some View`.
     @ViewBuilder private func rows(_ detail: SessionDetail) -> some View {
@@ -84,11 +89,18 @@ private struct PastAskSection: View {
     }
 
     /// What was read in the photo, empty when the ask failed.
+    ///
+    /// `body` builds the rest of the section on it: a `QuestionReview` for each question, and a `QuestionPhoto` that
+    /// asks for its picture with the id of the first one. When the list is empty, the relay's reasons stand there
+    /// instead, and there is no photo to show.
     private var questions: [Question] {
         ask.questions ?? []
     }
 
     /// When it was asked, or "Photo" from a relay that does not say.
+    ///
+    /// `body` writes it over the section, so that the asks of one session can be told apart. The Mac relays send the
+    /// moment with every ask, a device in Relay mode does not.
     private var header: String {
         guard let date = ask.createdAt else { return "Photo" }
         return Shown.date(date)
@@ -103,6 +115,10 @@ private struct PastAskSection: View {
     ]
 
     /// How it ended, in a line: "Answered in time · answer in 3.2 s · limit 10 s · claude-opus-5-5".
+    ///
+    /// `body` puts it under the `DeadlineBar`. All of it comes from what the relay has stored about this ask. The time
+    /// is the relay's own, and a little shorter than the large one on the card of the Answer tab, which the phone
+    /// measured from the tap on. A status that `statusWords` does not know is shown as the relay wrote it.
     private var outcome: String {
         var parts = [Self.statusWords[ask.status] ?? ask.status]
         if let ms = ask.ttfaMs {

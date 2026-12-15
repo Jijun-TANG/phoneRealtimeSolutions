@@ -52,6 +52,11 @@ enum Theme {
 
     /// One colour for both appearances: iOS asks for the right one each time it draws.
     ///
+    /// Every colour at the top of `Theme` is made with it, once, when a screen needs that colour for the first time.
+    /// The choice between light and dark comes later, so no view has to do anything when the phone changes its
+    /// appearance. `ThemeTests` checks that every colour of words can be read in both appearances. The relay's web page
+    /// has the same values under the same names, and the two are changed together.
+    ///
     /// - Parameters:
     ///   - light: `UInt32`, as written on the web, 0xRRGGBB.
     ///   - dark: `UInt32`, the same for the dark appearance.
@@ -62,6 +67,9 @@ enum Theme {
     }
 
     /// Reads a colour as the web writes it.
+    ///
+    /// `color` calls it twice, for the light and for the dark value. The notation is the one of the web page's style
+    /// sheet, so a value can be copied from one file to the other digit by digit.
     ///
     /// - Parameter hex: `UInt32`, 0xRRGGBB.
     /// - Returns: `UIColor`, opaque.
